@@ -54,6 +54,7 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
     bl_json_kstr_or_null(&j, "hekate", hw ? s->hekate : NULL);
     bl_json_kstr_or_null(&j, "app", s->app_version);
     bl_json_kstr_or_null(&j, "agent", s->agent_version);
+    bl_json_kstr_or_null(&j, "agent_build", s->agent_build);   // added to schema 1: a reader that does not know it skips it
     bl_json_obj_end(&j);
 
     if (s->health) {
@@ -92,8 +93,15 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
             bl_json_key(&j, "clock");
             bl_json_obj(&j);
             bl_json_kint_or_null(&j, "checked", known, l->clock_checked);
-            bl_json_kint_or_null(&j, "network_drift_s", known, l->clock_network);   // + : the console is ahead
-            bl_json_kint_or_null(&j, "user_drift_s", known, l->clock_user);
+            // A clock that could not be read (its code, clock_*_rc) is null, the other still tells.
+            const bool net_ok = known && !l->clock_network_rc, usr_ok = known && !l->clock_user_rc;
+            bl_json_kint_or_null(&j, "network_drift_s", net_ok, l->clock_network);   // + : the console is ahead
+            bl_json_kint_or_null(&j, "user_drift_s", usr_ok, l->clock_user);
+            char net_err[16], usr_err[16];
+            snprintf(net_err, sizeof(net_err), "0x%x", (unsigned)l->clock_network_rc);
+            snprintf(usr_err, sizeof(usr_err), "0x%x", (unsigned)l->clock_user_rc);
+            bl_json_kstr_or_null(&j, "network_error", known && l->clock_network_rc ? net_err : NULL);
+            bl_json_kstr_or_null(&j, "user_error", known && l->clock_user_rc ? usr_err : NULL);
             bl_json_kstr_or_null(&j, "server", known ? l->clock_server : NULL);
             bl_json_obj_end(&j);
         }

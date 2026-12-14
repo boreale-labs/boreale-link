@@ -1,7 +1,7 @@
 # boreale-link — the remote link in the background
 
 An optional Atmosphère sysmodule that keeps PlayGuard's remote link (MQTT,
-Home Assistant: [`docs/home-assistant.md`](https://github.com/JigSawFr/PlayGuard/blob/main/docs/home-assistant.md)) up
+Home Assistant: [`docs/home-assistant.md`](https://github.com/boreale-labs/PlayGuard/blob/main/docs/home-assistant.md)) up
 while PlayGuard is closed. Without it the link only runs while PlayGuard is
 open; with it, the console stays online, publishes its state and play time,
 and carries out the orders Home Assistant sends, whatever is running.
@@ -27,7 +27,7 @@ boreale-kit's `tests/sysmodule_flow/`).
   boreale-link's `bl_session.c`),
   as the client `bl-<id>-link`, with `offline` as its last will. `<id>` is
   this system's: on an emuMMC it differs from the sysMMC's, so the two are
-  two devices ([`docs/sync-protocol.md`](https://github.com/JigSawFr/PlayGuard/blob/main/docs/sync-protocol.md)).
+  two devices ([`docs/sync-protocol.md`](https://github.com/boreale-labs/PlayGuard/blob/main/docs/sync-protocol.md)).
 - Every `poll_s` seconds, reads the parental controls and the play timer
   through PlayGuard's own service layer (`modules/playguard/core/`), and the play log of
   the last 7 days (`pdm:qry`, no game names: those come from `names.txt`,
@@ -41,11 +41,24 @@ boreale-kit's `tests/sysmodule_flow/`).
 - Carries out orders **only under the *auto* policy**, through the same gate,
   unlock and relock as PlayGuard (`modules/playguard/sync/sync_exec.c`). Under *ask*,
   orders wait on the broker until PlayGuard opens and asks on the console.
+- Lets a retained **one-shot order expire** (extra time, "no more play today",
+  lock now, a button press): an order sent while the console was away waits on
+  the broker and would be carried out at its return, days later. The order
+  can say when it was sent, as a versioned JSON object
+  (`{"schema":1,"ts":1764797000,"value":"45"}`; `ts` in POSIX seconds, plain
+  text stays accepted and is never judged). One retained longer than
+  `order_ttl_min` in `sync.conf` (30 minutes, `0` never expires), plus five
+  minutes for the console's clock, is not carried out: the agent clears it on
+  the broker, reports it as an event refused with the reason `expired` and
+  journals it at Info level. A live order, a stamp in the console's future or
+  an unknown console clock are never expired, and the settings (limits,
+  bedtime, switches) stay retained without a delay. An envelope with a newer
+  `schema` is refused as `invalid`, never guessed at.
 - Puts the usual limit back by itself the day after extra time, as PlayGuard
   does (not while the lower limit would stop the game in progress, on the
   same weekday a week later). The day after "no more play today", or when
   the usual limit was "no limit", it leaves the question to PlayGuard.
-- Checks, when `agent.conf` asks (the clock check is on by default, the version check off), the newest Atmosphère, hekate,
+- Checks, when `agent.conf` asks (both checks are on by default), the newest Atmosphère, hekate,
   sys-patch, firmware and Home Assistant integration, and the console's clocks
   against a time server, from a thread of its own (every 12 h and 24 h, retried
   after a failure): `latest.conf` and the `latest` and `clock` of `system`. See
@@ -136,13 +149,14 @@ folder, `nand/<system>/sync/` (`sysmmc`, `emummc` or `unknown`, as PlayGuard
 names it), it reads `nro_state.txt`, `names.txt` and `icons.txt` and writes
 `agent_icons.txt` (the icons it published itself),
 `agent_state.txt` (what it changed: extra time, console lock, a relock
-pending), `agent_events.log` (the orders it carried out, imported into
+pending), `app_seen.txt` (when PlayGuard last opened and closed, published as `console.app_launched` and
+`console.app_closed` in the state document; `schema` 1), `agent_events.log` (the orders it carried out, imported into
 PlayGuard's history) and `agent_watchdog.log` (where its loop stopped, when
-it stopped; PlayGuard's report shows the last lines); a report asked for from
+it stopped; PlayGuard's report shows the last lines; the time the console slept is not counted in a read's duration); a report asked for from
 Home Assistant goes to
-`logs/reports/` with PlayGuard's. In `sd:/config/boreale/` it reads `agent.conf` (its checks) and writes `latest.conf`. At boot it waits up to 10 s for the SD card,
+`logs/reports/` with PlayGuard's. In `sd:/config/boreale/` it reads `agent.conf` (its checks, the journal's level and rotation) and writes `latest.conf` and `agent.log`, its journal (the library's README, « The agent's journal »). At boot it waits up to 10 s for the SD card,
 then tries again every 30 s.
-Details: [`docs/sync-protocol.md`](https://github.com/JigSawFr/PlayGuard/blob/main/docs/sync-protocol.md).
+Details: [`docs/sync-protocol.md`](https://github.com/boreale-labs/PlayGuard/blob/main/docs/sync-protocol.md).
 
 ## Build
 
@@ -159,9 +173,20 @@ is built with the kit **beside** it (`../../boreale-kit` from this folder).
 
   PlayGuard's and PlayShelf's `make agent` (and `make`, the .nro with the agent
   bundled in its romfs) do that.
+
+  `AGENT_BUILD` (optional) is the full build, which tells two builds of one
+  version apart (`1.4.0-dev.5+a1b2c3d`). The agent publishes it as
+  `versions.agent_build` of the system document and `console.agent_build` of
+  the state, `null` when unknown, and prints it in its report. Left unset, it
+  is the short commit of this library's checkout. `versions.agent` keeps
+  meaning the version alone.
 - **From this repository**, as the CI and a release do: check boreale-kit out at the
   commit `KIT_REF` names, next to this repository, then `make` here and
   `AGENT_VERSION=1.2.0 ./dist.sh`.
+
+- **On a desktop** (`agent/host/`): the same `main.c` against a made-up console,
+  to test what the agent publishes with a real broker. See
+  [`host/README.md`](host/README.md).
 
 ## Release
 

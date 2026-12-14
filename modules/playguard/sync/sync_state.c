@@ -18,7 +18,8 @@ int sync_played_today_min(const PtState *pt, int weekday)
     if (limit == PT_DAY_NOLIMIT) return -1;
     if (pt->restricted_valid && pt->restricted) return limit;
     if (!pt->remaining_valid || pt->remaining_ns == 0) return -1;
-    const uint64_t left = pt->remaining_ns / 60000000000ULL;
+    // The same rounding as remaining_min, so that the two add up to the limit.
+    const uint64_t left = (pt->remaining_ns + 30000000000ULL) / 60000000000ULL;
     return left >= limit ? 0 : (int)(limit - left);
 }
 
@@ -81,7 +82,11 @@ static void console(BlJson *j, const SyncSnapshot *s)
     version(j, "firmware", versions, false);
     version(j, "atmosphere", versions, true);
     bl_json_kstr_or_null(j, "app_version", s->app_version);
+    // The agent notes the sessions of PlayGuard (sync_seen.h); the app's own snapshot leaves them null.
+    bl_json_kint_or_null(j, "app_launched", s->app_launched > 0, (int64_t)s->app_launched);
+    bl_json_kint_or_null(j, "app_closed", s->app_closed > 0, (int64_t)s->app_closed);
     bl_json_kstr_or_null(j, "agent_version", s->agent_version);
+    bl_json_kstr_or_null(j, "agent_build", s->agent_build);
     bl_json_kbool_or_null(j, "emummc", s->sys && s->sys->emummc_valid, s->sys && s->sys->emummc);
     bl_json_kbool(j, "read_only", s->read_only);
     bl_json_obj_end(j);
@@ -112,6 +117,9 @@ const char *sync_blocked_by(const SyncSnapshot *s)
 {
     const PtState *pt = s->timer;
     if (!pt || !pt->fw_supported || !pt->restricted_valid || !pt->restricted) return NULL;
+    // The console keeps 1455 true for a day whose limit is 0 even with the
+    // timer off: nothing blocks play then, but a bedtime still can.
+    const bool timer_off = pt->enabled_valid && !pt->enabled;
     if (pt->bedtime_valid && pt->bedtime_enabled && s->local_min_ok) {
         const int start = pt->bedtime_hour * 60 + pt->bedtime_minute;
         const int wd = s->weekday;
@@ -120,7 +128,7 @@ const char *sync_blocked_by(const SyncSnapshot *s)
         else if (pt->valid && wd >= 0 && wd <= 6 && pt->bed[wd].on) end = pt->bed[wd].end_hour * 60 + pt->bed[wd].end_minute;
         if (s->local_min >= start || s->local_min < end) return "bedtime";
     }
-    return "limit";
+    return timer_off ? NULL : "limit";
 }
 
 bool sync_remaining_min(const SyncSnapshot *s, int64_t *left)
@@ -153,7 +161,7 @@ static void timer(BlJson *j, const SyncSnapshot *s)
     bl_json_kbool(j, "supported", pt ? pt->fw_supported : false);
     bl_json_kbool_or_null(j, "enabled", enabled_ok, enabled_ok && pt->enabled);
     bl_json_kbool_or_null(j, "limit_reached", pt && pt->fw_supported && pt->restricted_valid,
-                            pt && pt->restricted);
+                            pt && pt->restricted && sync_blocked_by(s) != NULL);
     bl_json_kstr_or_null(j, "blocked_by", sync_blocked_by(s));
 
     bl_json_key(j, "limits");
@@ -226,6 +234,13 @@ static void breaks(BlJson *j, const SyncSnapshot *s)
     bl_json_obj_end(j);
 }
 
+static void uid_hex(BlJson *j, const uint64_t uid[2])
+{
+    char t[33];
+    snprintf(t, sizeof(t), "%016llX%016llX", (unsigned long long)uid[0], (unsigned long long)uid[1]);
+    bl_json_str(j, t);
+}
+
 // `week`: budget_min 0 is "no weekly budget"; what was played and what is left
 // are null without one, or while the week cannot be told (no date, no reading).
 static void week(BlJson *j, const SyncSnapshot *s)
@@ -237,6 +252,21 @@ static void week(BlJson *j, const SyncSnapshot *s)
     const bool known = w && w->enabled && w->week_known;
     bl_json_kint_or_null(j, "played_min", known, known ? w->played_min : 0);
     bl_json_kint_or_null(j, "left_min", known, known ? w->left_min : 0);
+    // Each account's time since the week began (uid as in activity's per_account); null while not worked out.
+    bl_json_key(j, "accounts");
+    if (known && w->accounts_known) {
+        bl_json_arr(j);
+        for (size_t i = 0; i < w->n_accounts; i++) {
+            bl_json_obj(j);
+            bl_json_key(j, "uid");
+            uid_hex(j, w->accounts[i].uid);
+            bl_json_kint(j, "played_min", (w->accounts[i].seconds + 30) / 60);
+            bl_json_obj_end(j);
+        }
+        bl_json_arr_end(j);
+    } else {
+        bl_json_null(j);
+    }
     bl_json_obj_end(j);
 }
 
@@ -305,13 +335,6 @@ size_t sync_state_build(const SyncSnapshot *s, char *out, size_t cap)
     bl_json_arr_end(&j);
     bl_json_obj_end(&j);
     return bl_json_end(&j);
-}
-
-static void uid_hex(BlJson *j, const uint64_t uid[2])
-{
-    char t[33];
-    snprintf(t, sizeof(t), "%016llX%016llX", (unsigned long long)uid[0], (unsigned long long)uid[1]);
-    bl_json_str(j, t);
 }
 
 size_t sync_activity_build(const SyncActivity *a, char *out, size_t cap)

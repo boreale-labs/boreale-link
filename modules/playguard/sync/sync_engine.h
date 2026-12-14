@@ -114,6 +114,8 @@ typedef struct {
     uint32_t group;       // the order whose console call carries this one
     bool     in_flight;
     uint64_t received_ms;
+    int64_t  ts;          // POSIX seconds the sender stamped on it (its envelope), 0 none
+    bool     bad_envelope;  // its envelope could not be read: refused at the next turn
 } SyncQueued;
 
 typedef struct {
@@ -151,7 +153,7 @@ typedef struct {
 
     // The modules of other homebrews whose orders are subscribed to (relay).
     char        relay_modules[SYNC_RELAY_MODULES][SYNC_RELAY_MODULE_MAX];
-    char        relay_versions[SYNC_RELAY_MODULES][24];
+    char        relay_versions[SYNC_RELAY_MODULES][SYNC_VERSION_MAX];
     bool        relay_open[SYNC_RELAY_MODULES];   // its session is open: it is in `capabilities`
     size_t      n_relay_modules;
 
