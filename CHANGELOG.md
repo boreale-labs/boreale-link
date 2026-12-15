@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.3.0](https://github.com/boreale-labs/boreale-link/compare/v0.2.0...v0.3.0) (2026-12-15)
+
+
+### 🚀 Features
+
+* **agent:** accept pause intervals down to 2 minutes ([#53](https://github.com/boreale-labs/boreale-link/issues/53)) ([356cd80](https://github.com/boreale-labs/boreale-link/commit/356cd80a7f53d42b0f5b4849063e2eb6075c7e9e))
+* **agent:** journal levels, line format and rotating file ([#54](https://github.com/boreale-labs/boreale-link/issues/54)) ([0089f8f](https://github.com/boreale-labs/boreale-link/commit/0089f8f56cba15e8a97879ef666bdc01c0240e7b))
+* **agent:** publish the agent's full build next to its version ([#49](https://github.com/boreale-labs/boreale-link/issues/49)) ([b26cd8a](https://github.com/boreale-labs/boreale-link/commit/b26cd8aa5fc2d0c432c0ad06f1649e9b913e9a5b))
+* **agent:** publish when PlayGuard last opened and closed ([#64](https://github.com/boreale-labs/boreale-link/issues/64)) ([56cd9c8](https://github.com/boreale-labs/boreale-link/commit/56cd9c8aedf84e6542fc8a41796c123acac4b977))
+* **agent:** run the agent on a desktop against a made-up console ([#63](https://github.com/boreale-labs/boreale-link/issues/63)) ([d3e7591](https://github.com/boreale-labs/boreale-link/commit/d3e7591a3c7244102572b2bc52164745efa96c74))
+* **log:** five journal levels, Warn and Verbose settable ([#55](https://github.com/boreale-labs/boreale-link/issues/55)) ([2016b6e](https://github.com/boreale-labs/boreale-link/commit/2016b6e50a90f735f75b785dae9f5a7aef119d24))
+* **log:** instrument the agent and the library on all five levels ([#56](https://github.com/boreale-labs/boreale-link/issues/56)) ([762d234](https://github.com/boreale-labs/boreale-link/commit/762d234faf8dfd5d29585c69548a4b0d452f7a35))
+* **playguard:** turn remote timer orders, the report and the serial number on by default ([#48](https://github.com/boreale-labs/boreale-link/issues/48)) ([a27a7da](https://github.com/boreale-labs/boreale-link/commit/a27a7da3e04031cb79fc9cbe77c58ac4c3f1c22d))
+* **sync:** expire retained one-shot orders ([#66](https://github.com/boreale-labs/boreale-link/issues/66)) ([5c06d50](https://github.com/boreale-labs/boreale-link/commit/5c06d50f8f33197ee39ba4bd13bfba56ad150b5b))
+* **sync:** publish each account's time in the week document ([#58](https://github.com/boreale-labs/boreale-link/issues/58)) ([8e1b31f](https://github.com/boreale-labs/boreale-link/commit/8e1b31fc9593d507443d49ee71853a9f818d478d))
+
+
+### 🐞 Bug Fixes
+
+* **agent:** bound the omm read so a silent service stops ageing every figure ([#59](https://github.com/boreale-labs/boreale-link/issues/59)) ([5df39ee](https://github.com/boreale-labs/boreale-link/commit/5df39ee44f893d6d6cd247133832f0705e5815a9))
+* **agent:** carry a build's whole version through the IPC services ([#60](https://github.com/boreale-labs/boreale-link/issues/60)) ([430c5bd](https://github.com/boreale-labs/boreale-link/commit/430c5bdeab16640638e96a52cffcadd80703a757))
+* **agent:** check versions by default, give SNTP its UDP buffers ([#46](https://github.com/boreale-labs/boreale-link/issues/46)) ([1547a59](https://github.com/boreale-labs/boreale-link/commit/1547a59bc7582975cbead3cf130c42ae27b4499f))
+* **agent:** fix the app version, the limit block and the time played ([#45](https://github.com/boreale-labs/boreale-link/issues/45)) ([becd64d](https://github.com/boreale-labs/boreale-link/commit/becd64d64047f04cf2303caadd0c16709a9d700a))
+* **agent:** keep the pause reminder until the console's written minute ([#51](https://github.com/boreale-labs/boreale-link/issues/51)) ([b490ace](https://github.com/boreale-labs/boreale-link/commit/b490ace72fd5ba595f5963b3fd15f664f3b1b98f))
+* **agent:** keep today's extra time on top of the rules ([#52](https://github.com/boreale-labs/boreale-link/issues/52)) ([6efd4b7](https://github.com/boreale-labs/boreale-link/commit/6efd4b7c485104e0e586a753649ded575ff4a507))
+* **agent:** leave the console's sleep out of a read's duration ([#69](https://github.com/boreale-labs/boreale-link/issues/69)) ([31832a7](https://github.com/boreale-labs/boreale-link/commit/31832a7181ff3e33b49f36e380d181bb6eb0f189))
+* **agent:** publish the readable clock and log why the other is not ([#57](https://github.com/boreale-labs/boreale-link/issues/57)) ([2782cb3](https://github.com/boreale-labs/boreale-link/commit/2782cb3c7b029aeef37fe3163e8c6dac6842b0fd))
+* **agent:** read the app's version from its registry file ([#50](https://github.com/boreale-labs/boreale-link/issues/50)) ([d265f18](https://github.com/boreale-labs/boreale-link/commit/d265f185137c4d053edda540114da1d16c77a35a))
+* **agent:** rename the performance mode that shadowed the omm one ([#62](https://github.com/boreale-labs/boreale-link/issues/62)) ([0c0cd5f](https://github.com/boreale-labs/boreale-link/commit/0c0cd5f0d30e528464be0aefea270978bdb0118b))
+* **agent:** say the sleeps whose threads kept running ([#71](https://github.com/boreale-labs/boreale-link/issues/71)) ([ac2c914](https://github.com/boreale-labs/boreale-link/commit/ac2c914662accb3e7bcd4a682f7e6eb64333db70))
+* **agent:** tell what fails right after a wake in Info, not as a warning ([#70](https://github.com/boreale-labs/boreale-link/issues/70)) ([6f41d91](https://github.com/boreale-labs/boreale-link/commit/6f41d918b06c9629b678b13655e3aa02d6812543))
+* **playguard:** fall back to the play log when the timer is off ([#47](https://github.com/boreale-labs/boreale-link/issues/47)) ([2f70907](https://github.com/boreale-labs/boreale-link/commit/2f70907599afaf403a6fcbadb4a447cd6405e0fd))
+* **sync:** rename the clock flags that shadowed an outer name ([#61](https://github.com/boreale-labs/boreale-link/issues/61)) ([ee45996](https://github.com/boreale-labs/boreale-link/commit/ee4599607576ae9e4a255708fb28c866ba33bab0))
+
+
+### 🧰 Other
+
+* **repo:** point repository references to boreale-labs ([#73](https://github.com/boreale-labs/boreale-link/issues/73)) ([1ef51f9](https://github.com/boreale-labs/boreale-link/commit/1ef51f97c82507b4ac349aa6df170e42d9e5dc88))
+
+
+### 📚 Documentation
+
+* **readme:** follow the common README layout ([#72](https://github.com/boreale-labs/boreale-link/issues/72)) ([6b9bad1](https://github.com/boreale-labs/boreale-link/commit/6b9bad1a9e381b37409b99ab6b141f56df63a63e))
+
 ## 0.2.0 (2026-12-01)
 
 ### Features
