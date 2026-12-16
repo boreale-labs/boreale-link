@@ -32,7 +32,9 @@ boreale-kit's `tests/sysmodule_flow/`).
   through PlayGuard's own service layer (`modules/playguard/core/`), and the play log of
   the last 7 days (`pdm:qry`, no game names: those come from `names.txt`,
   which PlayGuard writes), and publishes `state`, `activity` and, after
-  midnight, the finished day.
+  midnight, the finished day. `state` and `system` go out when they change
+  (their `ts` and `uptime_s` aside), else every 5 minutes as a heartbeat; the
+  availability topic, not their silence, tells that the console is gone.
 - Publishes the icon of the game played when the broker does not have it
   yet and the Boréale homebrews' shared icon cache on the SD card does
   (`config/boreale/cache/icons/`, boreale-link's `bl_cache`), streamed from
