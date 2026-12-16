@@ -78,10 +78,14 @@ static struct {
     bool     retained;
 } host;
 
+static int state_ts;   // > 0: the state document is {"ts":<state_ts++>,...}; its moving fields are only the clock's
+
 static size_t h_state(void *ctx, char *out, size_t cap)
 {
-    (void)ctx; (void)out; (void)cap;
-    return 0;
+    (void)ctx;
+    if (state_ts <= 0) return 0;
+    const int n = snprintf(out, cap, "{\"schema\":1,\"ts\":%d,\"limits\":[60,60]}", state_ts++);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
 }
 
 static bool h_order(void *ctx, uint32_t id, const SyncIntent *in, const char *entity, const char *payload, bool retained,
@@ -242,6 +246,35 @@ static void test_live(void)
     CHECK(host.orders == 1 && !host.retained && !strcmp(host.payload, "45"));
 }
 
+static size_t count_logged(const char *topic)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < broker.n_log; i++)
+        if (!strcmp(broker.log[i].topic, topic)) n++;
+    return n;
+}
+
+// A state that differs only by its `ts` is not sent again before the 5-minute
+// heartbeat; a real change goes out at once.
+static void test_heartbeat(void)
+{
+    setup(T0, 30);
+    state_ts = 1000;
+    start();
+    turns(6);
+    const size_t first = count_logged(BASE "/playguard/state");
+    CHECK(first >= 1);
+    // 4 minutes of polls (poll_s each): the clock moved, nothing else did.
+    const uint64_t until = now + 240000ULL;
+    while (now < until) { now += 1000; turns(1); }
+    CHECK(count_logged(BASE "/playguard/state") == first);
+    // Past the heartbeat: one more, so that Home Assistant sees the console alive.
+    const uint64_t beat = now + 120000ULL;
+    while (now < beat) { now += 1000; turns(1); }
+    CHECK(count_logged(BASE "/playguard/state") > first);
+    state_ts = 0;
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -250,5 +283,6 @@ int main(void)
     test_fresh_and_exempt();
     test_delay_and_clock();
     test_live();
+    test_heartbeat();
     return CHECK_DONE("engine: order expiry assertions passed");
 }

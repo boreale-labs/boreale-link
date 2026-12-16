@@ -800,12 +800,34 @@ static void publish_shared_bell(SyncEngine *e)
     if (h != e->notices_hash && sync_engine_publish(e, "notices", e->scratch, n, true) == 0) e->notices_hash = h;
 }
 
+// FNV-1a of a document without the numbers that move with the clock alone
+// (`"ts":` and `"uptime_s":`): two documents that differ only by them are the
+// same document, resent at the heartbeat (STATE_REPUBLISH_MS) and not before.
+static uint32_t doc_hash(const char *doc, size_t n)
+{
+    static const char *const SKIP[] = {"\"ts\":", "\"uptime_s\":"};
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n;) {
+        size_t skip = 0;
+        for (size_t k = 0; k < sizeof(SKIP) / sizeof(SKIP[0]); k++) {
+            const size_t l = strlen(SKIP[k]);
+            if (doc[i] == '"' && i + l <= n && !memcmp(doc + i, SKIP[k], l)) skip = l;
+        }
+        if (skip) {
+            for (size_t k = 0; k < skip; k++) h = (h ^ (uint8_t)doc[i + k]) * 16777619u;
+            i += skip;
+            while (i < n && ((doc[i] >= '0' && doc[i] <= '9') || doc[i] == '-')) i++;   // the value is left out
+            continue;
+        }
+        h = (h ^ (uint8_t)doc[i++]) * 16777619u;
+    }
+    return h ? h : 1;
+}
+
 // Publishes a retained document unless it is the one already out and recent.
 static void publish_changed(SyncEngine *e, const char *sub, uint32_t *last_hash, uint64_t *last_ms, uint64_t now, size_t n)
 {
-    uint32_t h = 2166136261u;
-    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)e->scratch[i]) * 16777619u;
-    h = h ? h : 1;
+    const uint32_t h = doc_hash(e->scratch, n);
     if (h == *last_hash && now - *last_ms < STATE_REPUBLISH_MS) {
         BL_TRACE(BL_LOG_VERBOSE, "sync", "%s unchanged (%u B): not sent again", sub, (unsigned)n);
         return;
