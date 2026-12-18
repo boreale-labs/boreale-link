@@ -16,9 +16,10 @@
  * Command IDs for IParentalControlService.
  * Reference: https://switchbrew.org/wiki/Parental_Control_services
  * What was found on hardware is gathered in docs/parental-controls.md.
- * Checked against the command table up to 23.0.1 (PCTL_FW_TABLE_CHECKED: no ID
- * used here changed between 21.0.0 and 23.0.1; 23.0.0 only *added*
- * 1023/1412/1460/2025-2027/9407). Verified on a console up to 22.5.0
+ * Checked against the command table up to 23.6.0 (PCTL_FW_TABLE_CHECKED: no ID
+ * used here changed between 21.0.0 and 23.6.0; 23.0.0 only *added*
+ * 1023/1412/1460/2025-2027/9407, switchbrew lists nothing new for 23.0.1 to
+ * 23.6.0). Verified on a console up to 23.6.0
  * (PCTL_FW_TESTED_MAX): newer goes through the firmware gate.
  *
  *   1006 IsRestrictionTemporaryUnlocked   -> bool
