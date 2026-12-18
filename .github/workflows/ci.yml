@@ -87,6 +87,53 @@ jobs:
             boreale-link/agent/out/SHA256SUMS.txt
           if-no-files-found: error
 
+  # The console probe (probe/): the same source built for the Switch (libnx) and
+  # for the Switch 2 (libounce, from ounce-devkit's [ounce] pacman repository,
+  # the way its Dockerfile installs it). It links boreale-kit's console helpers,
+  # fetched as for the agent. The NROs are kept as an artifact: that is how the
+  # maintainer gets them for the console test (workbench#1048).
+  probe:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ switch, switch2 ]
+    container:
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: boreale-link
+      - name: The kit the probe is built with
+        id: kit
+        run: echo "ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: boreale-labs/boreale-kit
+          ref: ${{ steps.kit.outputs.ref }}
+          path: boreale-kit
+          submodules: false
+      - name: Install the Switch 2 devkit (ounce-devkit)
+        if: matrix.platform == 'switch2'
+        run: |
+          set -e
+          # As ounce-devkit's Dockerfile does: the compiler first, then its packages.
+          dkp-pacman -Sy --noconfirm devkitA64
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends curl ca-certificates
+          # Its install.sh at a pinned commit, checked against its hash before it runs.
+          curl -fsSL -o install.sh https://raw.githubusercontent.com/ouncebrew/ounce-devkit/707bcc9f2ce4042bd34eff03b6d3f7eb2670aa2b/install.sh
+          echo "802206c5436ff768344680d119a3e7df2318efcc86680772a98e2f770be8b922  install.sh" | sha256sum -c -
+          sh install.sh
+      - name: Build the probe
+        run: make -C boreale-link/probe PLATFORM=${{ matrix.platform }} PROBE_VERSION=0.0.0-ci
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boreale-probe-${{ matrix.platform }}
+          path: boreale-link/probe/out/*.nro
+          if-no-files-found: error
+
   # The agent's own main.c on a desktop (agent/host/): a made-up console, a real
   # Mosquitto, and what the agent publishes checked on the broker. Home
   # Assistant's integration (boreale-ha) builds the same program for its tests.
