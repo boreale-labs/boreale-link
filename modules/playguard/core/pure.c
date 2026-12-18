@@ -219,10 +219,8 @@ const char *pctl_rating_org_name(u32 org)
 
 SysCompat sysinfo_compat(const SysInfo *info)
 {
-    if (!info->is_atmosphere)                       return SysCompat_NotAtmosphere;
-    if (info->hos_version < PCTL_FW_MIN_PLAYTIMER)  return SysCompat_PlayTimerUnsupported;
-    if (info->hos_version > PCTL_FW_TESTED_MAX)     return SysCompat_UntestedNewer;
-    return SysCompat_Ok;
+    SysPlatformFacts facts = { info->is_atmosphere, info->kaihen_marker, info->product_model };
+    return sys_compat_for(sys_platform_classify(&facts), info->hos_version);
 }
 
 bool pin_is_weak(const char *pin, size_t n)
