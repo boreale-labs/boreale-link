@@ -19,7 +19,7 @@ CFLAGS  += -DNX_HOST_TEST -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$
 # Everything the console build compiles (agent/Makefile's CFILES) except what
 # talks to a service: those have a fake in fake_console.c / host_ipc.c.
 REAL := $(LINK)/agent/source/agent_core.c $(LINK)/agent/source/agent_relay.c \
-        $(PG)/core/pure.c $(PG)/core/console_info_pure.c \
+        $(PG)/core/pure.c $(PG)/core/fw_compat.c $(PG)/core/console_info_pure.c $(KIT)/core/sys_platform.c \
         $(KIT)/core/calendar.c $(KIT)/core/write_guard.c $(KIT)/core/nacp.c \
         $(wildcard $(PG)/sync/*.c) $(PG)/util/playlog.c \
         $(addprefix $(LINK)/source/,bl_json.c mqtt_packet.c mqtt_client.c bl_kv.c bl_link_conf.c bl_net.c bl_tls.c bl_session.c \
