@@ -310,6 +310,17 @@ static FILE *open_write(const char *path, bool append)
     return f;
 }
 
+// Whether a file can be opened for reading. Not stat(): a name that was
+// checked and then acted on is a window for another process to swap the file,
+// and open() is the one call that both asks and gets a descriptor.
+static bool file_present(const char *path)
+{
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    close(fd);
+    return true;
+}
+
 static bool write_file_raw(const char *path, const char *text, size_t len)
 {
     // As PlayGuard's paths::atomic_write (sync.conf is written by both):
@@ -318,10 +329,9 @@ static bool write_file_raw(const char *path, const char *text, size_t len)
     char tmp[160], part[160];
     snprintf(tmp, sizeof(tmp), "%s.tmp", path);
     snprintf(part, sizeof(part), "%s.part", path);
-    struct stat st;
     // A write stopped between removing the file and renaming its ".tmp":
     // that ".tmp" is the only good copy, put in place first.
-    if (stat(path, &st) != 0 && stat(tmp, &st) == 0) rename(tmp, path);
+    if (!file_present(path) && file_present(tmp)) rename(tmp, path);
     FILE *f = open_write(part, false);
     if (!f) {
         ALOG(BL_LOG_DEBUG, "sd", "cannot open %s for writing (errno %d)", part, errno);
@@ -337,7 +347,7 @@ static bool write_file_raw(const char *path, const char *text, size_t len)
     }
     // An older ".tmp" next to the file goes (FAT: no rename over a file);
     // without the file it is kept, and this write fails rather than lose it.
-    if (stat(path, &st) == 0) remove(tmp);
+    if (file_present(path)) remove(tmp);
     if (rename(part, tmp) != 0) {
         ALOG(BL_LOG_DEBUG, "sd", "rename %s to .tmp failed (errno %d)", part, errno);
         remove(part);

@@ -61,15 +61,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: boreale-link
-      - name: The kit the agent is built with
-        id: kit
-        run: echo "ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: boreale-labs/boreale-kit
-          ref: ${{ steps.kit.outputs.ref }}
-          path: boreale-kit
-          submodules: false
+      - name: The kit
+        # The commit comes from a file of the change under test: it must be a
+        # full SHA before it is fetched, and it is fetched by a plain git
+        # command, not by a checkout step driven by that file.
+        run: |
+          set -e
+          ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)
+          case "$ref" in
+            *[!0-9a-f]*|"") echo "agent/KIT_REF is not a commit SHA" >&2; exit 1 ;;
+          esac
+          [ "${#ref}" -eq 40 ] || { echo "agent/KIT_REF is not a full commit SHA" >&2; exit 1; }
+          git init -q boreale-kit
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
+          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: Build the agent
         working-directory: boreale-link/agent
         run: |
@@ -105,15 +110,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: boreale-link
-      - name: The kit the probe is built with
-        id: kit
-        run: echo "ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: boreale-labs/boreale-kit
-          ref: ${{ steps.kit.outputs.ref }}
-          path: boreale-kit
-          submodules: false
+      - name: The kit
+        # The commit comes from a file of the change under test: it must be a
+        # full SHA before it is fetched, and it is fetched by a plain git
+        # command, not by a checkout step driven by that file.
+        run: |
+          set -e
+          ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)
+          case "$ref" in
+            *[!0-9a-f]*|"") echo "agent/KIT_REF is not a commit SHA" >&2; exit 1 ;;
+          esac
+          [ "${#ref}" -eq 40 ] || { echo "agent/KIT_REF is not a full commit SHA" >&2; exit 1; }
+          git init -q boreale-kit
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
+          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: Install the Switch 2 devkit (ounce-devkit)
         if: matrix.platform == 'switch2'
         run: |
@@ -145,15 +155,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: boreale-link
-      - name: The kit the agent is built with
-        id: kit
-        run: echo "ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: boreale-labs/boreale-kit
-          ref: ${{ steps.kit.outputs.ref }}
-          path: boreale-kit
-          submodules: false
+      - name: The kit
+        # The commit comes from a file of the change under test: it must be a
+        # full SHA before it is fetched, and it is fetched by a plain git
+        # command, not by a checkout step driven by that file.
+        run: |
+          set -e
+          ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)
+          case "$ref" in
+            *[!0-9a-f]*|"") echo "agent/KIT_REF is not a commit SHA" >&2; exit 1 ;;
+          esac
+          [ "${#ref}" -eq 40 ] || { echo "agent/KIT_REF is not a full commit SHA" >&2; exit 1; }
+          git init -q boreale-kit
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
+          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: Mosquitto
         run: |
           sudo apt-get update -qq
