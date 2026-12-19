@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.4.0](https://github.com/boreale-labs/boreale-link/compare/v0.3.0...v0.4.0) (2026-12-19)
+
+
+### 🚀 Features
+
+* **core:** firmware policy by platform, with a frozen Switch 2 table ([#80](https://github.com/boreale-labs/boreale-link/issues/80)) ([45a4896](https://github.com/boreale-labs/boreale-link/commit/45a4896e8c56c5da33d1dbbffe16bd3eed7561fa))
+* **playguard:** accept firmware 23.6.0 as verified ([#78](https://github.com/boreale-labs/boreale-link/issues/78)) ([ad948c2](https://github.com/boreale-labs/boreale-link/commit/ad948c24000f70c2fbec35c3f0b461a127fa9444))
+* **probe:** add a read-only console probe for the Switch 2 ([#81](https://github.com/boreale-labs/boreale-link/issues/81)) ([51f9593](https://github.com/boreale-labs/boreale-link/commit/51f959381d76c72f3b002ca8afd94c89eda15f50))
+
+
+### 🐞 Bug Fixes
+
+* **ci:** clear the CodeQL alerts on the kit checkout and file checks ([#82](https://github.com/boreale-labs/boreale-link/issues/82)) ([1ea505b](https://github.com/boreale-labs/boreale-link/commit/1ea505b0a25b5030ace16c712ecc1ac63707fda7))
+
+
+### ✨ Polish
+
+* **agent:** send unchanged state documents at the 5-minute heartbeat ([#76](https://github.com/boreale-labs/boreale-link/issues/76)) ([4786ac1](https://github.com/boreale-labs/boreale-link/commit/4786ac10713a9a8e72366ecfd41bdebd91e7b460))
+
+
+### 🧰 Other
+
+* **agent:** drop the unused csrng service and document services and stacks ([#83](https://github.com/boreale-labs/boreale-link/issues/83)) ([721a684](https://github.com/boreale-labs/boreale-link/commit/721a684f7a88fbbd9313558b80c92d9c8da53d7b))
+
 ## [0.3.0](https://github.com/boreale-labs/boreale-link/compare/v0.2.0...v0.3.0) (2026-12-15)
 
 
