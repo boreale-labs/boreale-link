@@ -160,6 +160,42 @@ Home Assistant goes to
 then tries again every 30 s.
 Details: [`docs/sync-protocol.md`](https://github.com/boreale-labs/PlayGuard/blob/main/docs/sync-protocol.md).
 
+## Services and stacks
+
+What the agent's `boreale-link.json` lets it open, read off the code on
+2026-12-19 (nothing measured on a console). Only `sm`, `fs` and `time` stay
+open for the whole run; every other session is opened for one read and closed
+right after, and the sockets stay up once the first connection made them.
+
+| Service (`service_access`) | Used by | Held |
+|---|---|---|
+| `fsp-srv` | the SD card (`fsInitialize`, one session) | the whole run |
+| `time:u` | `timeInitialize`; the clock check's accuracy read (`time_network_accuracy` tries `time:s` first, which the agent does not hold, then falls back here) | the whole run |
+| `pctl:a`, `pctl:s`, `pctl:r` | the parental-control session, libnx takes the first that answers | one order, then closed |
+| `set:sys`, `set:` | firmware version at boot; model, nickname, region | one read |
+| `spl:` | Atmosphère's mark at boot (`splGetConfig` 65000) | boot only |
+| `psm`, `ts`, `apm`, `omm`, `nifm:u` | the console readings thread (battery, temperature, performance mode, operation mode, network) | one read each |
+| `pdm:qry` | the play log (today, the week) | one read |
+| `bsd:u`, `bsd:s`, `sfdnsres`, `ssl` | the broker, the version checks, SNTP; `ssl` per TLS connection | sockets: from the first connection; `ssl`: per connection |
+
+`csrng` was listed until boreale-link's first agent commit but nothing calls
+it (libnx's `randomGet` reads the kernel's entropy, not `csrng`), so it was
+removed. `ns` and `acc:u*` are not listed on purpose: the agent never reads
+the games or the accounts (`playstats_fetch` and the account lists are the
+apps' side of the shared module).
+
+Memory: a static 1.5 MiB heap (`INNER_HEAP_SIZE`, 256 KiB of it for the
+sockets' buffers), a 64 KiB main stack (the manifest) and four stacks made by
+`threadCreate`: 16 KiB for the IPC server and the readings thread, 24 KiB for
+the checks thread, 8 KiB for the watchdog (and 8 KiB for each `omm` call,
+which lives for one call). Counting stack frames of the host build at `-O2`
+(`-fstack-usage`, x86-64, so only an order of magnitude), the deepest path of
+the checks thread (`checks_thread` 2.0 KiB, `bl_http_get` 1.4 KiB, the logger
+0.8 KiB and `vsnprintf` under it) stays near 6 KiB of its 24, so there is
+room, but a smaller stack saves a few KiB of a 1.5 MiB heap and nothing
+measured on a console says it is safe: the sizes stay until the `system`
+document's `heap used` and a high-water mark of each stack can be read on one.
+
 ## Build
 
 The agent compiles boreale-kit's console helpers (`source/core`), and the kit
