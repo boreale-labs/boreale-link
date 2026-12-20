@@ -47,7 +47,7 @@ if ! kill -0 "$BROKER" 2>/dev/null; then
     echo "FAIL the broker did not start:"; cat "$WORK/mosquitto.log"
     exit 1
 fi
-mosquitto_sub -p "$PORT" -v -t "$BASE/#" -F '%t %r %p' > "$WORK/topics" 2>&1 &
+mosquitto_sub -p "$PORT" -v -t "boreale/#" -F '%t %r %p' > "$WORK/topics" 2>&1 &
 PIDS+=($!)
 mosquitto_sub -p "$PORT" -v -t 'homeassistant/#' -F '%t %p' > "$WORK/discovery" 2>&1 &
 PIDS+=($!)
@@ -117,6 +117,22 @@ say "crash"
 wait "$AGENT" 2>/dev/null || true
 sleep 1
 tail -n 3 "$WORK/topics" | grep -q "^$BASE/availability [01] offline" && echo "ok   the last will: offline after a crash" || { echo "FAIL the last will"; FAILED=1; }
+
+# The console id made from the NAND: the same SD card, but set:sys answers. The
+# agent leaves the stored id behind and publishes it as the former one.
+NEWID=1b9c9103
+mkfifo "$WORK/in2"
+exec 4<>"$WORK/in2"
+BL_FAKE_MII_AUTHOR=000102030405060708090a0b0c0d0e0f "$BIN" "$WORK/console" "$WORK/console.init" < "$WORK/in2" > "$WORK/agent2.out" 2>&1 &
+AGENT2=$!
+PIDS+=($AGENT2)
+check "the agent starts again, set:sys readable" "$WORK/agent2.out" '^READY$'
+check "the console is now under its NAND id" "$WORK/topics" "^boreale/$NEWID/availability [01] online"
+check "the system document names the NAND as the id's source" "$WORK/topics" "^boreale/$NEWID/system [01] .*\"identity\":\{\"id_source\":\"nand\",\"former_id\":\"$ID\"\}"
+grep -q "^console_id=$ID\$" "$SD/config/boreale/link.conf" && echo "ok   link.conf is left as it was" || { echo "FAIL link.conf was rewritten"; FAILED=1; }
+printf 'crash\n' >&4
+wait "$AGENT2" 2>/dev/null || true
+exec 4>&-
 
 if [ "$FAILED" -ne 0 ]; then
     echo "--- agent output"; tail -n 20 "$WORK/agent.out"

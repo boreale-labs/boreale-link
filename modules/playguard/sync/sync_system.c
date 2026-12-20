@@ -57,6 +57,15 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
     bl_json_kstr_or_null(&j, "agent_build", s->agent_build);   // added to schema 1: a reader that does not know it skips it
     bl_json_obj_end(&j);
 
+    // Who the console is: where its id comes from, and the id it had before
+    // (a reader that does not know `identity` skips it, schema 1). Home
+    // Assistant offers to attach the device it knew under `former_id`.
+    bl_json_key(&j, "identity");
+    bl_json_obj(&j);
+    bl_json_kstr_or_null(&j, "id_source", s->id_source && s->id_source[0] ? s->id_source : NULL);
+    bl_json_kstr_or_null(&j, "former_id", s->former_id && s->former_id[0] ? s->former_id : NULL);
+    bl_json_obj_end(&j);
+
     if (s->health) {
         const SyncAgentHealth *h = s->health;
         bl_json_key(&j, "agent");

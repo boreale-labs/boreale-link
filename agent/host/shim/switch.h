@@ -58,9 +58,11 @@ typedef struct { u32 tcp_tx_buf_size, tcp_rx_buf_size, tcp_tx_buf_max_size, tcp_
 static inline Result smInitialize(void) { return 0; }
 static inline void smExit(void) {}
 static inline void diagAbortWithResult(Result rc) { (void)rc; abort(); }
-static inline Result setsysInitialize(void) { return 1; }
+static inline Result setsysInitialize(void) { return 0; }
 static inline void setsysExit(void) {}
 static inline Result setsysGetFirmwareVersion(SetSysFirmwareVersion *f) { (void)f; return 1; }
+typedef struct { u8 uuid[16]; } Uuid;
+Result setsysGetMiiAuthorId(Uuid *out);   // fake_console.c
 static inline Result splInitialize(void) { return 1; }
 static inline void splExit(void) {}
 static inline Result splGetConfig(SplConfigItem i, u64 *o) { (void)i; (void)o; return 1; }

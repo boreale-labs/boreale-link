@@ -34,15 +34,20 @@ bool sync_conf_id_valid(const char *id)
     return true;
 }
 
-void sync_conf_device_id(const SyncConf *c, char out[SYNC_ID_LEN + 1])
+void sync_conf_id_to_device(const char *id, bool emummc, char out[SYNC_ID_LEN + 1])
 {
     out[0] = '\0';
-    if (!sync_conf_id_valid(c->console_id)) return;
-    memcpy(out, c->console_id, SYNC_ID_LEN + 1);
-    if (!c->emummc) return;
+    if (!sync_conf_id_valid(id)) return;
+    memcpy(out, id, SYNC_ID_LEN + 1);
+    if (!emummc) return;
     const char d = out[0];
     const int v = (d >= '0' && d <= '9' ? d - '0' : d - 'a' + 10) ^ 8;
     out[0] = (char)(v < 10 ? '0' + v : 'a' + v - 10);
+}
+
+void sync_conf_device_id(const SyncConf *c, char out[SYNC_ID_LEN + 1])
+{
+    sync_conf_id_to_device(c->console_id, c->emummc, out);
 }
 
 void sync_conf_device_name(const SyncConf *c, const char *nickname, char *out, size_t cap)
