@@ -383,6 +383,14 @@ bool sync_order_expired(uint64_t now_posix, int64_t ts, uint32_t ttl_min)
     return (int64_t)now_posix - ts > (int64_t)ttl_min * 60 + SYNC_ORDER_SKEW_S;
 }
 
+SyncReason sync_order_clock_doubt(uint64_t now_posix, int64_t ts, uint32_t ttl_min)
+{
+    if (ttl_min == 0 || ts <= 0) return SyncReason_None;
+    if (now_posix == 0) return SyncReason_ClockUnknown;
+    if (ts > (int64_t)now_posix + SYNC_ORDER_SKEW_S) return SyncReason_ClockBehind;
+    return SyncReason_None;
+}
+
 const char *sync_reason_name(SyncReason r)
 {
     switch (r) {
@@ -408,6 +416,8 @@ const char *sync_reason_name(SyncReason r)
         case SyncReason_NoRules: return "no_rules";
         case SyncReason_Busy: return "busy";
         case SyncReason_Expired: return "expired";
+        case SyncReason_ClockUnknown: return "clock_unknown";
+        case SyncReason_ClockBehind: return "clock_behind";
     }
     return "unknown";
 }

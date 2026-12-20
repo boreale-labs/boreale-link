@@ -52,9 +52,16 @@ boreale-kit's `tests/sysmodule_flow/`).
   `order_ttl_min` in `sync.conf` (30 minutes, `0` never expires), plus five
   minutes for the console's clock, is not carried out: the agent clears it on
   the broker, reports it as an event refused with the reason `expired` and
-  journals it at Info level. A live order, a stamp in the console's future or
-  an unknown console clock are never expired, and the settings (limits,
-  bedtime, switches) stay retained without a delay. An envelope with a newer
+  journals it at Info level. When the console's clock cannot tell how old a
+  stamped retained one-shot is, the order is refused the same way: with the
+  reason `clock_unknown` when the clock is not set, `clock_behind` when the
+  stamp is later than the console's clock by more than the five minutes of
+  tolerance (a reset clock would make an old order look fresh). The agent
+  journals it at Warning level; Home Assistant sees the refusal in the same
+  `command_rejected` event and last result. `order_ttl_min = 0` turns every
+  one of these checks off. A live order, a plain-text order (no stamp) and the
+  settings (limits, bedtime, switches) are never judged by the clock and stay
+  retained without a delay. An envelope with a newer
   `schema` is refused as `invalid`, never guessed at.
 - Puts the usual limit back by itself the day after extra time, as PlayGuard
   does (not while the lower limit would stop the game in progress, on the
