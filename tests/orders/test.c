@@ -90,6 +90,25 @@ static void test_expiry(void)
     CHECK(!sync_order_expired(t0 + 30 * 60 + 200, ts, 30));
 }
 
+static void test_clock_doubt(void)
+{
+    const int64_t ts = 1764797000;
+    const uint64_t t0 = (uint64_t)ts;
+    CHECK(sync_order_clock_doubt(t0 + 60, ts, 30) == SyncReason_None);
+    CHECK(sync_order_clock_doubt(t0 + 3 * 86400, ts, 30) == SyncReason_None);   // old: the expiry's business
+    CHECK(sync_order_clock_doubt(0, ts, 30) == SyncReason_ClockUnknown);
+    CHECK(sync_order_clock_doubt(t0 - 7200, ts, 30) == SyncReason_ClockBehind);
+    // The tolerance, both sides of its edge.
+    CHECK(sync_order_clock_doubt(t0 - SYNC_ORDER_SKEW_S, ts, 30) == SyncReason_None);
+    CHECK(sync_order_clock_doubt(t0 - SYNC_ORDER_SKEW_S - 1, ts, 30) == SyncReason_ClockBehind);
+    // Nothing to judge, or the check turned off (0 = no delay, no check).
+    CHECK(sync_order_clock_doubt(0, 0, 30) == SyncReason_None);
+    CHECK(sync_order_clock_doubt(0, ts, 0) == SyncReason_None);
+    CHECK(sync_order_clock_doubt(t0 - 7200, ts, 0) == SyncReason_None);
+    CHECK(!strcmp(sync_reason_name(SyncReason_ClockUnknown), "clock_unknown"));
+    CHECK(!strcmp(sync_reason_name(SyncReason_ClockBehind), "clock_behind"));
+}
+
 static void test_one_shots(void)
 {
     CHECK(sync_intent_is_one_shot(SyncIntent_BonusTime) && sync_intent_is_one_shot(SyncIntent_StopToday));
@@ -146,6 +165,7 @@ int main(void)
     test_envelope();
     test_refused();
     test_expiry();
+    test_clock_doubt();
     test_one_shots();
     test_conf();
     return CHECK_DONE("orders: envelope and expiry assertions passed");

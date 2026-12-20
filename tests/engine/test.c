@@ -214,17 +214,51 @@ static void test_delay_and_clock(void)
     turns(6);
     CHECK(host.orders == 1);
 
-    // The console's clock: unknown, or behind the sender's by hours (the stamp is in its future): kept.
+    // The console's clock unknown, or behind the sender's by hours (the stamp
+    // is in its future): its age cannot be told, the order is refused and
+    // cleared on the broker, with the reason published.
     setup(0, 30);
     retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
     start();
     turns(6);
-    CHECK(host.orders == 1);
+    CHECK(host.orders == 0 && eng.status.rejected == 1 && cleared(SET("add_bonus_time")));
+    CHECK(strstr(eng.status.last_result, ": clock_unknown"));
+    const Message *ev = last_on(BASE "/playguard/event");
+    CHECK(ev && strstr(ev->payload, "command_rejected") && strstr(ev->payload, "\"clock_unknown\""));
     setup(T0 - 7200, 30);
+    retained_order(SET("stop_today"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"PRESS\"}");
+    start();
+    turns(6);
+    CHECK(host.orders == 0 && eng.status.rejected == 1 && cleared(SET("stop_today")));
+    CHECK(strstr(eng.status.last_result, ": clock_behind"));
+    ev = last_on(BASE "/playguard/event");
+    CHECK(ev && strstr(ev->payload, "\"clock_behind\""));
+    // Within the tolerance behind: kept.
+    setup(T0 - 200, 30);
     retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
     start();
     turns(6);
     CHECK(host.orders == 1);
+    // order_ttl_min = 0 turns every clock check off: an unknown or late clock keeps the order.
+    setup(0, 0);
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
+    start();
+    turns(6);
+    CHECK(host.orders == 1);
+    setup(T0 - 7200, 0);
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
+    start();
+    turns(6);
+    CHECK(host.orders == 1);
+    // A setting, a plain-text one-shot (no stamp) and a live order are not judged by the clock.
+    setup(0, 30);
+    retained_order(SET("limit_mon"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"90\"}");
+    retained_order(SET("add_bonus_time_60"), "PRESS");
+    start();
+    turns(8);
+    now += 10000;
+    turns(4);
+    CHECK(host.orders == 2 && eng.status.rejected == 0);
     // A little ahead of the sender's (within the tolerance): kept.
     setup(T0 + 30 * 60 + 200, 30);
     retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");

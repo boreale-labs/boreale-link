@@ -89,6 +89,8 @@ typedef enum {
     SyncReason_BreaksOff,            // the pause's length needs the pauses on
     SyncReason_NoRules,              // the pauses and the weekly budget are kept in rules.json, which is not there (or not readable)
     SyncReason_Expired,              // a retained one-shot order (extra time, a press) older than the delay: ignored, cleared on the broker
+    SyncReason_ClockUnknown,         // a stamped retained one-shot order, and the console's clock is not set: its age cannot be judged, refused
+    SyncReason_ClockBehind,          // a stamped retained one-shot order stamped later than the console's clock (beyond the tolerance): refused
 } SyncReason;
 
 // Bytes of `payload` (not NUL-terminated) for `entity`. On success *out is
@@ -150,6 +152,13 @@ bool sync_intent_is_one_shot(SyncIntentKind kind);
 // order has no stamp, the delay is 0, the clock is unknown, or the stamp is
 // not in the past (the clocks differ: it is fresh).
 bool sync_order_expired(uint64_t now_posix, int64_t ts, uint32_t ttl_min);
+// Whether the console's clock lets the age of a retained one-shot order be
+// judged at all: ClockUnknown when `now_posix` is 0, ClockBehind when the
+// stamp is later than `now_posix` by more than SYNC_ORDER_SKEW_S, else None.
+// None as well when the order has no stamp or the delay is 0 (`order_ttl_min`
+// 0 turns every check off). The caller applies it to a retained order only: a
+// live one is fresh by construction.
+SyncReason sync_order_clock_doubt(uint64_t now_posix, int64_t ts, uint32_t ttl_min);
 
 // "out_of_range" …, as the protocol names them.
 const char *sync_reason_name(SyncReason r);
