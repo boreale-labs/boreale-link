@@ -92,6 +92,49 @@ size_t probe_conf_write(const ProbeConf *conf, ProbeMask mask, char *out, size_t
 // proven; `ui=on` overrides it.
 bool probe_ui_wanted(ProbeUiMode mode, const char *state_text, bool screen_proven);
 
+// ---- a run that did not come back: /config/boreale/probe/probe.run (schema 1) ----
+//
+// A call that kills or freezes the program leaves no line saying so. Before each
+// trial (and each step of one that has steps, like T1's services) the program
+// writes where it is; the next start finds a run still marked active, takes the
+// trial (or the step) it was in for the one that fell, and does not run it again
+// unless it is ticked on purpose.
+//
+//     schema=1
+//     active=1              1 while a run is going, 0 after a clean end
+//     selected=T0,T1,...    what that run was asked to do
+//     done=T0,T1            trials that came back
+//     current=T4            the trial in progress ("" none)
+//     step=capsa            its step in progress ("" none)
+//     crashed=T4            trials that did not come back, kept until ticked again
+//     crashed_steps=T1:capsa,...   steps that did not come back
+
+#define PROBE_STEP_MAX    32
+#define PROBE_STEPS_KEEP  192
+#define PROBE_RUN_SCHEMA  1u
+
+typedef struct {
+    bool      active;
+    ProbeMask selected, done, crashed;
+    size_t    current;                       // PROBE_TEST_COUNT when none
+    char      step[PROBE_STEP_MAX];
+    char      crashed_steps[PROBE_STEPS_KEEP];   // "T1:capsa,T1:avm"
+    bool      may_write;                     // false: a newer schema, left alone
+} ProbeRunState;
+
+void probe_state_init(ProbeRunState *st);
+void probe_state_parse(ProbeRunState *st, const char *text, size_t len);   // NULL: empty
+size_t probe_state_format(const ProbeRunState *st, char *out, size_t cap);
+// A run still active is one that did not come back: its current trial (or step)
+// is recorded as fallen, the run closed. The trial's index, or PROBE_TEST_COUNT
+// when there was nothing to blame; `step_out` (PROBE_STEP_MAX) gets the step.
+size_t probe_state_recover(ProbeRunState *st, char *step_out);
+bool   probe_state_step_crashed(const ProbeRunState *st, const char *test_id, const char *step);
+// The selection after a fallen run: what was asked, not done, not fallen.
+ProbeMask probe_state_resume(const ProbeRunState *st);
+// Ticking a fallen trial again means trying it again.
+void probe_state_forgive(ProbeRunState *st, ProbeMask ticked);
+
 // ---- a run ----
 
 typedef enum {

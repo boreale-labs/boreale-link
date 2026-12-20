@@ -96,7 +96,7 @@ static void hint(Canvas *canvas, Font *font, int *x, int y, const char *key, con
 
 // ---- the list ----
 
-void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char *version, ProbeMask mask, size_t cursor, const char *notice)
+void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char *version, ProbeMask mask, ProbeMask crashed, size_t cursor, const char *notice)
 {
     frame_begin(canvas);
     header(canvas, font, flavor, version, "ready", C_GREEN);
@@ -113,7 +113,10 @@ void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char 
         if (!on) gfx_round_rect(canvas, x0 + 2, y + 5, 14, 14, 4, C_CARD);
         font_draw(font, canvas, x0 + 36, y + 2, t->id, 15, C_YELLOW, 0, true);
         font_draw(font, canvas, x0 + 100, y + 2, t->title, 15, t->locked ? C_DIM : C_TEXT, 0, false);
-        if (t->warning) {
+        if (probe_mask_has(crashed, i)) {
+            gfx_pill(canvas, PAGE_W - MARGIN - 130, y + 2, 98, 20, C_RED);
+            font_draw(font, canvas, PAGE_W - MARGIN - 120, y + 4, "fell last run", 13, rgba(20, 6, 6, 255), 0, true);
+        } else if (t->warning) {
             gfx_pill(canvas, PAGE_W - MARGIN - 130, y + 2, 98, 20, C_ORANGE);
             font_draw(font, canvas, PAGE_W - MARGIN - 118, y + 4, "acts", 13, rgba(20, 14, 6, 255), 0, true);
         } else if (t->person) {

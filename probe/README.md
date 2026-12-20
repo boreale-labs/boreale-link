@@ -59,6 +59,17 @@ one up (which does run on libounce), with the console's shared font. The program
 the screen on its own, and `ui=on` in `probe.conf` forces it back. A screen that
 freezes can be killed from the Home menu; the log and report do not depend on it.
 
+**A trial that does not come back is cut out.** Before each trial (and, in T1,
+before each service) the program writes where it is to `probe.run` (`schema=1`:
+`active`, `selected`, `done`, `current`, `step`, `crashed`, `crashed_steps`). If the
+next start finds a run still marked active, the program died or froze in that
+trial: the screen says so, the trial is shown with a red "fell last run" mark and
+unticked, the trials the run had not reached are ticked, and nothing it did is
+asked twice. In T1 only the service that fell is skipped (a warning line says so),
+the others run. Ticking a fallen trial again tries it again; deleting `probe.run`
+forgets everything. A trial whose call fails returns an error code that is logged:
+the trial ends and the next one starts.
+
 ## What it checks
 
 | Id | What | How |

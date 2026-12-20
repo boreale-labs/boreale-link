@@ -324,6 +324,64 @@ static void test_ui_wanted(void)
     CHECK(!probe_ui_wanted(ProbeUi_Off, "ok\n", true));
 }
 
+static ProbeMask bit(const char *id) { return (ProbeMask)1u << probe_test_index(id); }
+
+// A run that did not come back: the trial (or the step) it was in is blamed, once.
+static void test_run_state(void)
+{
+    ProbeRunState st;
+    char step[PROBE_STEP_MAX];
+    probe_state_parse(&st, NULL, 0);
+    CHECK(!st.active && st.may_write && st.current == PROBE_TEST_COUNT && !st.crashed);
+    CHECK(probe_state_recover(&st, step) == PROBE_TEST_COUNT);   // nothing to blame
+
+    // A run that stopped in T4: T4 fell, T0 came back, T2 never started.
+    probe_state_init(&st);
+    st.active   = true;
+    st.selected = bit("T0") | bit("T2") | bit("T4");
+    st.done     = bit("T0");
+    st.current  = probe_test_index("T4");
+    char text[640];
+    size_t n = probe_state_format(&st, text, sizeof(text));
+    CHECK(n > 0 && strstr(text, "schema=1\n") && strstr(text, "active=1\n") && strstr(text, "current=T4\n"));
+    ProbeRunState back;
+    probe_state_parse(&back, text, n);
+    CHECK(back.active && back.selected == st.selected && back.done == st.done && back.current == st.current);
+    CHECK(probe_state_recover(&back, step) == probe_test_index("T4") && !step[0]);
+    CHECK(!back.active && back.crashed == bit("T4") && back.current == PROBE_TEST_COUNT);
+    CHECK(probe_state_resume(&back) == bit("T2"));   // asked, not done, not fallen
+    // Recovered once: the file written after it has nothing active, the fall stays.
+    n = probe_state_format(&back, text, sizeof(text));
+    probe_state_parse(&st, text, n);
+    CHECK(!st.active && st.crashed == bit("T4") && probe_state_recover(&st, step) == PROBE_TEST_COUNT);
+    // Ticking it again is trying it again.
+    probe_state_forgive(&st, bit("T4") | bit("T2"));
+    CHECK(!st.crashed);
+
+    // A step that fell: the step is blamed, not the whole trial.
+    probe_state_init(&st);
+    st.active  = true;
+    st.current = probe_test_index("T1");
+    snprintf(st.step, sizeof(st.step), "caps:a");
+    n = probe_state_format(&st, text, sizeof(text));
+    probe_state_parse(&back, text, n);
+    CHECK(probe_state_recover(&back, step) == probe_test_index("T1") && !strcmp(step, "caps:a"));
+    CHECK(!back.crashed && probe_state_step_crashed(&back, "T1", "caps:a"));
+    CHECK(!probe_state_step_crashed(&back, "T1", "caps") && !probe_state_step_crashed(&back, "T2", "caps:a"));
+    n = probe_state_format(&back, text, sizeof(text));
+    probe_state_parse(&st, text, n);
+    CHECK(probe_state_step_crashed(&st, "T1", "caps:a"));   // kept across starts
+
+    // A newer schema is left alone: nothing blamed, nothing written.
+    const char *newer = "schema=2\nactive=1\ncurrent=T4\n";
+    probe_state_parse(&st, newer, strlen(newer));
+    CHECK(!st.may_write && !st.active && probe_state_recover(&st, step) == PROBE_TEST_COUNT);
+    // Keys it does not know are skipped.
+    const char *extra = "schema=1\nactive=0\nfuture=1\n";
+    probe_state_parse(&st, extra, strlen(extra));
+    CHECK(st.may_write && !st.active);
+}
+
 static void test_run(void)
 {
     Mem m = {{0}, 0, 0};
@@ -438,12 +496,12 @@ static void test_view(void)
         const char *sfx = pass ? "-1080" : "";
         char name[64];
 
-        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), probe_test_index("T21"), "No saved selection yet: the defaults are ticked.");
+        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), 0, probe_test_index("T21"), "No saved selection yet: the defaults are ticked.");
         CHECK(px[0] != 0 && px[(h / 2) * w + w / 2] != 0);   // the page is painted
         const unsigned long menu_hash = hash_canvas(&c);
         snprintf(name, sizeof(name), "menu%s", sfx);
         save_ppm(&c, name);
-        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), probe_test_index("T1"), NULL);
+        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), (ProbeMask)1u << probe_test_index("T4"), probe_test_index("T1"), NULL);
         CHECK(hash_canvas(&c) != menu_hash);   // the cursor and the warning moved
 
         const unsigned long before = hash_canvas(&c);
@@ -551,6 +609,7 @@ int main(void)
     test_conf();
     test_ui_wanted();
     test_run();
+    test_run_state();
     test_view();
     test_report();
     CHECK_DONE("probe");

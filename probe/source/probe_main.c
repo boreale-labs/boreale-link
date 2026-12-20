@@ -58,6 +58,7 @@
 #define REPORT_PATH  LOG_DIR "/probe-" PROBE_FLAVOR ".report.txt"
 #define CONF_PATH    LOG_DIR "/probe.conf"
 #define STATE_PATH   LOG_DIR "/ui.state"
+#define RUN_PATH     LOG_DIR "/probe.run"
 
 #define WATCH_SECONDS 45   // T13: how long the app is watched for focus and mode changes
 #define EVENTS_SHOWN  24   // T3: the newest play-log entries listed
@@ -158,6 +159,8 @@ static bool start_font(void)
     return true;
 }
 
+static ProbeRunState s_state;   // see state_save()
+
 static void present(bool finished)
 {
     if (!s_screen) return;
@@ -168,7 +171,7 @@ static void present(bool finished)
     switch (s_view.scene) {
     case Scene_Menu:
     case Scene_Confirm:
-        probe_view_menu(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, s_view.mask, s_view.cursor, s_view.notice);
+        probe_view_menu(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, s_view.mask, s_state.crashed, s_view.cursor, s_view.notice);
         if (s_view.scene == Scene_Confirm) probe_view_confirm(&canvas, &s_font, s_view.cursor);
         break;
     default:
@@ -262,6 +265,36 @@ static bool sd_write_text(const char *path, const char *text, size_t len)
     const Result rc = fsFileWrite(&f, 0, text, len, FsWriteOption_Flush);
     fsFileClose(&f);
     return R_SUCCEEDED(rc);
+}
+
+// Where the run is, kept on the SD before each trial (and each step of one) so a
+// start after a freeze or a crash knows which call did not come back
+// (probe_menu.h, "a run that did not come back"). A failed write is not an error
+// of the trial: the run goes on without the safety net.
+static void state_save(void)
+{
+    if (!s_state.may_write) return;
+    char text[640];
+    const size_t n = probe_state_format(&s_state, text, sizeof(text));
+    if (n) sd_write_text(RUN_PATH, text, n);
+}
+
+static void state_step(const char *step)
+{
+    snprintf(s_state.step, sizeof(s_state.step), "%s", step ? step : "");
+    state_save();
+}
+
+// The previous run, read at start. Returns the trial it fell in (or
+// PROBE_TEST_COUNT), `step` the step.
+static size_t state_load(char *step)
+{
+    char text[640];
+    const size_t n = sd_read_text(RUN_PATH, text, sizeof(text));
+    probe_state_parse(&s_state, n ? text : NULL, n);
+    const size_t fell = probe_state_recover(&s_state, step);
+    if (fell < PROBE_TEST_COUNT) state_save();   // the fall is kept until ticked again
+    return fell;
 }
 
 // The verdict a trial states for the screen and the report ("GO", "BLOCKED").
@@ -389,11 +422,18 @@ static void t1_services(void)
     for (size_t i = 0; i < n; i++) {
         ProbeService *s = &s_services[i];
         s->name  = PROBE_SERVICE_NAMES[i];
+        if (probe_state_step_crashed(&s_state, "T1", s->name)) {
+            // It took the program down last time: not asked again.
+            probe_logl(&s_log, ProbeLevel_Warning, "T1 %-9s skipped: it did not come back last run", s->name);
+            continue;
+        }
         s->tried = true;
         probe_log(&s_log, "T1 trying %s", s->name);
+        state_step(s->name);
         Service srv;
         s->rc = smGetService(&srv, s->name);
         if (R_SUCCEEDED(s->rc)) serviceClose(&srv);
+        state_step(NULL);
         const char *hint = probe_sm_hint(s->rc);
         probe_log(&s_log, "T1 %-9s rc=%s%s%s", s->name, RC(s->rc), hint ? " " : "", hint ? hint : "");
     }
@@ -1092,6 +1132,15 @@ static void run_selected(ProbeMask mask)
     if (!s_sd.file_open) probe_logl(&s_log, ProbeLevel_Warning, "the SD log could not be opened (%s)", LOG_PATH);
     draw_run(false);
 
+    // Ticking a trial that fell last time is trying it again.
+    probe_state_forgive(&s_state, mask);
+    s_state.active   = true;
+    s_state.selected = mask;
+    s_state.done     = 0;
+    s_state.current  = PROBE_TEST_COUNT;
+    s_state.step[0]  = '\0';
+    state_save();
+
     const size_t n = sizeof(TEST_FNS) / sizeof(TEST_FNS[0]);
     if (n != PROBE_TEST_COUNT) probe_logl(&s_log, ProbeLevel_Error, "internal: %u functions for %u trials", (unsigned)n, (unsigned)PROBE_TEST_COUNT);
     for (size_t i = 0; i < n && i < PROBE_TEST_COUNT && !s_closing; i++) {
@@ -1099,9 +1148,16 @@ static void run_selected(ProbeMask mask)
         s_skip = false;
         probe_run_begin(&s_run, i, &s_log);
         draw_run(false);
+        s_state.current = i;
+        s_state.step[0] = '\0';
+        state_save();   // before the first call of the trial: a fall is blamed on it
         const u64 t = now_ms();
         TEST_FNS[i]();
         probe_run_end(&s_run, i, &s_log, s_skip, (uint32_t)(now_ms() - t));
+        s_state.done |= (ProbeMask)1u << i;
+        s_state.current = PROBE_TEST_COUNT;
+        s_state.step[0] = '\0';
+        state_save();
         if (!appletMainLoop()) s_closing = true;
     }
 
@@ -1110,6 +1166,9 @@ static void run_selected(ProbeMask mask)
     static char report[3072];
     const size_t rn = probe_report(report, sizeof(report), PROBE_FLAVOR, PROBE_VERSION, &s_run, s_log.lines);
     if (!sd_write_text(REPORT_PATH, report, rn)) probe_logl(&s_log, ProbeLevel_Warning, "the report could not be written (%s)", REPORT_PATH);
+    s_state.active  = false;
+    s_state.current = PROBE_TEST_COUNT;
+    state_save();   // a clean end: the next start has nothing to recover
     s_in_run = false;
     sd_log_close();
     draw_run(true);
@@ -1139,9 +1198,9 @@ static PKey wait_key(void)
 }
 
 // The list. Returns the mask to run, or 0 to leave.
-static ProbeMask menu(const char *notice)
+static ProbeMask menu(const char *notice, ProbeMask start)
 {
-    s_view.mask   = s_conf.mask;
+    s_view.mask   = start;
     s_view.cursor = 0;
     s_view.notice = notice;
     for (;;) {
@@ -1186,6 +1245,22 @@ int main(void)
         const size_t n = sd_read_text(CONF_PATH, text, sizeof(text));
         probe_conf_parse(&s_conf, n ? text : NULL, n);
     }
+    // A run that did not come back: blame it, and start from what it had left.
+    char fell_step[PROBE_STEP_MAX];
+    const size_t fell = state_load(fell_step);
+    ProbeMask start = s_conf.mask & ~s_state.crashed;
+    static char fell_notice[200];
+    const char *notice = NULL;
+    if (fell < PROBE_TEST_COUNT) {
+        start = probe_state_resume(&s_state) ? probe_state_resume(&s_state) : start;
+        if (fell_step[0])
+            snprintf(fell_notice, sizeof(fell_notice), "The last run stopped in %s at %s: skipped now. The rest is ticked.",
+                     PROBE_TESTS[fell].id, fell_step);
+        else
+            snprintf(fell_notice, sizeof(fell_notice), "The last run stopped in %s: unticked. The trials it had not run are ticked.",
+                     PROBE_TESTS[fell].id);
+        notice = fell_notice;
+    }
     char state[16];
     sd_read_text(STATE_PATH, state, sizeof(state));
     const bool want_screen = probe_ui_wanted(s_conf.ui, state[0] ? state : NULL, PROBE_SCREEN_PROVEN);
@@ -1199,8 +1274,8 @@ int main(void)
             s_have_pad = true;
             // A first frame proves the display: only then is the mark moved on.
             s_view.scene  = Scene_Menu;
-            s_view.mask   = s_conf.mask;
-            s_view.notice = NULL;
+            s_view.mask   = start;
+            s_view.notice = notice;
             present(false);
             ui_state("ok");
         } else {
@@ -1209,9 +1284,9 @@ int main(void)
     }
 
     if (s_screen) {
-        const char *notice = s_conf.found ? NULL : "No saved selection yet: the defaults are ticked.";
+        if (!notice && !s_conf.found) notice = "No saved selection yet: the defaults are ticked.";
         for (;;) {
-            const ProbeMask mask = menu(notice);
+            const ProbeMask mask = menu(notice, start);
             if (!mask || s_closing) break;
             if (s_conf.may_write) {   // the reads only: a trial that acts is never kept
                 static char text[512];
@@ -1221,11 +1296,12 @@ int main(void)
             run_selected(mask);
             if (s_closing) break;
             notice = "The previous log was kept as probe-" PROBE_FLAVOR ".previous.log.";
+            start  = mask;
             if (wait_key() != PKey_A) break;   // A: back to the list; + or B: quit
         }
     } else {
         // No screen: the saved reads, and the trials that act only if the file asks for them.
-        run_selected(s_conf.mask | s_conf.acts);
+        run_selected((s_conf.mask | s_conf.acts) & ~s_state.crashed);
     }
 
     if (s_screen) {

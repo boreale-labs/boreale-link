@@ -18,7 +18,7 @@ extern "C" {
 #endif
 
 // The frame is laid out in 1280x720 and scaled to the canvas.
-void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char *version, ProbeMask mask, size_t cursor, const char *notice);
+void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char *version, ProbeMask mask, ProbeMask crashed, size_t cursor, const char *notice);
 // Over the list: what the trial does, then the two keys.
 void probe_view_confirm(Canvas *canvas, Font *font, size_t index);
 void probe_view_run(Canvas *canvas, Font *font, const char *flavor, const char *version, const ProbeRun *run, bool finished);
