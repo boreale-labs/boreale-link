@@ -19,17 +19,12 @@ Copy `boreale-probe.nro` (Switch) or `boreale-probe-switch2.nro` (Switch 2) to
 `/switch/` and start it from the album (or, on a Switch 2, from a game that
 loads NROs).
 
-```
-Boreale console probe 0.1.0 (switch)
-Pick what to run, then press +. Nothing is installed or changed by a read.
-
-  [*] T0  Context: firmware, model, SD folders, how it was started
-  [x] T1  Services a session opens on, and the verdict GO / NO-GO
-  ...
-  [ ] T20 HOME-button LED of the paired controllers (you watch it)     !
-> [ ] T21 HOME-button block: three windows, you press HOME in each     !
-  [ ] T13 Applet type, focus and mode for 45 s (HOME, sleep, dock)     *
-```
+The screen is a dark panel: a header with the version and the state on the
+right, the list of trials (or, during a run, a timed log with each trial's
+`begin` line in yellow, verdicts in green, refusals in orange and errors in
+red), and a card at the bottom with the current trial and a progress bar. The
+look follows Civ-Autoloader's panel; the code of its display and font set-up is
+adapted under its MIT licence (`probe/THIRD_PARTY_NOTICES.md`).
 
 | Key | List | While it runs | Finished |
 |---|---|---|---|
@@ -40,12 +35,13 @@ Pick what to run, then press +. Nothing is installed or changed by a read.
 | + | run | | quit |
 | B or - | quit | skip the trial that is waiting for you (T13, T20, T21) | quit |
 
-`[*]` always runs (T0 writes the log's first lines), `!` acts on the console and
-`*` waits for you to press something. The reads of the defaults take about ten
-seconds. Each trial's row shows `ok`, `WARN` (a line at warning level: a
+A grey box always runs (T0 writes the log's first lines), an orange `acts` tag
+is a trial that acts on the console and `needs you` one that waits for you to
+press something. The reads of the defaults take about ten
+seconds. Each trial ends as `ok`, `WARN` (a line at warning level: a
 service refused, which is an answer, not a fault) or `FAIL` (an error line),
-beside the verdict it states (`GO`, `AGREE`, `BLOCKED`, ...) and the newest log
-lines below. A skipped trial reads `skip`.
+with the verdict it states (`GO`, `AGREE`, `BLOCKED`, ...) in the log and the
+report. A skipped trial reads `skip`.
 
 The selection is kept in `sdmc:/config/boreale/probe/probe.conf`: `schema=1`,
 `tests=T1,T2,...` (the reads only; a trial that acts is never saved nor read
@@ -55,18 +51,13 @@ back), `ui=auto|on|off`, and any key it does not know is written back. A newer
 only when the file says `acts=T20,T21`, the trials that act: writing that line
 is the consent.
 
-**The Switch 2 screen is not proven.** It is libnx's text console, which works
-on the Switch 1; under libounce nothing says it draws. The program writes
+**The screen has not been run by this probe on a console yet**, on neither build:
+it is a linear RGBA framebuffer in the way Civ-Autoloader's Switch 2 updater sets
+one up (which does run on libounce), with the console's shared font. The program writes
 `ui.state` (`begin` before it touches the screen, `ok` after the first frame,
 `done` on a clean exit): when a start leaves `begin`, the next one runs without
 the screen on its own, and `ui=on` in `probe.conf` forces it back. A screen that
 freezes can be killed from the Home menu; the log and report do not depend on it.
-
-Shape and ergonomics (a list of trials to tick, a confirmation before anything
-that writes, a summary at the end, a mark on the SD to recover from a bad
-start) follow the Switch homebrew installers' habit, as seen in SeanHeuc's
-Civ-Autoloader (its Switch 2 NRO asks, then shows what it will do before it
-writes). None of its code or assets is used here.
 
 ## What it checks
 

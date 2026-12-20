@@ -1,6 +1,6 @@
 // probe_menu — the pure half of the probe's screen (probe/): the list of
 // trials with what each one does to the console, the selection and the file
-// that keeps it, the state of a run, the frames the screen shows and the short
+// that keeps it, the state of a run, the state of a run and the short
 // report written beside the log. No libnx: the host tests render the frames
 // into buffers; probe_main.c only draws them and reads the pad.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
@@ -105,8 +105,8 @@ typedef enum {
 } ProbeRunStatus;
 
 #define PROBE_RESULT_MAX 44
-#define PROBE_TAIL_LINES 8
-#define PROBE_TAIL_WIDTH 78
+#define PROBE_TAIL_LINES 24
+#define PROBE_TAIL_WIDTH 150
 
 typedef struct {
     ProbeRunStatus status[PROBE_TEST_MAX];
@@ -117,6 +117,8 @@ typedef struct {
     size_t         current;                  // PROBE_TEST_COUNT when none
     ProbeMask      mask;
     char           tail[PROBE_TAIL_LINES][PROBE_TAIL_WIDTH + 1];
+    char           tail_level[PROBE_TAIL_LINES];   // E W I D V
+    uint32_t       tail_ms[PROBE_TAIL_LINES];
     unsigned       tail_total;
     uint32_t       total_ms;
 } ProbeRun;
@@ -125,23 +127,15 @@ void probe_run_init(ProbeRun *run, ProbeMask mask);
 void probe_run_begin(ProbeRun *run, size_t index, const ProbeLog *log);
 void probe_run_end(ProbeRun *run, size_t index, const ProbeLog *log, bool skipped, uint32_t elapsed_ms);
 void probe_run_result(ProbeRun *run, size_t index, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
-// The newest log line, for the screen's tail (the "[ms] " prefix and the line
-// break dropped, cut to the width).
+// The newest log line, for the screen's tail: the "[ms] L " prefix is read into
+// the time and the level, the line break dropped, the text cut to the width.
 void probe_run_tail(ProbeRun *run, const char *line, size_t len);
 
 const char *probe_run_status_name(ProbeRunStatus status);   // "ok", "warn", "FAIL", "skip", "..."
 // "ok" / "WARN" / "FAIL" over the whole run: the worst status of a trial that ran.
 ProbeRunStatus probe_run_worst(const ProbeRun *run);
 
-// ---- the frames (plain text, 80 columns, no escape codes) ----
-
-// The list: a cursor, a box per trial, the cost of the selection, the keys.
-// `notice` (may be NULL) is a line under the list ("SD log: …").
-size_t probe_ui_menu(char *out, size_t cap, const char *flavor, const char *version, ProbeMask mask, size_t cursor, const char *notice);
-// The confirmation of a trial that acts: what it does, then the two keys.
-size_t probe_ui_confirm(char *out, size_t cap, size_t index);
-// A run in progress, or its end: one row per trial with its status and verdict, then the newest lines.
-size_t probe_ui_run(char *out, size_t cap, const char *flavor, const ProbeRun *run, bool finished, const char *report_path);
+// ---- the report ----
 
 // The report written to the SD: a summary a person can paste into the issue,
 // the log being the detail.

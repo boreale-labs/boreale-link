@@ -25,8 +25,10 @@
 
 #include "core/nacp.h"
 #include "core/pctl_ops.h"
+#include "probe_gfx.h"
 #include "probe_menu.h"
 #include "probe_text.h"
+#include "probe_view.h"
 
 #ifndef PROBE_VERSION
 #define PROBE_VERSION "0.0.0"
@@ -38,15 +40,16 @@
 #define PROBE_FLAVOR "switch1"
 #endif
 
-// The screen is libnx's text console. It is proven on the Switch 1. On the
-// Switch 2 it is not: libounce's framebuffer is unmeasured, so the first start
-// leaves a mark (ui.state) and a start that froze before drawing a frame makes
-// the next one run without the screen (probe_ui_wanted). The SD log and the
-// report are the result either way.
+// The screen is a linear RGBA framebuffer drawn by probe_view (the display set-up
+// follows Civ-Autoloader's Switch 2 updater, which runs on libounce; see
+// probe/THIRD_PARTY_NOTICES.md). It has not been run by this probe on either
+// console yet, so the first start leaves a mark (ui.state) and a start that
+// froze before drawing a frame makes the next one run without the screen
+// (probe_ui_wanted). The SD log and the report are the result either way.
 #ifdef __SWITCH2__
 #define PROBE_SCREEN_PROVEN false
 #else
-#define PROBE_SCREEN_PROVEN true
+#define PROBE_SCREEN_PROVEN false
 #endif
 
 #define LOG_DIR      "/config/boreale/probe"
@@ -89,20 +92,97 @@ static u64 now_ms(void)
     return armTicksToNs(armGetSystemTick() - s_t0) / 1000000ULL;
 }
 
-static void draw(const char *frame)
+// ---- the display ----
+
+typedef struct {
+    Framebuffer fb;
+    u32         width, height;
+} Display;
+
+typedef enum { Scene_Menu, Scene_Confirm, Scene_Run, Scene_Done } Scene;
+
+static Display s_display;
+static Font    s_font;
+static struct {
+    Scene       scene;
+    ProbeMask   mask;
+    size_t      cursor;
+    const char *notice;
+} s_view;
+
+static bool try_display(u32 width, u32 height)
+{
+    NWindow *window = nwindowGetDefault();
+    if (R_FAILED(nwindowSetDimensions(window, width, height))) return false;
+    memset(&s_display.fb, 0, sizeof(s_display.fb));
+    // Two images: with one, the next framebufferBegin waits for a release that never comes.
+    if (R_FAILED(framebufferCreate(&s_display.fb, window, width, height, PIXEL_FORMAT_RGBA_8888, 2))) return false;
+    if (R_FAILED(framebufferMakeLinear(&s_display.fb))) {
+        framebufferClose(&s_display.fb);
+        return false;
+    }
+    s_display.width  = width;
+    s_display.height = height;
+    return true;
+}
+
+static bool start_display(void)
+{
+    s32 w = 0, h = 0;
+    u32 width = 1920, height = 1080;
+    if (R_SUCCEEDED(appletGetDefaultDisplayResolution(&w, &h)) && w > 0 && h > 0) {
+        width  = (u32)w;
+        height = (u32)h;
+    }
+    if (width > 2560 || height > 1440) {   // a 4K output: 1080p, scaled by the compositor
+        width  = 1920;
+        height = 1080;
+    }
+    if (try_display(width, height)) return true;
+    if ((width != 1920 || height != 1080) && try_display(1920, 1080)) return true;
+    return (width != 1280 || height != 720) ? try_display(1280, 720) : false;
+}
+
+static bool start_font(void)
+{
+    if (R_FAILED(plInitialize(PlServiceType_User))) return false;
+    memset(&s_font, 0, sizeof(s_font));
+    PlFontData data;
+    memset(&data, 0, sizeof(data));
+    if (R_SUCCEEDED(plGetSharedFontByType(&data, PlSharedFontType_Standard)) && data.address && data.size)
+        font_add_face(&s_font, data.address, data.size);
+    if (!s_font.face_count) {
+        plExit();
+        return false;
+    }
+    return true;
+}
+
+static void present(bool finished)
 {
     if (!s_screen) return;
-    consoleClear();
-    fputs(frame, stdout);
-    consoleUpdate(NULL);
+    u32 stride = 0;
+    u32 *pixels = (u32 *)framebufferBegin(&s_display.fb, &stride);
+    if (!pixels) return;
+    Canvas canvas = {pixels, (int)s_display.width, (int)s_display.height, (int)(stride / sizeof(u32))};
+    switch (s_view.scene) {
+    case Scene_Menu:
+    case Scene_Confirm:
+        probe_view_menu(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, s_view.mask, s_view.cursor, s_view.notice);
+        if (s_view.scene == Scene_Confirm) probe_view_confirm(&canvas, &s_font, s_view.cursor);
+        break;
+    default:
+        probe_view_run(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, &s_run, finished);
+        break;
+    }
+    framebufferEnd(&s_display.fb);
 }
 
 static void draw_run(bool finished)
 {
     if (!s_screen) return;
-    static char frame[3072];
-    probe_ui_run(frame, sizeof(frame), PROBE_FLAVOR, &s_run, finished, finished ? LOG_DIR : NULL);
-    draw(frame);
+    s_view.scene = finished ? Scene_Done : Scene_Run;
+    present(finished);
     s_last_draw_ms = now_ms();
 }
 
@@ -1007,7 +1087,7 @@ static void run_selected(ProbeMask mask)
     s_t0 = armGetSystemTick();   // the log's clock starts with the run, not with the screen
     probe_run_init(&s_run, mask);
     s_in_run = true;
-    probe_log(&s_log, "Boreale console probe %s (%s). Send this file and the report back.", PROBE_VERSION, PROBE_FLAVOR);
+    probe_log(&s_log, "Boreale probe %s (%s). Send this file and the report back.", PROBE_VERSION, PROBE_FLAVOR);
     probe_log(&s_log, "selected %u trials, ui=%s", probe_mask_count(mask), s_screen ? "screen" : "headless");
     if (!s_sd.file_open) probe_logl(&s_log, ProbeLevel_Warning, "the SD log could not be opened (%s)", LOG_PATH);
     draw_run(false);
@@ -1061,29 +1141,29 @@ static PKey wait_key(void)
 // The list. Returns the mask to run, or 0 to leave.
 static ProbeMask menu(const char *notice)
 {
-    static char frame[4096];
-    ProbeMask mask = s_conf.mask;
-    size_t cursor = 0;
+    s_view.mask   = s_conf.mask;
+    s_view.cursor = 0;
+    s_view.notice = notice;
     for (;;) {
-        probe_ui_menu(frame, sizeof(frame), PROBE_FLAVOR, PROBE_VERSION, mask, cursor, notice);
-        draw(frame);
+        s_view.scene = Scene_Menu;
+        present(false);
         switch (wait_key()) {
-        case PKey_Up:   cursor = cursor ? cursor - 1 : PROBE_TEST_COUNT - 1; break;
-        case PKey_Down: cursor = cursor + 1 < PROBE_TEST_COUNT ? cursor + 1 : 0; break;
-        case PKey_X:    mask = probe_mask_defaults(); break;
-        case PKey_Y:    mask = (mask & probe_mask_reads()) == probe_mask_reads() ? probe_mask_defaults() : probe_mask_reads(); break;
+        case PKey_Up:   s_view.cursor = s_view.cursor ? s_view.cursor - 1 : PROBE_TEST_COUNT - 1; break;
+        case PKey_Down: s_view.cursor = s_view.cursor + 1 < PROBE_TEST_COUNT ? s_view.cursor + 1 : 0; break;
+        case PKey_X:    s_view.mask = probe_mask_defaults(); break;
+        case PKey_Y:    s_view.mask = (s_view.mask & probe_mask_reads()) == probe_mask_reads() ? probe_mask_defaults() : probe_mask_reads(); break;
         case PKey_A:
-            if (probe_test_acts(cursor) && !probe_mask_has(mask, cursor)) {
-                probe_ui_confirm(frame, sizeof(frame), cursor);   // a trial that acts is ticked only after this
-                draw(frame);
-                if (wait_key() == PKey_A) mask |= (ProbeMask)1u << cursor;
+            if (probe_test_acts(s_view.cursor) && !probe_mask_has(s_view.mask, s_view.cursor)) {
+                s_view.scene = Scene_Confirm;   // a trial that acts is ticked only after this
+                present(false);
+                if (wait_key() == PKey_A) s_view.mask |= (ProbeMask)1u << s_view.cursor;
             } else {
-                mask = probe_mask_toggle(mask, cursor);
+                s_view.mask = probe_mask_toggle(s_view.mask, s_view.cursor);
             }
             break;
-        case PKey_Plus: return mask;
+        case PKey_Plus: return s_view.mask;
         case PKey_B:    return 0;
-        default:       break;
+        default:        break;
         }
         if (s_closing) return 0;
     }
@@ -1112,16 +1192,20 @@ int main(void)
 
     if (want_screen) {
         ui_state("begin");
-        consoleInit(NULL);
-        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-        padInitializeDefault(&s_pad);
-        s_screen   = true;
-        s_have_pad = true;
-        // A first frame proves the console: only then is the mark moved on.
-        consoleClear();
-        fputs("Boreale console probe\n", stdout);
-        consoleUpdate(NULL);
-        ui_state("ok");
+        if (start_font() && start_display()) {
+            padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+            padInitializeDefault(&s_pad);
+            s_screen   = true;
+            s_have_pad = true;
+            // A first frame proves the display: only then is the mark moved on.
+            s_view.scene  = Scene_Menu;
+            s_view.mask   = s_conf.mask;
+            s_view.notice = NULL;
+            present(false);
+            ui_state("ok");
+        } else {
+            ui_state("done");   // it failed cleanly: not a freeze, the next start tries again
+        }
     }
 
     if (s_screen) {
@@ -1146,7 +1230,9 @@ int main(void)
 
     if (s_screen) {
         ui_state("done");
-        consoleExit(NULL);
+        framebufferClose(&s_display.fb);
+        font_close(&s_font);
+        plExit();
     }
     sd_unmount();
     smExit();

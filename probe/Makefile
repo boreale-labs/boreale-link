@@ -19,7 +19,7 @@ LINK          := ..
 PG            := ../modules/playguard
 
 TARGET   := boreale-probe
-CFILES   := probe_main.c probe_text.c probe_menu.c bl_kv.c \
+CFILES   := probe_main.c probe_text.c probe_menu.c probe_view.c probe_gfx.c probe_font.c bl_kv.c \
             pctl_ops.c pctl_dump.c pure.c fw_compat.c rescue.c time_ops.c \
             write_guard.c sysinfo.c sys_platform.c nacp.c nacp_read.c \
             bl_log.c bl_trace.c
@@ -51,7 +51,7 @@ OFILES  := $(addprefix $(BUILD)/,$(CFILES:.c=.o))
 CFLAGS  := -g -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections $(ARCH) -std=gnu11 $(DEFS) \
            -I$(SDK)/include -I$(PORTLIB)/include $(INCLUDES) -DPROBE_VERSION=\"$(PROBE_VERSION)\"
 LDFLAGS := -specs=$(SDK)/switch.specs -g $(ARCH) -Wl,--gc-sections
-LIBS    := -lz -lnx
+LIBS    := -lz -lnx -lm
 
 .PHONY: all clean
 all: $(NRO)
