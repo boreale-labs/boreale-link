@@ -2,32 +2,117 @@ name: ci
 
 # The host tests under gcc and clang with the sanitizers, and every source
 # built for the Switch in devkitPro's image, as the homebrews build them.
+#
+# Shape (workbench docs/ci.md): `changes` reads the diff and picks the jobs,
+# `ci-ok` is the one required check. A pull request runs one pilot per family
+# (gcc; the Switch probe); the full matrix runs on pushes to main, nightly, on
+# demand, with the `ci-full` label and when .github/ or a Makefile changes.
 on:
   push:
     branches: [ main ]
   pull_request:
+    types: [ opened, synchronize, reopened, labeled, unlabeled ]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Cancel superseded runs of a pull request only; never on main.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      host: ${{ steps.plan.outputs.host }}
+      switch: ${{ steps.plan.outputs.switch }}
+      agent: ${{ steps.plan.outputs.agent }}
+      probe: ${{ steps.plan.outputs.probe }}
+      hostagent: ${{ steps.plan.outputs.hostagent }}
+      cc: ${{ steps.plan.outputs.cc }}
+      platforms: ${{ steps.plan.outputs.platforms }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
+        id: filter
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        with:
+          filters: |
+            lib:
+              - 'source/**'
+              - 'tests/**'
+              - 'modules/**'
+              - 'Makefile'
+            agent:
+              - 'agent/**'
+              - 'source/**'
+              - 'modules/**'
+            probe:
+              - 'probe/**'
+              - 'agent/KIT_REF'
+              - 'source/**'
+              - 'modules/**'
+            infra:
+              - '.github/**'
+              - '**/Makefile'
+      - name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
+          LIB: ${{ steps.filter.outputs.lib }}
+          AGENT: ${{ steps.filter.outputs.agent }}
+          PROBE: ${{ steps.filter.outputs.probe }}
+          INFRA: ${{ steps.filter.outputs.infra }}
+        run: |
+          set -e
+          all=false
+          case "$EVENT" in schedule|workflow_dispatch) all=true ;; esac
+          [ "$INFRA" = true ] && all=true
+          full=false
+          case "$EVENT" in pull_request) [ "$FULL_LABEL" = true ] && full=true ;; *) full=true ;; esac
+          [ "$INFRA" = true ] && full=true
+          on() { if [ "$all" = true ] || [ "$1" = true ]; then echo true; else echo false; fi; }
+          {
+            echo "host=$(on "$LIB")"
+            echo "switch=$(on "$LIB")"
+            echo "agent=$(on "$AGENT")"
+            echo "probe=$(on "$PROBE")"
+            echo "hostagent=$(on "$AGENT")"
+            if [ "$full" = true ]; then
+              echo 'cc=["gcc","clang"]'
+              echo 'platforms=["switch","switch2"]'
+            else
+              echo 'cc=["gcc"]'
+              echo 'platforms=["switch"]'
+            fi
+          } >> "$GITHUB_OUTPUT"
+
   host-tests:
+    needs: changes
+    if: needs.changes.outputs.host == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        cc: [ gcc, clang ]
+        cc: ${{ fromJSON(needs.changes.outputs.cc) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: make test (${{ matrix.cc }})
         run: make test CC=${{ matrix.cc }}
 
   switch:
+    needs: changes
+    if: needs.changes.outputs.switch == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     container:
@@ -53,6 +138,8 @@ jobs:
   # be one of ours: the kit is fetched beside it, at the commit agent/KIT_REF names
   # (agent/README.md). The zip, the manifest and the sums are kept as artifacts.
   agent:
+    needs: changes
+    if: needs.changes.outputs.agent == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     container:
@@ -98,12 +185,14 @@ jobs:
   # fetched as for the agent. The NROs are kept as an artifact: that is how the
   # maintainer gets them for the console test (workbench#1048).
   probe:
+    needs: changes
+    if: needs.changes.outputs.probe == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
-        platform: [ switch, switch2 ]
+        platform: ${{ fromJSON(needs.changes.outputs.platforms) }}
     container:
       image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
     steps:
@@ -149,6 +238,8 @@ jobs:
   # Assistant's integration (boreale-ha) builds the same program for its tests.
   # It compiles boreale-kit's headers and pure code, fetched as above.
   host-agent:
+    needs: changes
+    if: needs.changes.outputs.hostagent == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
@@ -178,3 +269,20 @@ jobs:
         run: make -C boreale-link/agent/host
       - name: Smoke test against a broker
         run: boreale-link/agent/host/smoke.sh
+
+  # The one required check: fails if a job that ran failed or was cancelled;
+  # skipped jobs (nothing relevant in the diff) pass.
+  ci-ok:
+    if: always()
+    needs: [ changes, host-tests, switch, agent, probe, host-agent ]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the jobs
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          case " $RESULTS " in
+            *" failure "*|*" cancelled "*) echo "a required job failed or was cancelled" >&2; exit 1 ;;
+          esac
