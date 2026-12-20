@@ -126,7 +126,7 @@ const char *const PROBE_SERVICE_NAMES[] = {
     "ns:am2",  "ns:ec",   "acc:u0", "acc:u1",
     "time:u",  "time:s",  "time:a",
     "nifm:u",  "nifm:s",  "nifm:a", "bsd:u",  "bsd:s",  "ssl",    "sfdnsres",
-    "spl:",    "pm:info", "pm:dmnt", "capsa",  "avm",    "es",
+    "spl:",    "pm:info", "pm:dmnt", "caps:a", "avm",    "es",
     "hid",     "hid:sys", "fsp-srv", "lr",     "ldr:ro",
 };
 const size_t PROBE_SERVICE_COUNT = sizeof(PROBE_SERVICE_NAMES) / sizeof(PROBE_SERVICE_NAMES[0]);
