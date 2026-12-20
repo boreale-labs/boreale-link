@@ -201,6 +201,41 @@ static void test_status_lines(void)
     CHECK(strcmp(probe_status_kind_name(ProbeStatus_Other), "other") == 0);
 }
 
+static void test_led(void)
+{
+    ProbeLedPattern p;
+    probe_led_pulse(&p, 3);
+    CHECK(probe_led_pattern_ok(&p) && probe_led_pattern_finite(&p));
+    CHECK(p.full_cycles == 3 && p.mini_cycles == 2);
+    probe_led_pulse(&p, 99);   // clamped to the nibble
+    CHECK(p.full_cycles == 15 && probe_led_pattern_ok(&p));
+    probe_led_pulse(&p, 0);    // endless: valid, not finite
+    CHECK(probe_led_pattern_ok(&p) && !probe_led_pattern_finite(&p));
+    probe_led_off(&p);
+    CHECK(probe_led_pattern_ok(&p) && probe_led_pattern_finite(&p));
+    probe_led_pulse(&p, 2);
+    p.intensity[1] = 16;
+    CHECK(!probe_led_pattern_ok(&p));
+    probe_led_pulse(&p, 2);
+    p.mini_cycles = 17;
+    CHECK(!probe_led_pattern_ok(&p));
+    CHECK(!probe_led_pattern_ok(NULL) && !probe_led_pattern_finite(NULL));
+    probe_led_pulse(NULL, 1);
+    probe_led_off(NULL);
+}
+
+static void test_home_verdict(void)
+{
+    CHECK(probe_home_verdict(0x1234, 0, 3) == ProbeHome_Refused);
+    CHECK(probe_home_verdict(0, 0, 0) == ProbeHome_Unknown);
+    CHECK(probe_home_verdict(0, 0, 2) == ProbeHome_Blocked);
+    CHECK(probe_home_verdict(0, 1, 2) == ProbeHome_NotBlocked);
+    CHECK(strcmp(probe_home_verdict_name(ProbeHome_Blocked), "BLOCKED") == 0);
+    CHECK(strcmp(probe_home_verdict_name(ProbeHome_NotBlocked), "NOT-BLOCKED") == 0);
+    CHECK(strcmp(probe_home_verdict_name(ProbeHome_Unknown), "UNKNOWN") == 0);
+    CHECK(strcmp(probe_home_verdict_name(ProbeHome_Refused), "REFUSED") == 0);
+}
+
 int main(void)
 {
     test_lines();
@@ -212,5 +247,7 @@ int main(void)
     test_app_agreement();
     test_svc_list();
     test_status_lines();
+    test_led();
+    test_home_verdict();
     CHECK_DONE("probe");
 }

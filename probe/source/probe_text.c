@@ -235,3 +235,60 @@ const char *probe_status_kind_name(ProbeStatusKind kind)
     default:                     return "other";
     }
 }
+
+// ---- T20, T21 ----
+
+void probe_led_off(ProbeLedPattern *out)
+{
+    if (out) memset(out, 0, sizeof(*out));
+}
+
+void probe_led_pulse(ProbeLedPattern *out, unsigned full_cycles)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->base_duration   = 8;   // 100 ms a step
+    out->mini_cycles     = 2;
+    out->full_cycles     = (uint8_t)(full_cycles > 15 ? 15 : full_cycles);
+    out->start_intensity = 0;
+    out->intensity[0] = 15;   // fade up
+    out->steps[0]     = 4;
+    out->hold[0]      = 4;
+    out->intensity[1] = 0;    // and down
+    out->steps[1]     = 4;
+    out->hold[1]      = 4;
+}
+
+bool probe_led_pattern_ok(const ProbeLedPattern *p)
+{
+    if (!p) return false;
+    if (p->base_duration > 15 || p->full_cycles > 15 || p->start_intensity > 15) return false;
+    if (p->mini_cycles < 1 || p->mini_cycles > 16) return p->base_duration == 0 && p->mini_cycles == 0;   // off: all zero
+    for (unsigned i = 0; i < 16; i++)
+        if (p->intensity[i] > 15 || p->steps[i] > 15 || p->hold[i] > 15) return false;
+    return true;
+}
+
+bool probe_led_pattern_finite(const ProbeLedPattern *p)
+{
+    if (!p) return false;
+    return p->base_duration == 0 || p->full_cycles != 0;
+}
+
+ProbeHomeVerdict probe_home_verdict(uint32_t block_rc, unsigned focus_changes_blocked, unsigned focus_changes_control)
+{
+    if (block_rc != 0) return ProbeHome_Refused;
+    if (focus_changes_blocked > 0) return ProbeHome_NotBlocked;
+    if (focus_changes_control == 0) return ProbeHome_Unknown;
+    return ProbeHome_Blocked;
+}
+
+const char *probe_home_verdict_name(ProbeHomeVerdict v)
+{
+    switch (v) {
+    case ProbeHome_Blocked:    return "BLOCKED";
+    case ProbeHome_NotBlocked: return "NOT-BLOCKED";
+    case ProbeHome_Unknown:    return "UNKNOWN";
+    default:                   return "REFUSED";
+    }
+}
