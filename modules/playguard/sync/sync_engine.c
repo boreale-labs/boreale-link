@@ -580,6 +580,15 @@ static void process_orders(SyncEngine *e)
             BL_TRACE(BL_LOG_VERBOSE, "sync", "order %.40s is a setting: no delay", q->entity);
         } else if (!q->retained || !q->ts) {
             BL_TRACE(BL_LOG_VERBOSE, "sync", "order %.40s: %s, no delay checked", q->entity, q->retained ? "no stamp" : "live");
+        } else if (sync_order_clock_doubt(now_posix(e), q->ts, e->conf.order_ttl_min) != SyncReason_None) {
+            // Its age cannot be told: the console's clock is not set, or is
+            // behind the sender's (an RTC reset reads as the far past, so an
+            // old order would look fresh). Refused and cleared on the broker.
+            const SyncReason doubt = sync_order_clock_doubt(now_posix(e), q->ts, e->conf.order_ttl_min);
+            BL_TRACE(BL_LOG_WARN, "sync", "order %.40s refused (%s): stamp %lld, console clock %llu (tolerance %u s): cleared on the broker",
+                     q->entity, sync_reason_name(doubt), (long long)q->ts, (unsigned long long)now_posix(e), (unsigned)SYNC_ORDER_SKEW_S);
+            reject(e, q, doubt);
+            continue;
         } else if (sync_order_expired(now_posix(e), q->ts, e->conf.order_ttl_min)) {
             const int64_t age = (int64_t)now_posix(e) - q->ts;
             BL_TRACE(BL_LOG_INFO, "sync", "order %.40s expired: sent %lld s ago, delay %u min (clocks may differ by %u s): ignored, cleared on the broker",
