@@ -506,7 +506,7 @@ typedef struct {
 static const SvcTrial SVC_TRIALS[] = {
     {0x06, "QueryMemory"},     {0x0B, "SleepThread(0)"}, {0x0C, "GetThreadPriority"}, {0x0E, "GetThreadCoreMask"},
     {0x10, "GetCurrentProcessorNumber"}, {0x24, "GetProcessId"}, {0x25, "GetThreadId"}, {0x29, "GetInfo"},
-    {0x36, "GetResourceLimit"}, {0x65, "GetProcessList(0)"},
+    {0x65, "GetProcessList(0)"},
 };
 
 static Result svc_trial(unsigned svc)
@@ -530,12 +530,6 @@ static Result svc_trial(unsigned svc)
     case 0x24: return svcGetProcessId(&v, CUR_PROCESS_HANDLE);
     case 0x25: return svcGetThreadId(&v, CUR_THREAD_HANDLE);
     case 0x29: return svcGetInfo(&v, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
-    case 0x36: {
-        Handle h = INVALID_HANDLE;
-        Result rc = svcGetResourceLimit(&h, CUR_PROCESS_HANDLE);
-        if (R_SUCCEEDED(rc)) svcCloseHandle(h);
-        return rc;
-    }
     case 0x65: return svcGetProcessList(&n, NULL, 0);
     default: return 0xFFFFFFFFu;
     }
@@ -638,20 +632,6 @@ static void t19_plugin_status(void)
                 probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Verbose : ProbeLevel_Warning, "T19 HEN published [%u] rc=%s \"%s\"", (unsigned)i,
                            RC(rc), name.name);
             }
-            unsigned running = 0;
-            for (u32 i = 0; i < PLUGINS_LISTED; i++) {
-                HenPluginName name;
-                memset(&name, 0, sizeof(name));
-                rc = henGetRunningPluginName(&hen, i, &name);
-                if (R_FAILED(rc)) {
-                    probe_logl(&s_log, ProbeLevel_Debug, "T19 HEN running list ends at %u rc=%s", (unsigned)i, RC(rc));
-                    break;
-                }
-                name.name[sizeof(name.name) - 1] = '\0';
-                running++;
-                probe_logl(&s_log, ProbeLevel_Verbose, "T19 HEN running [%u] \"%s\"", (unsigned)i, name.name);
-            }
-            probe_log(&s_log, "T19 HEN running plugins=%u", running);
             serviceClose(&hen);
         }
     } else {

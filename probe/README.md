@@ -22,8 +22,8 @@ write, and logs no serial number, account name or PIN.
 | T12 | Cores, priorities, memory, the largest block it can allocate | `svcGetInfo`, `svcGetThread*`, `malloc` |
 | T13 | The applet type; focus and operation mode while it is open, for 45 s (press HOME, sleep and wake, dock or undock) | `applet*` |
 | T17 | Which game is running, by every source an NRO can ask: `pm:dmnt`, `pm:info`, `ro:dmnt` (the plugin route to the game, Switch 2), the play log; verdict `AGREE`, `DIFFER`, `ONLY-ONE` or `NONE`. kaiHEN's `pluginRunningApplication()` is a plugin-runtime call and is not linked here: the plugin lot measures it | `pmdmnt`, `pminfo`, `kaihenGetApplicationProcess`, `pdm:qry` |
-| T18 | Ten harmless read-only supervisor calls, each tried once, beside the list kaiHEN gives `nx-ovlloader`'s process (an NRO's view, not a plugin's) | `svc*` |
-| T19 | `/kaihen/plugin-status.txt` line by line (running, not listed, not started), the plugins HEN publishes and runs, the folders in `/kaihen/plugins` | the SD, `henGetPlugin*` |
+| T18 | Nine harmless read-only supervisor calls, each tried once, beside the list kaiHEN gives `nx-ovlloader`'s process (an NRO's view, not a plugin's) | `svc*` |
+| T19 | `/kaihen/plugin-status.txt` line by line (running, not listed, not started), the plugins HEN publishes, the folders in `/kaihen/plugins` | the SD, `henGetPlugin*` |
 | T14 | The first installed applications: id, NACP name and flags | `ns:am2`, `nsGetApplicationControlData` |
 
 ### Running T17 and T19
