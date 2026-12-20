@@ -394,6 +394,273 @@ static void t13_applet(void)
     t_end("T13");
 }
 
+// ---- T17 to T19: the plugin trials (study plans/playguard/etude-haken-plugin-2026-12-20.md, §4) ----
+//
+// A plugin is not an NRO: pluginRunningApplication() and a plugin's own list of
+// supervisor calls belong to the plugin runtime, which this program does not
+// link. These trials measure what an NRO can reach of the same questions and
+// log the raw answers; the plugin lot (K6a) measures the plugin's side.
+
+#define PLUGIN_STATUS_PATH "/kaihen/plugin-status.txt"
+#define PLUGINS_DIR        "/kaihen/plugins"
+#define STATUS_MAX         4096   // bytes read of plugin-status.txt
+#define STATUS_LINES       24     // lines logged
+#define PLUGINS_LISTED     24     // names listed, from HEN and from the SD
+
+// T17: which game is running, by every source this program can ask. Run it
+// with a game suspended behind it (start the probe from the album, or from a
+// game that loads NROs) and again from the Home menu; on a Switch 1 it is the
+// control run. kaiHEN's plugin call is the one source left to the plugin lot.
+static void t17_running_application(void)
+{
+    t_begin("T17", "running application: pm:dmnt, pm:info, ro:dmnt, pdm:qry");
+    probe_logl(&s_log, ProbeLevel_Debug, "T17 pluginRunningApplication() is a plugin-runtime call: not linked here, measured by the plugin lot (K6a)");
+
+    u64 pid = 0, pm_program = 0;
+    Result pm_rc = pmdmntInitialize();
+    probe_logl(&s_log, R_SUCCEEDED(pm_rc) ? ProbeLevel_Debug : ProbeLevel_Warning, "T17 pmdmntInitialize rc=%s", RC(pm_rc));
+    if (R_SUCCEEDED(pm_rc)) {
+        pm_rc = pmdmntGetApplicationProcessId(&pid);
+        probe_log(&s_log, "T17 pm:dmnt GetApplicationProcessId rc=%s pid=%llu", RC(pm_rc), (unsigned long long)pid);
+        pmdmntExit();
+    }
+    if (R_SUCCEEDED(pm_rc)) {
+        Result rc = pminfoInitialize();
+        probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Debug : ProbeLevel_Warning, "T17 pminfoInitialize rc=%s", RC(rc));
+        if (R_SUCCEEDED(rc)) {
+            rc = pminfoGetProgramId(&pm_program, pid);
+            probe_log(&s_log, "T17 pm:info GetProgramId rc=%s program=%016llX class=%02X", RC(rc),
+                      (unsigned long long)pm_program, probe_app_id_class(pm_program));
+            if (R_FAILED(rc)) pm_rc = rc;
+            pminfoExit();
+        } else {
+            pm_rc = rc;
+        }
+    }
+
+#ifdef __SWITCH2__
+    // The route a plugin takes to the game's memory (libkaihen/PLUGINS.md): RO's
+    // ro:dmnt, with the pid pm:dmnt gave. The handle is closed at once.
+    if (pid) {
+        Service ro;
+        Result rc = kaihenOpenProcessMemoryService(&ro);
+        probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Debug : ProbeLevel_Warning, "T17 ro:dmnt open rc=%s", RC(rc));
+        if (R_SUCCEEDED(rc)) {
+            Handle h = INVALID_HANDLE;
+            rc = kaihenGetApplicationProcess(&ro, pid, &h);
+            probe_log(&s_log, "T17 ro:dmnt GetApplicationProcess rc=%s handle=%d", RC(rc), h != INVALID_HANDLE ? 1 : 0);
+            if (h != INVALID_HANDLE) svcCloseHandle(h);
+            serviceClose(&ro);
+        }
+    } else {
+        probe_logl(&s_log, ProbeLevel_Debug, "T17 ro:dmnt skipped: pm:dmnt gave no application pid");
+    }
+#endif
+
+    // The play log's newest applet event with a program id, as the third voice.
+    u64 pdm_program = 0;
+    Result rc = pdmqryInitialize();
+    probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Debug : ProbeLevel_Warning, "T17 pdmqryInitialize rc=%s", RC(rc));
+    if (R_SUCCEEDED(rc)) {
+        s32 total = 0, start = 0, last = 0;
+        rc = pdmqryGetAvailablePlayEventRange(&total, &start, &last);
+        if (R_SUCCEEDED(rc) && total > 0) {
+            const s32 n = total < EVENTS_SHOWN ? total : EVENTS_SHOWN;
+            s32 got = 0;
+            rc = pdmqryQueryPlayEvent(start + total - n, s_events, n, &got);
+            probe_logl(&s_log, ProbeLevel_Debug, "T17 pdm:qry newest %d rc=%s got=%d", (int)n, RC(rc), (int)got);
+            for (s32 i = got - 1; R_SUCCEEDED(rc) && i >= 0 && !pdm_program; i--) {
+                const PdmPlayEvent *e = &s_events[i];
+                if (e->play_event_type != PdmPlayEventType_Applet) continue;
+                const u64 id = ((u64)e->event_data.applet.program_id[0] << 32) | e->event_data.applet.program_id[1];
+                probe_logl(&s_log, ProbeLevel_Verbose, "T17 pdm:qry [%2d] applet id=%u type=%u program=%016llX", (int)i,
+                           (unsigned)e->event_data.applet.applet_id, (unsigned)e->event_data.applet.event_type, (unsigned long long)id);
+                pdm_program = id;
+            }
+        } else {
+            probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Info : ProbeLevel_Warning, "T17 pdm:qry range rc=%s total=%d", RC(rc), (int)total);
+        }
+        pdmqryExit();
+    }
+    probe_log(&s_log, "T17 pdm:qry newest applet program=%016llX class=%02X", (unsigned long long)pdm_program,
+              probe_app_id_class(pdm_program));
+
+    const ProbeAppAgreement a = probe_app_agreement((u32)pm_rc, pm_program, pdm_program, false, 0);
+    probe_logl(&s_log, a == ProbeApp_Differ ? ProbeLevel_Warning : ProbeLevel_Info,
+               "T17 verdict=%s pm=%016llX pdm=%016llX (kaiHEN's plugin call: not measured here)", probe_app_agreement_name(a),
+               (unsigned long long)pm_program, (unsigned long long)pdm_program);
+    if (a == ProbeApp_OnlyOne || a == ProbeApp_NoneSeen)
+        probe_logl(&s_log, ProbeLevel_Debug, "T17 read: run it again with a game suspended behind the probe if no game was open");
+    t_end("T17");
+}
+
+// T18: the supervisor calls this program can make, one harmless read-only call
+// each, beside the list kaiHEN gives nx-ovlloader's process (what a plugin
+// inherits, or not: the plugin lot measures its own). A refused call is data,
+// not an error.
+typedef struct {
+    unsigned    svc;
+    const char *name;
+} SvcTrial;
+
+static const SvcTrial SVC_TRIALS[] = {
+    {0x06, "QueryMemory"},     {0x0B, "SleepThread(0)"}, {0x0C, "GetThreadPriority"}, {0x0E, "GetThreadCoreMask"},
+    {0x10, "GetCurrentProcessorNumber"}, {0x24, "GetProcessId"}, {0x25, "GetThreadId"}, {0x29, "GetInfo"},
+    {0x65, "GetProcessList(0)"},
+};
+
+static Result svc_trial(unsigned svc)
+{
+    u64 v = 0;
+    s32 n = 0;
+    switch (svc) {
+    case 0x06: {
+        MemoryInfo mi;
+        u32 page = 0;
+        return svcQueryMemory(&mi, &page, (u64)(uintptr_t)&mi);
+    }
+    case 0x0B: svcSleepThread(0); return 0;
+    case 0x0C: return svcGetThreadPriority(&n, CUR_THREAD_HANDLE);
+    case 0x0E: {
+        s32 core = 0;
+        u64 aff = 0;
+        return svcGetThreadCoreMask(&core, &aff, CUR_THREAD_HANDLE);
+    }
+    case 0x10: (void)svcGetCurrentProcessorNumber(); return 0;
+    case 0x24: return svcGetProcessId(&v, CUR_PROCESS_HANDLE);
+    case 0x25: return svcGetThreadId(&v, CUR_THREAD_HANDLE);
+    case 0x29: return svcGetInfo(&v, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    case 0x65: return svcGetProcessList(&n, NULL, 0);
+    default: return 0xFFFFFFFFu;
+    }
+}
+
+static void t18_syscalls(void)
+{
+    t_begin("T18", "supervisor calls: this program's, beside kaiHEN's overlay list");
+    probe_logl(&s_log, ProbeLevel_Debug, "T18 list given to nx-ovlloader's process (kaihen-tools): 0x01-0x29 0x34-0x35 0x40-0x45 0x51-0x52");
+    probe_logl(&s_log, ProbeLevel_Debug, "T18 this is an NRO's view: a plugin's own list is measured by the plugin lot");
+    unsigned ok = 0, refused = 0, beyond = 0;
+    for (size_t i = 0; i < sizeof(SVC_TRIALS) / sizeof(SVC_TRIALS[0]); i++) {
+        const SvcTrial *t = &SVC_TRIALS[i];
+        const bool listed = probe_svc_in_overlay_list(t->svc);
+        probe_logl(&s_log, ProbeLevel_Verbose, "T18 trying 0x%02X %s", t->svc, t->name);
+        const Result rc = svc_trial(t->svc);
+        if (R_SUCCEEDED(rc)) ok++; else refused++;
+        if (R_SUCCEEDED(rc) && !listed) beyond++;
+        probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Info : ProbeLevel_Warning, "T18 0x%02X %-26s rc=%s overlay_list=%s", t->svc,
+                   t->name, RC(rc), listed ? "yes" : "no");
+    }
+    probe_log(&s_log, "T18 summary tried=%u ok=%u refused=%u ok_beyond_overlay_list=%u",
+              (unsigned)(sizeof(SVC_TRIALS) / sizeof(SVC_TRIALS[0])), ok, refused, beyond);
+    t_end("T18");
+}
+
+// T19: /kaihen/plugin-status.txt, the file HEN writes once every plugin has
+// been tried: one line per plugin (running, not listed, not started, with the
+// stage and result of a failure). To see a failure, put a truncated .nso in
+// /kaihen/plugins/<name>/<name>.nso (an empty file renamed) before a restart,
+// then run this. The plugins HEN publishes and the folders on the SD are listed
+// beside it, to see what the file leaves out.
+static char s_status[STATUS_MAX + 1];
+
+static void t19_plugin_status(void)
+{
+    t_begin("T19", "plugin-status.txt, HEN's plugin list, the plugins folder");
+    const char *kind = entry_kind(PLUGIN_STATUS_PATH);
+    probe_log(&s_log, "T19 %s: %s", PLUGIN_STATUS_PATH, kind);
+    if (strcmp(kind, "file") == 0) {
+        FsFile f;
+        Result rc = fsFsOpenFile(&s_sd.fs, PLUGIN_STATUS_PATH, FsOpenMode_Read, &f);
+        if (R_FAILED(rc)) {
+            probe_logl(&s_log, ProbeLevel_Error, "T19 open rc=%s", RC(rc));
+        } else {
+            s64 size = 0;
+            u64 got = 0;
+            fsFileGetSize(&f, &size);
+            rc = fsFileRead(&f, 0, s_status, STATUS_MAX, FsReadOption_None, &got);
+            fsFileClose(&f);
+            probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Debug : ProbeLevel_Error, "T19 read rc=%s size=%lld got=%llu", RC(rc),
+                       (long long)size, (unsigned long long)got);
+            if (R_SUCCEEDED(rc)) {
+                s_status[got] = '\0';
+                if (size > STATUS_MAX) probe_logl(&s_log, ProbeLevel_Warning, "T19 file is over %d bytes: the end is not read", STATUS_MAX);
+                unsigned lines = 0, running = 0, not_listed = 0, not_started = 0, other = 0;
+                for (char *p = s_status; *p;) {
+                    char *eol = strchr(p, '\n');
+                    if (eol) *eol = '\0';
+                    size_t n = strlen(p);
+                    if (n && p[n - 1] == '\r') p[n - 1] = '\0';
+                    if (p[0]) {
+                        const ProbeStatusKind k = probe_status_kind(p);
+                        lines++;
+                        if (k == ProbeStatus_Running) running++;
+                        else if (k == ProbeStatus_NotListed) not_listed++;
+                        else if (k == ProbeStatus_NotStarted) not_started++;
+                        else other++;
+                        if (lines <= STATUS_LINES)
+                            probe_logl(&s_log, k == ProbeStatus_Running ? ProbeLevel_Verbose : ProbeLevel_Info, "T19 line [%s] %.200s",
+                                       probe_status_kind_name(k), p);
+                    }
+                    if (!eol) break;
+                    p = eol + 1;
+                }
+                probe_log(&s_log, "T19 status lines=%u running=%u not_listed=%u not_started=%u other=%u", lines, running,
+                          not_listed, not_started, other);
+            }
+        }
+    } else {
+        probe_logl(&s_log, ProbeLevel_Info, "T19 no status file: kaiHEN absent, or it has not started its plugins");
+    }
+
+#ifdef __SWITCH2__
+    Service ro;
+    Result rc = kaihenGetRoSession(&ro);
+    if (R_SUCCEEDED(rc)) {
+        Service hen;
+        rc = kaihenOpenHomebrewSession(&ro, &hen);
+        probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Debug : ProbeLevel_Warning, "T19 HEN homebrew session rc=%s", RC(rc));
+        if (R_SUCCEEDED(rc)) {
+            u32 count = 0;
+            rc = henGetPluginCount(&hen, &count);
+            probe_log(&s_log, "T19 HEN published plugins rc=%s count=%u", RC(rc), (unsigned)count);
+            for (u32 i = 0; R_SUCCEEDED(rc) && i < count && i < PLUGINS_LISTED; i++) {
+                HenPluginName name;
+                memset(&name, 0, sizeof(name));
+                rc = henGetPluginName(&hen, i, &name);
+                name.name[sizeof(name.name) - 1] = '\0';
+                probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Verbose : ProbeLevel_Warning, "T19 HEN published [%u] rc=%s \"%s\"", (unsigned)i,
+                           RC(rc), name.name);
+            }
+            serviceClose(&hen);
+        }
+    } else {
+        probe_logl(&s_log, ProbeLevel_Warning, "T19 no HEN session (ldr:ro override rc=%s)", RC(rc));
+    }
+#endif
+
+    // The folders on the SD, names only.
+    if (s_sd.fs_open) {
+        FsDir dir;
+        Result rc = fsFsOpenDirectory(&s_sd.fs, PLUGINS_DIR, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir);
+        if (R_FAILED(rc)) {
+            probe_logl(&s_log, ProbeLevel_Info, "T19 %s rc=%s", PLUGINS_DIR, RC(rc));
+        } else {
+            static FsDirectoryEntry entries[PLUGINS_LISTED + 1];
+            s64 read = 0;
+            rc = fsDirRead(&dir, &read, PLUGINS_LISTED + 1, entries);
+            probe_log(&s_log, "T19 %s rc=%s entries=%d", PLUGINS_DIR, RC(rc), (int)read);
+            for (s64 i = 0; R_SUCCEEDED(rc) && i < read && i < PLUGINS_LISTED; i++) {
+                probe_logl(&s_log, ProbeLevel_Verbose, "T19 sd [%2d] %s \"%s\"", (int)i,
+                           entries[i].type == FsDirEntryType_Dir ? "dir " : "file", entries[i].name);
+            }
+            if (read > PLUGINS_LISTED) probe_logl(&s_log, ProbeLevel_Debug, "T19 list cut at %d entries", PLUGINS_LISTED);
+            fsDirClose(&dir);
+        }
+    }
+    t_end("T19");
+}
+
 int main(void)
 {
     s_t0 = armGetSystemTick();
@@ -414,6 +681,9 @@ int main(void)
     t3_play_log();
     t14_applications();
     t12_resources();
+    t17_running_application();
+    t18_syscalls();
+    t19_plugin_status();
     t13_applet();
 
     probe_log(&s_log, "done lines=%u cut=%u", s_log.lines, s_log.cut);

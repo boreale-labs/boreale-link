@@ -21,6 +21,16 @@ typedef uint64_t (*ProbeClockFn)(void);
 
 #define PROBE_LINE_MAX 320   // longer lines are cut, and counted in `cut`
 
+// The five levels of the log, as in the apps: a line is "[ms] L text" with L
+// one of E W I D V. probe_log is Info.
+typedef enum {
+    ProbeLevel_Error = 0,
+    ProbeLevel_Warning,
+    ProbeLevel_Info,
+    ProbeLevel_Debug,
+    ProbeLevel_Verbose,
+} ProbeLevel;
+
 typedef struct {
     ProbeSinkFn  sink;
     void        *ctx;
@@ -31,8 +41,10 @@ typedef struct {
 
 void probe_log_init(ProbeLog *log, ProbeSinkFn sink, void *ctx, ProbeClockFn clock);
 
-// One line: "[   1234 ms] text\n" (no prefix without a clock).
+// One line: "[   1234 ms] I text\n" (no time without a clock, the level letter stays).
 void probe_log(ProbeLog *log, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void probe_logl(ProbeLog *log, ProbeLevel level, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+char probe_level_letter(ProbeLevel level);
 
 // A block of text with its own line breaks (pctl_dump's report), each line
 // under `tag`.
@@ -73,6 +85,43 @@ typedef struct {
 
 void        probe_verdict(const ProbeService *services, size_t count, ProbeVerdict *out);
 const char *probe_verdict_name(ProbeVerdictKind kind);   // "GO", "PARTIAL", "NO-GO"
+
+// ---- T17 to T19: the plugin trials (workbench#1048, study of 2026-12-20) ----
+
+// The class byte of a program id (0x01 for a Switch 1 title 0100..., 0x04 for
+// a Switch 2 title 04...): the first byte, nothing else is assumed of the id.
+unsigned probe_app_id_class(uint64_t program_id);
+
+// T17: do the sources of "which game is running" agree? pm:dmnt (rc, program),
+// the play log's newest applet event (0 = none) and, on the console, the
+// plugin call of kaiHEN (not reachable from an NRO: pass 0 and `have_hen` false).
+typedef enum {
+    ProbeApp_NoneSeen = 0,   // no source names a game
+    ProbeApp_Agree,          // every source that names a game names the same
+    ProbeApp_Differ,         // two sources name different programs
+    ProbeApp_OnlyOne,        // one source names a game, the others do not
+} ProbeAppAgreement;
+
+ProbeAppAgreement probe_app_agreement(uint32_t pm_rc, uint64_t pm_program, uint64_t pdm_program, bool have_hen,
+                                      uint64_t hen_program);
+const char *probe_app_agreement_name(ProbeAppAgreement a);
+
+// T18: is a supervisor call number on the list kaiHEN gives nx-ovlloader's
+// process (0x01-0x29, 0x34-0x35, 0x40-0x45, 0x51-0x52, as kaihen-tools
+// documents it)? A plugin's own list is measured by the plugin lot; this is
+// the documented one, to set beside what the NRO could call.
+bool probe_svc_in_overlay_list(unsigned svc);
+
+// T19: what a line of /kaihen/plugin-status.txt says of its plugin.
+typedef enum {
+    ProbeStatus_Other = 0,
+    ProbeStatus_Running,
+    ProbeStatus_NotListed,
+    ProbeStatus_NotStarted,
+} ProbeStatusKind;
+
+ProbeStatusKind probe_status_kind(const char *line);
+const char *probe_status_kind_name(ProbeStatusKind kind);
 
 #ifdef __cplusplus
 }
