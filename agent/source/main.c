@@ -1564,6 +1564,7 @@ static void watchdog(void *arg)
 #define LATEST_PATH      "sdmc:/" BL_LATEST_FILE
 #define CHECKS_USER_AGENT "boreale-link/" AGENT_VERSION
 #define CHECKS_HTTP_MS   20000
+#define CHECKS_TOTAL_MS  45000
 #define FIRMWARE_PAGE    "/w/index.php?title=System_Versions&action=raw"
 #define FIRMWARE_MAX     (256 * 1024)
 
@@ -1589,17 +1590,35 @@ static int64_t checks_now(void)
     return (int64_t)(wall + (now > read ? (now - read) / 1000 : 0));
 }
 
+// Every check: each wait 20 s, 45 s for the whole exchange; a connection that
+// fails or is lost before an answer is replaced once, 3 s later.
+static BlIo checks_io(void *ctx)
+{
+    BlTls *tls = ctx;
+    memset(tls, 0, sizeof(*tls));
+    tls->tcp.fd = -1;
+    return bl_tls_io(tls, NULL);
+}
+
+static void checks_sleep(int ms) { svcSleepThread((u64)ms * 1000000ULL); }
+
+static BlHttpReq checks_req(const char *host, const char *path)
+{
+    BlHttpReq q = { .host = host, .port = 443, .path = path, .user_agent = CHECKS_USER_AGENT, .timeout_ms = CHECKS_HTTP_MS,
+                    .total_ms = CHECKS_TOTAL_MS, .retries = 1, .retry_wait_ms = 3000, .sleep_ms = checks_sleep };
+    return q;
+}
+
 // The newest release of `repo` ("owner/name"): where releases/latest leads.
 static bool latest_release(BlTls *tls, const char *repo, char *version, size_t cap)
 {
     char path[160];
     snprintf(path, sizeof(path), "/%s/releases/latest", repo);
-    memset(tls, 0, sizeof(*tls));
-    tls->tcp.fd = -1;
     BlHttpResult r;
     char tag[BL_LATEST_VER_MAX];
     const uint64_t t0 = bl_now_ms();
-    const bool got = bl_http_get(bl_tls_io(tls, NULL), "github.com", 443, path, CHECKS_USER_AGENT, CHECKS_HTTP_MS, NULL, NULL, 0, &r);
+    const BlHttpReq rq = checks_req("github.com", path);
+    const bool got = bl_http_fetch(checks_io, tls, &rq, &r);
     ALOG(BL_LOG_DEBUG, "check", "GET github.com%.100s: status %d, %u ms%s%.60s", path, (int)r.status, (unsigned)(bl_now_ms() - t0),
          r.error[0] ? ", " : "", r.error);
     if (!got || r.status < 300 || r.status > 399 || !bl_tag_of_url(r.location, tag, sizeof(tag)) ||
@@ -1617,18 +1636,32 @@ static bool firmware_piece(void *ctx, const char *data, size_t len)
     return true;
 }
 
-static bool latest_firmware(BlTls *tls, char *version, size_t cap)
+// The table's ETag of the last full read, kept for the next check (in memory
+// only: a restart reads the table once more). Sent back only with the version
+// it belongs to, so a 304 can say "the same" for something known.
+static char g_firmware_etag[BL_HTTP_ETAG_MAX];
+
+// `known`: the firmware version last read ("" when none), returned as is when the table did not change.
+static bool latest_firmware(BlTls *tls, const char *known, char *version, size_t cap)
 {
     static BlFirmwareScan scan;
     bl_firmware_scan_init(&scan);
-    memset(tls, 0, sizeof(*tls));
-    tls->tcp.fd = -1;
     BlHttpResult r;
     const uint64_t t0 = bl_now_ms();
-    const bool got = bl_http_get(bl_tls_io(tls, NULL), "switchbrew.org", 443, FIRMWARE_PAGE, CHECKS_USER_AGENT, CHECKS_HTTP_MS,
-                                 firmware_piece, &scan, FIRMWARE_MAX, &r);
-    ALOG(BL_LOG_DEBUG, "check", "GET switchbrew.org System_Versions: status %d, %u B, %u ms%s%.60s", (int)r.status,
-         (unsigned)r.body_bytes, (unsigned)(bl_now_ms() - t0), r.error[0] ? ", " : "", r.error);
+    BlHttpReq rq = checks_req("switchbrew.org", FIRMWARE_PAGE);
+    rq.on_body = firmware_piece;
+    rq.ctx = &scan;
+    rq.max_body = FIRMWARE_MAX;
+    if (known[0] && g_firmware_etag[0]) rq.if_none_match = g_firmware_etag;
+    const bool got = bl_http_fetch(checks_io, tls, &rq, &r);
+    ALOG(BL_LOG_DEBUG, "check", "GET switchbrew.org System_Versions%s: status %d, %u B, %u ms, %d connection(s)%s%.60s",
+         rq.if_none_match ? " (conditional)" : "", (int)r.status, (unsigned)r.body_bytes, (unsigned)(bl_now_ms() - t0), r.attempts,
+         r.error[0] ? ", " : "", r.error);
+    if (got && r.status == 304 && rq.if_none_match) {
+        ALOG(BL_LOG_DEBUG, "check", "firmware: table unchanged (%.16s)", known);
+        snprintf(version, cap, "%s", known);
+        return true;
+    }
     if (!got || r.status != 200) {
         ALOG(check_warn(BL_LOG_DEBUG), "check", "firmware: switchbrew (%.64s, status %d)", r.error[0] ? r.error : "not 200", (int)r.status);
         return false;
@@ -1639,7 +1672,8 @@ static bool latest_firmware(BlTls *tls, char *version, size_t cap)
         return false;
     }
     snprintf(version, cap, "%s", best);
-    ALOG(BL_LOG_DEBUG, "check", "firmware: %.16s", version);
+    snprintf(g_firmware_etag, sizeof(g_firmware_etag), "%s", r.etag);
+    ALOG(BL_LOG_DEBUG, "check", "firmware: %.16s%s%.40s", version, r.etag[0] ? ", etag " : "", r.etag);
     return true;
 }
 
@@ -1675,7 +1709,7 @@ static bool checks_versions(BlTls *tls, int64_t now)
         snprintf((char *)&l + RELEASES[i].at, BL_LATEST_VER_MAX, "%s", v);
         any = true;
     }
-    if (latest_firmware(tls, v, sizeof(v))) {
+    if (latest_firmware(tls, l.firmware, v, sizeof(v))) {
         snprintf(l.firmware, sizeof(l.firmware), "%s", v);
         any = true;
     }
