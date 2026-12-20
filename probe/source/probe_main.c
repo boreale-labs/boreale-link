@@ -255,16 +255,25 @@ static size_t sd_read_text(const char *path, char *buf, size_t cap)
     return (size_t)got;
 }
 
+// A small text file, replaced whole: written beside it first, then renamed over
+// it, so a freeze or a power cut leaves the old file or the new one, never none.
 static bool sd_write_text(const char *path, const char *text, size_t len)
 {
     if (!s_sd.fs_open) return false;
-    fsFsDeleteFile(&s_sd.fs, path);
-    if (R_FAILED(fsFsCreateFile(&s_sd.fs, path, (s64)len, 0))) return false;
+    char tmp[96];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    fsFsDeleteFile(&s_sd.fs, tmp);
+    if (R_FAILED(fsFsCreateFile(&s_sd.fs, tmp, (s64)len, 0))) return false;
     FsFile f;
-    if (R_FAILED(fsFsOpenFile(&s_sd.fs, path, FsOpenMode_Write, &f))) return false;
+    if (R_FAILED(fsFsOpenFile(&s_sd.fs, tmp, FsOpenMode_Write, &f))) return false;
     const Result rc = fsFileWrite(&f, 0, text, len, FsWriteOption_Flush);
     fsFileClose(&f);
-    return R_SUCCEEDED(rc);
+    if (R_FAILED(rc)) {
+        fsFsDeleteFile(&s_sd.fs, tmp);
+        return false;
+    }
+    fsFsDeleteFile(&s_sd.fs, path);
+    return R_SUCCEEDED(fsFsRenameFile(&s_sd.fs, tmp, path));
 }
 
 // Where the run is, kept on the SD before each trial (and each step of one) so a
