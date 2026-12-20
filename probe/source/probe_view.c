@@ -66,7 +66,7 @@ static int wrapped(Canvas *canvas, Font *font, int x, int y, int width, const ch
         while (*p == ' ') p++;
         size_t n = 0, last_space = 0;
         line[0] = '\0';
-        while (p[n] && n < sizeof(line) - 1) {
+        while (n < sizeof(line) - 1 && p[n]) {
             if (p[n] == ' ') last_space = n;
             memcpy(line, p, n + 1);
             line[n + 1] = '\0';
@@ -235,7 +235,7 @@ void probe_view_run(Canvas *canvas, Font *font, const char *flavor, const char *
     }
     font_draw(font, canvas, x0, 632, msg, 16, C_TEXT, PAGE_W - 2 * MARGIN - 200, true);
     const unsigned pct = finished ? 100u : probe_view_percent(run);
-    char p[8];
+    char p[16];
     snprintf(p, sizeof(p), "%u%%", pct);
     const int pw = font_width(font, p, 14);
     font_draw(font, canvas, PAGE_W - MARGIN - 22 - pw, 633, p, 14, finished && worst != ProbeRun_Fail ? C_GREEN : C_DIM, 0, false);

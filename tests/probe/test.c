@@ -4,7 +4,9 @@
 #include "probe_menu.h"
 #include "probe_text.h"
 
+#include <fcntl.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -444,12 +446,16 @@ static unsigned long hash_canvas(const Canvas *c)
 
 static void save_ppm(const Canvas *c, const char *name)
 {
-    const char *dir = getenv("PROBE_SHOT_DIR");
-    if (!dir) return;
-    char path[512];
-    snprintf(path, sizeof(path), "%s/%s.ppm", dir, name);
-    FILE *f = fopen(path, "wb");
-    if (!f) return;
+    // Frames for a person to look at: written only where build/probe-shots exists.
+    char path[128];
+    snprintf(path, sizeof(path), "build/probe-shots/%s.ppm", name);
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        return;
+    }
     fprintf(f, "P6\n%d %d\n255\n", c->width, c->height);
     for (int y = 0; y < c->height; y++)
         for (int x = 0; x < c->width; x++) {
@@ -482,7 +488,7 @@ static void test_view(void)
     // A face is needed to measure and draw text: any TrueType file will do (the
     // console gives the shared font). Without one on this host, only the shapes are checked.
     size_t fsize = 0;
-    unsigned char *fdata = read_file(getenv("PROBE_TEST_FONT") ? getenv("PROBE_TEST_FONT") : "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", &fsize);
+    unsigned char *fdata = read_file("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", &fsize);
     Font font;
     memset(&font, 0, sizeof(font));
     if (fdata) CHECK(font_add_face(&font, fdata, fsize));
