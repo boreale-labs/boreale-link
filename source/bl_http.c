@@ -26,7 +26,7 @@ static bool starts_with_nocase(const char *s, const char *prefix)
 #define HEAD_TOTAL_MAX BL_HTTP_HEAD_MAX
 
 typedef struct {
-    char   line[BL_HTTP_LOCATION_MAX + 16];
+    char   line[BL_HTTP_ETAG_MAX + BL_HTTP_LOCATION_MAX + 16];
     size_t len, total;
     bool   over, first;
 } Head;
@@ -50,6 +50,12 @@ static int head_line(Head *h, BlHttpResult *out)
         const char *v = h->line + 9;
         while (*v == ' ' || *v == '\t') v++;
         snprintf(out->location, sizeof(out->location), "%s", v);
+    }
+    if (!h->over && starts_with_nocase(h->line, "etag:")) {
+        const char *v = h->line + 5;
+        while (*v == ' ' || *v == '\t') v++;
+        snprintf(out->etag, sizeof(out->etag), "%s", v);
+        if (strlen(v) >= sizeof(out->etag)) out->etag[0] = '\0';   // cut: a wrong tag would match nothing, or worse
     }
     return 0;
 }
@@ -83,30 +89,52 @@ static size_t head_feed(Head *h, const char *data, size_t len, BlHttpResult *out
     return len;
 }
 
-bool bl_http_get(BlIo io, const char *host, uint16_t port, const char *path, const char *user_agent,
-                 int timeout_ms, BlHttpBody on_body, void *ctx, size_t max_body, BlHttpResult *out)
+// The wait for one read or write: the per-wait bound, cut to what is left of the whole.
+static int wait_of(int timeout_ms, uint64_t deadline)
 {
+    if (!deadline) return timeout_ms;
+    const uint64_t now = bl_now_ms();
+    if (now >= deadline) return 0;
+    const uint64_t left = deadline - now;
+    return left < (uint64_t)timeout_ms ? (int)left : timeout_ms;
+}
+
+// One exchange. *retryable is set when it failed before any status line was
+// read and the cause may be the connection (not a wrong answer).
+static bool attempt(BlIo io, const BlHttpReq *rq, uint64_t deadline, bool *retryable, BlHttpResult *out)
+{
+    const char *host = rq->host, *path = rq->path;
+    const uint16_t port = rq->port;
+    BlHttpBody on_body = rq->on_body;
+    void *ctx = rq->ctx;
+    const size_t max_body = rq->max_body;
+    const int timeout_ms = rq->timeout_ms > 0 ? rq->timeout_ms : 10000;
+    *retryable = false;
     memset(out, 0, sizeof(*out));
     char err[96] = "";
     const uint64_t t0 = bl_now_ms();
     BL_TRACE(BL_LOG_DEBUG, "http", "GET %.64s:%u %.100s", host, (unsigned)port, path);
     if (io.open(io.ctx, host, port, timeout_ms, err, sizeof(err)) != 0) {
         fail(out, "cannot connect", err);
+        *retryable = true;
         BL_TRACE(BL_LOG_DEBUG, "http", "%.64s: cannot connect in %u ms (%.60s)", host, (unsigned)(bl_now_ms() - t0), err);
         return false;
     }
-    char request[384];
+    char request[512];
+    char cond[BL_HTTP_ETAG_MAX + 32] = "";
+    if (rq->if_none_match && *rq->if_none_match) snprintf(cond, sizeof(cond), "If-None-Match: %s\r\n", rq->if_none_match);
     const int n = snprintf(request, sizeof(request),
-                           "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-                           path, host, user_agent ? user_agent : "boreale-link");
+                           "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\n%sConnection: close\r\n\r\n",
+                           path, host, rq->user_agent ? rq->user_agent : "boreale-link", cond);
     if (n < 0 || (size_t)n >= sizeof(request)) {
         io.close(io.ctx);
         fail(out, "request too long", NULL);
         return false;
     }
-    if (io.write(io.ctx, request, (size_t)n, timeout_ms) != 0) {
+    if (io.write(io.ctx, request, (size_t)n, wait_of(timeout_ms, deadline)) != 0) {
         io.close(io.ctx);
         fail(out, "cannot send the request", NULL);
+        *retryable = true;
         return false;
     }
 
@@ -114,7 +142,12 @@ bool bl_http_get(BlIo io, const char *host, uint16_t port, const char *path, con
     bool got_head = false, stopped = false;
     for (;;) {
         char chunk[512];
-        const long r = io.read(io.ctx, chunk, sizeof(chunk), timeout_ms);
+        const int wait = wait_of(timeout_ms, deadline);
+        if (wait <= 0) {
+            fail(out, "took too long", NULL);
+            break;
+        }
+        const long r = io.read(io.ctx, chunk, sizeof(chunk), wait);
         if (r < 0) break;                          // closed: the end of the body
         if (r == 0) {
             fail(out, "no answer", NULL);
@@ -146,8 +179,50 @@ bool bl_http_get(BlIo io, const char *host, uint16_t port, const char *path, con
     }
     io.close(io.ctx);
     if (!got_head && !out->error[0]) fail(out, "no answer", NULL);
+    // Lost or silent before a status line: the connection, not the server's word.
+    if (!got_head && head.first) *retryable = true;
     BL_TRACE(BL_LOG_VERBOSE, "http", "%.64s%.100s: %s, status %d, %u B of body, %u ms%s%.60s", host, path,
              got_head ? "done" : "no head", out->status, (unsigned)out->body_bytes, (unsigned)(bl_now_ms() - t0),
              out->error[0] ? ", " : "", out->error);
     return got_head;
+}
+
+bool bl_http_fetch(BlHttpIoFn open_io, void *io_ctx, const BlHttpReq *req, BlHttpResult *out)
+{
+    const int retries = req->retries > 0 ? req->retries : 0;
+    const int retry_wait = req->retry_wait_ms > 0 ? req->retry_wait_ms : 3000;
+    const uint64_t deadline = req->total_ms > 0 ? bl_now_ms() + (uint64_t)req->total_ms : 0;
+    BlHttpResult last;
+    bool got = false;
+    int tries = 0;
+    for (;;) {
+        bool retryable;
+        tries++;
+        got = attempt(open_io(io_ctx), req, deadline, &retryable, out);
+        out->attempts = tries;
+        if (got || !retryable || tries > retries) break;
+        if (deadline && bl_now_ms() + (uint64_t)retry_wait >= deadline) {
+            BL_TRACE(BL_LOG_DEBUG, "http", "%.64s: no time left for a retry (%u ms in all)", req->host, (unsigned)req->total_ms);
+            break;
+        }
+        last = *out;
+        BL_TRACE(BL_LOG_WARN, "http", "%.64s%.100s: %.80s, new connection in %d ms (%d of %d)", req->host, req->path,
+                 last.error, retry_wait, tries, retries);
+        if (req->sleep_ms) req->sleep_ms(retry_wait);
+    }
+    if (tries > 1)
+        BL_TRACE(got ? BL_LOG_INFO : BL_LOG_WARN, "http", "%.64s%.100s: %s after %d connections", req->host, req->path,
+                 got ? "answered" : "gave up", tries);
+    return got;
+}
+
+bool bl_http_get(BlIo io, const char *host, uint16_t port, const char *path, const char *user_agent,
+                 int timeout_ms, BlHttpBody on_body, void *ctx, size_t max_body, BlHttpResult *out)
+{
+    const BlHttpReq rq = { .host = host, .port = port, .path = path, .user_agent = user_agent, .timeout_ms = timeout_ms,
+                           .on_body = on_body, .ctx = ctx, .max_body = max_body };
+    bool retryable;
+    const bool got = attempt(io, &rq, 0, &retryable, out);
+    out->attempts = 1;
+    return got;
 }
