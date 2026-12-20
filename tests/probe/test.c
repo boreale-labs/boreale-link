@@ -1,6 +1,7 @@
 // probe_text: the log line writer, the Result names and the verdict of the console probe.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include "check.h"
+#include "probe_menu.h"
 #include "probe_text.h"
 
 #include <string.h>
@@ -236,6 +237,191 @@ static void test_home_verdict(void)
     CHECK(strcmp(probe_home_verdict_name(ProbeHome_Refused), "REFUSED") == 0);
 }
 
+// ---- the screen (probe_menu) ----
+
+static void test_trials_and_mask(void)
+{
+    CHECK(PROBE_TEST_COUNT <= PROBE_TEST_MAX && PROBE_TEST_COUNT <= 32);
+    CHECK(probe_test_index("T21") < PROBE_TEST_COUNT && probe_test_index("T99") == PROBE_TEST_COUNT && probe_test_index(NULL) == PROBE_TEST_COUNT);
+    for (size_t i = 0; i < PROBE_TEST_COUNT; i++)   // every id once
+        for (size_t j = i + 1; j < PROBE_TEST_COUNT; j++) CHECK(strcmp(PROBE_TESTS[i].id, PROBE_TESTS[j].id) != 0);
+    const size_t t0 = probe_test_index("T0"), t20 = probe_test_index("T20"), t21 = probe_test_index("T21"), t13 = probe_test_index("T13");
+    CHECK(PROBE_TESTS[t0].locked && !probe_test_acts(t0));
+    CHECK(probe_test_acts(t20) && probe_test_acts(t21) && !probe_test_acts(t13));
+    CHECK(!probe_test_acts(PROBE_TEST_COUNT));
+
+    // The defaults: the reads, never a trial that acts, never one that waits for a person.
+    const ProbeMask d = probe_mask_defaults();
+    CHECK(probe_mask_has(d, t0) && probe_mask_has(d, probe_test_index("T1")));
+    CHECK(!probe_mask_has(d, t20) && !probe_mask_has(d, t21) && !probe_mask_has(d, t13));
+    for (size_t i = 0; i < PROBE_TEST_COUNT; i++) CHECK(!(probe_mask_has(d, i) && PROBE_TESTS[i].person));
+    // "Every read" adds the watch, still not the ones that act.
+    const ProbeMask r = probe_mask_reads();
+    CHECK(probe_mask_has(r, t13) && !probe_mask_has(r, t20) && !probe_mask_has(r, t21));
+    // A locked trial cannot be unticked; another toggles.
+    CHECK(probe_mask_toggle(d, t0) == d);
+    CHECK(!probe_mask_has(probe_mask_toggle(d, probe_test_index("T1")), probe_test_index("T1")));
+    CHECK(probe_mask_toggle(d, 99) == d);
+    CHECK(probe_mask_count(d) > 5 && probe_mask_seconds(d) < 30 && probe_mask_seconds(probe_mask_toggle(d, t21)) > probe_mask_seconds(d));
+}
+
+static void test_conf(void)
+{
+    ProbeConf c;
+    probe_conf_parse(&c, NULL, 0);
+    CHECK(!c.found && c.may_write && c.mask == probe_mask_defaults() && c.ui == ProbeUi_Auto);
+
+    // A saved selection; T21 (acts) is never read back, T0 stays, unknown ids are dropped, an unknown key is kept.
+    const char *text = "schema=1\ntests=T1, T3,T21,T99,T13\nui=off\nfuture=yes\n";
+    probe_conf_parse(&c, text, strlen(text));
+    CHECK(c.found && c.may_write && c.ui == ProbeUi_Off);
+    CHECK(probe_mask_has(c.mask, probe_test_index("T0")) && probe_mask_has(c.mask, probe_test_index("T1")));
+    CHECK(probe_mask_has(c.mask, probe_test_index("T3")) && probe_mask_has(c.mask, probe_test_index("T13")));
+    CHECK(!probe_mask_has(c.mask, probe_test_index("T21")) && !probe_mask_has(c.mask, probe_test_index("T2")));
+    char out[512];
+    ProbeMask want = c.mask | ((ProbeMask)1u << probe_test_index("T20"));   // the screen ticked T20 for this run only
+    size_t n = probe_conf_write(&c, want, out, sizeof(out));
+    CHECK(n > 0 && strstr(out, "schema=1\n") && strstr(out, "tests=T1,T3,T13\n") && strstr(out, "ui=off\n") && strstr(out, "future=yes\n"));
+    CHECK(!strstr(out, "T20") && !strstr(out, "T21"));
+    ProbeConf back;
+    probe_conf_parse(&back, out, n);
+    CHECK(back.mask == c.mask && back.ui == ProbeUi_Off);
+    CHECK(probe_conf_write(&c, want, out, 10) == 0);   // does not fit
+
+    // acts= is the explicit consent of a headless run: only trials that act, kept on a rewrite.
+    const char *acts = "schema=1\ntests=T1\nacts=T20, T1,T21\n";
+    probe_conf_parse(&c, acts, strlen(acts));
+    CHECK(c.acts == (((ProbeMask)1u << probe_test_index("T20")) | ((ProbeMask)1u << probe_test_index("T21"))));
+    CHECK(!probe_mask_has(c.mask, probe_test_index("T20")));
+    n = probe_conf_write(&c, c.mask, out, sizeof(out));
+    CHECK(n > 0 && strstr(out, "acts=T20,T21") && strstr(out, "tests=T1\n"));
+
+    // A newer schema: read for nothing, never written over.
+    const char *newer = "schema=2\ntests=T1\nui=on\n";
+    probe_conf_parse(&c, newer, strlen(newer));
+    CHECK(c.found && !c.may_write && c.mask == probe_mask_defaults() && c.ui == ProbeUi_Auto);
+    // An unreadable schema is taken as newer too.
+    const char *junk = "schema=abc\ntests=T1\n";
+    probe_conf_parse(&c, junk, strlen(junk));
+    CHECK(!c.may_write && c.mask == probe_mask_defaults());
+    // Garbage values: the defaults of each key.
+    const char *bad = "tests=\nui=sideways\n";
+    probe_conf_parse(&c, bad, strlen(bad));
+    CHECK(c.may_write && c.ui == ProbeUi_Auto && probe_mask_count(c.mask) == 1);   // an empty list: only the locked trial
+}
+
+static void test_ui_wanted(void)
+{
+    CHECK(probe_ui_wanted(ProbeUi_Auto, NULL, true));            // a proven screen: always
+    CHECK(probe_ui_wanted(ProbeUi_Auto, "begin\n", true));
+    CHECK(probe_ui_wanted(ProbeUi_Auto, NULL, false));           // never started: try it
+    CHECK(probe_ui_wanted(ProbeUi_Auto, "ok\n", false));
+    CHECK(probe_ui_wanted(ProbeUi_Auto, "done\n", false));
+    CHECK(!probe_ui_wanted(ProbeUi_Auto, "begin\n", false));     // the last start froze: headless
+    CHECK(probe_ui_wanted(ProbeUi_On, "begin\n", false));        // forced
+    CHECK(!probe_ui_wanted(ProbeUi_Off, "ok\n", true));
+}
+
+static void test_run(void)
+{
+    Mem m = {{0}, 0, 0};
+    ProbeLog log;
+    probe_log_init(&log, mem_sink, &m, fake_clock);
+    ProbeRun run;
+    probe_run_init(&run, probe_mask_defaults());
+    const size_t t1 = probe_test_index("T1"), t2 = probe_test_index("T2"), t3 = probe_test_index("T3"), t20 = probe_test_index("T20");
+    CHECK(run.status[t1] == ProbeRun_Pending && run.status[t20] == ProbeRun_Off && run.current == PROBE_TEST_COUNT);
+
+    probe_logl(&log, ProbeLevel_Error, "before the trial: not counted");
+    probe_run_begin(&run, t1, &log);
+    CHECK(run.status[t1] == ProbeRun_Running && run.current == t1);
+    probe_log(&log, "fine");
+    probe_logl(&log, ProbeLevel_Warning, "refused");
+    probe_run_result(&run, t1, "%s", "PARTIAL");
+    probe_run_end(&run, t1, &log, false, 12);
+    CHECK(run.status[t1] == ProbeRun_Warn && run.warnings[t1] == 1 && run.errors[t1] == 0 && run.ms[t1] == 12);
+    CHECK(strcmp(run.result[t1], "PARTIAL") == 0);
+
+    probe_run_begin(&run, t2, &log);
+    probe_logl(&log, ProbeLevel_Error, "boom");
+    probe_logl(&log, ProbeLevel_Warning, "and a warning");
+    probe_run_end(&run, t2, &log, false, 3);
+    CHECK(run.status[t2] == ProbeRun_Fail && run.errors[t2] == 1 && run.warnings[t2] == 1);
+
+    probe_run_begin(&run, t3, &log);
+    probe_run_end(&run, t3, &log, true, 1);
+    CHECK(run.status[t3] == ProbeRun_Skipped && run.total_ms == 16);
+    CHECK(probe_run_worst(&run) == ProbeRun_Fail);
+    CHECK(strcmp(probe_run_status_name(ProbeRun_Warn), "WARN") == 0 && strcmp(probe_run_status_name(ProbeRun_Fail), "FAIL") == 0);
+    probe_run_begin(&run, 99, &log);   // out of range: ignored
+    probe_run_end(&run, 99, &log, false, 1);
+    probe_run_result(&run, 99, "x");
+
+    // The tail keeps the newest lines, without the time prefix or the line break.
+    probe_run_tail(&run, "[   1234 ms] I T1 pctl:s rc=7\n", 30);
+    CHECK(strcmp(run.tail[0], "I T1 pctl:s rc=7") == 0 && run.tail_total == 1);
+    for (int i = 0; i < 10; i++) {
+        char l[40];
+        int k = snprintf(l, sizeof(l), "I line %d\n", i);
+        probe_run_tail(&run, l, (size_t)k);
+    }
+    CHECK(run.tail_total == 11);
+    char longline[200];
+    memset(longline, 'x', sizeof(longline));
+    probe_run_tail(&run, longline, sizeof(longline));
+    CHECK(strlen(run.tail[(run.tail_total - 1) % PROBE_TAIL_LINES]) == PROBE_TAIL_WIDTH);
+}
+
+static void test_frames(void)
+{
+    char out[4096];
+    const size_t t21 = probe_test_index("T21");
+    size_t n = probe_ui_menu(out, sizeof(out), "switch2", "1.2.3", probe_mask_defaults(), t21, "SD: ready");
+    CHECK(n == strlen(out) && n > 0);
+    CHECK(strstr(out, "(switch2)") && strstr(out, "1.2.3") && strstr(out, "> [ ] T21"));
+    CHECK(strstr(out, "[*] T0") && strstr(out, "[x] T1") && strstr(out, "SD: ready"));
+    CHECK(strstr(out, "ignore the HOME button"));   // the warning of the trial under the cursor
+    CHECK(strstr(out, "Up/Down"));
+    int lines = 0;
+    for (const char *p = out; *p; p++) lines += *p == '\n';
+    CHECK(lines <= 40);                              // fits the console's 45 rows
+    // No line wider than 80 columns.
+    size_t col = 0;
+    for (const char *p = out; *p; p++) {
+        if (*p == '\n') col = 0;
+        else CHECK(++col <= 80);
+    }
+    // Tiny buffer: cut, never overrun.
+    char tiny[40];
+    n = probe_ui_menu(tiny, sizeof(tiny), "switch", "0", 0, 0, NULL);
+    CHECK(n < sizeof(tiny) && strlen(tiny) == n);
+
+    char conf[1024];
+    CHECK(probe_ui_confirm(conf, sizeof(conf), t21) > 0 && strstr(conf, "not a read") && strstr(conf, "B  leave it unticked"));
+    CHECK(probe_ui_confirm(conf, sizeof(conf), probe_test_index("T1")) == 0);
+
+    Mem m = {{0}, 0, 0};
+    ProbeLog log;
+    probe_log_init(&log, mem_sink, &m, NULL);
+    ProbeRun run;
+    probe_run_init(&run, probe_mask_defaults());
+    const size_t t1 = probe_test_index("T1");
+    probe_run_begin(&run, t1, &log);
+    probe_run_result(&run, t1, "GO");
+    probe_run_tail(&run, "I T1 verdict=GO\n", 16);
+    n = probe_ui_run(out, sizeof(out), "switch", &run, false, NULL);
+    CHECK(n > 0 && strstr(out, "running") && strstr(out, "T1") && strstr(out, "..."));
+    CHECK(strstr(out, "I T1 verdict=GO") && strstr(out, "B skips") && !strstr(out, "T20"));
+    probe_run_end(&run, t1, &log, false, 5);
+    n = probe_ui_run(out, sizeof(out), "switch", &run, true, "sdmc:/config/boreale/probe");
+    CHECK(strstr(out, "finished") && strstr(out, "Result: ok") && strstr(out, "sdmc:/config/boreale/probe") && strstr(out, "+ quit"));
+
+    char rep[2048];
+    n = probe_report(rep, sizeof(rep), "switch2", "9.9", &run, 42);
+    CHECK(n > 0 && strstr(rep, "(switch2)") && strstr(rep, "42 lines") && strstr(rep, "T1   ok") && strstr(rep, "GO  -  "));
+    CHECK(strstr(rep, "T21  off") && strstr(rep, "Overall: ok"));
+}
+
 int main(void)
 {
     test_lines();
@@ -249,5 +435,10 @@ int main(void)
     test_status_lines();
     test_led();
     test_home_verdict();
+    test_trials_and_mask();
+    test_conf();
+    test_ui_wanted();
+    test_run();
+    test_frames();
     CHECK_DONE("probe");
 }

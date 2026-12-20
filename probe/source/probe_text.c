@@ -53,6 +53,7 @@ static void line(ProbeLog *log, ProbeLevel level, const char *fmt, va_list ap)
     }
     buf[len++] = '\n';
     buf[len]   = '\0';
+    if ((unsigned)level < 5) log->by_level[level]++;
     emit(log, buf, len, cut);
 }
 

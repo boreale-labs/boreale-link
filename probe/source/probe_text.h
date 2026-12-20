@@ -37,6 +37,7 @@ typedef struct {
     ProbeClockFn clock;
     unsigned     lines;
     unsigned     cut;
+    unsigned     by_level[5];   // lines written at each ProbeLevel, for the run's per-trial status
 } ProbeLog;
 
 void probe_log_init(ProbeLog *log, ProbeSinkFn sink, void *ctx, ProbeClockFn clock);

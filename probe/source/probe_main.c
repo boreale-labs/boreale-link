@@ -13,6 +13,7 @@
 // leaves the log up to the call that did it: the last "begin" has no "end".
 //
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,7 @@
 
 #include "core/nacp.h"
 #include "core/pctl_ops.h"
+#include "probe_menu.h"
 #include "probe_text.h"
 
 #ifndef PROBE_VERSION
@@ -36,15 +38,23 @@
 #define PROBE_FLAVOR "switch1"
 #endif
 
-// The Switch 2 has no console on screen (nothing is known of its framebuffer
-// under libounce): the SD log is the report. The Switch 1 run shows it too.
-#ifndef __SWITCH2__
-#define PROBE_SCREEN 1
+// The screen is libnx's text console. It is proven on the Switch 1. On the
+// Switch 2 it is not: libounce's framebuffer is unmeasured, so the first start
+// leaves a mark (ui.state) and a start that froze before drawing a frame makes
+// the next one run without the screen (probe_ui_wanted). The SD log and the
+// report are the result either way.
+#ifdef __SWITCH2__
+#define PROBE_SCREEN_PROVEN false
+#else
+#define PROBE_SCREEN_PROVEN true
 #endif
 
 #define LOG_DIR      "/config/boreale/probe"
 #define LOG_PATH     LOG_DIR "/probe-" PROBE_FLAVOR ".log"
 #define LOG_PREVIOUS LOG_DIR "/probe-" PROBE_FLAVOR ".previous.log"
+#define REPORT_PATH  LOG_DIR "/probe-" PROBE_FLAVOR ".report.txt"
+#define CONF_PATH    LOG_DIR "/probe.conf"
+#define STATE_PATH   LOG_DIR "/ui.state"
 
 #define WATCH_SECONDS 45   // T13: how long the app is watched for focus and mode changes
 #define EVENTS_SHOWN  24   // T3: the newest play-log entries listed
@@ -62,10 +72,38 @@ typedef struct {
 static SdLog    s_sd;
 static ProbeLog s_log;
 static u64      s_t0;
+static ProbeRun s_run;
+static ProbeConf s_conf;
+
+// The screen and the pad: s_screen is true while the text console is up.
+static bool     s_screen;
+static bool     s_have_pad;
+static PadState s_pad;
+static u64      s_last_draw_ms;
+static bool     s_in_run;
+static bool     s_skip;      // B pressed: the trial that waits for a person ends early
+static bool     s_closing;   // the system asked the program to close
 
 static u64 now_ms(void)
 {
     return armTicksToNs(armGetSystemTick() - s_t0) / 1000000ULL;
+}
+
+static void draw(const char *frame)
+{
+    if (!s_screen) return;
+    consoleClear();
+    fputs(frame, stdout);
+    consoleUpdate(NULL);
+}
+
+static void draw_run(bool finished)
+{
+    if (!s_screen) return;
+    static char frame[3072];
+    probe_ui_run(frame, sizeof(frame), PROBE_FLAVOR, &s_run, finished, finished ? LOG_DIR : NULL);
+    draw(frame);
+    s_last_draw_ms = now_ms();
 }
 
 static void sd_write(void *ctx, const char *text, size_t len)
@@ -77,19 +115,28 @@ static void sd_write(void *ctx, const char *text, size_t len)
             R_SUCCEEDED(fsFileWrite(&sd->file, sd->size, text, len, FsWriteOption_Flush)))
             sd->size = end;
     }
-#ifdef PROBE_SCREEN
-    fwrite(text, 1, len, stdout);
-    consoleUpdate(NULL);
-#endif
+    if (s_in_run) {
+        probe_run_tail(&s_run, text, len);
+        if (now_ms() - s_last_draw_ms >= 120) draw_run(false);   // the screen follows, without taking a frame per line
+    }
 }
 
-static void sd_open(void)
+// The SD card, mounted once: the log, the report, the selection and the screen's
+// state file live in LOG_DIR.
+static void sd_mount(void)
 {
     if (R_FAILED(fsOpenSdCardFileSystem(&s_sd.fs))) return;
     s_sd.fs_open = true;
     fsFsCreateDirectory(&s_sd.fs, "/config");
     fsFsCreateDirectory(&s_sd.fs, "/config/boreale");
     fsFsCreateDirectory(&s_sd.fs, LOG_DIR);
+}
+
+// A new log for a run: the one before is kept as .previous.
+static void sd_log_open(void)
+{
+    if (!s_sd.fs_open) return;
+    s_sd.size = 0;
     fsFsDeleteFile(&s_sd.fs, LOG_PREVIOUS);
     fsFsRenameFile(&s_sd.fs, LOG_PATH, LOG_PREVIOUS);   // the run before, if any
     fsFsDeleteFile(&s_sd.fs, LOG_PATH);
@@ -97,11 +144,66 @@ static void sd_open(void)
     if (R_SUCCEEDED(fsFsOpenFile(&s_sd.fs, LOG_PATH, FsOpenMode_Write, &s_sd.file))) s_sd.file_open = true;
 }
 
-static void sd_close(void)
+static void sd_log_close(void)
 {
     if (s_sd.file_open) fsFileClose(&s_sd.file);
+    s_sd.file_open = false;
+}
+
+static void sd_unmount(void)
+{
+    sd_log_close();
     if (s_sd.fs_open) fsFsClose(&s_sd.fs);
-    s_sd.file_open = s_sd.fs_open = false;
+    s_sd.fs_open = false;
+}
+
+// A small text file, whole: the bytes read (the buffer is always a C string).
+static size_t sd_read_text(const char *path, char *buf, size_t cap)
+{
+    buf[0] = '\0';
+    if (!s_sd.fs_open || cap < 2) return 0;
+    FsFile f;
+    if (R_FAILED(fsFsOpenFile(&s_sd.fs, path, FsOpenMode_Read, &f))) return 0;
+    u64 got = 0;
+    const Result rc = fsFileRead(&f, 0, buf, cap - 1, FsReadOption_None, &got);
+    fsFileClose(&f);
+    if (R_FAILED(rc)) got = 0;
+    buf[got] = '\0';
+    return (size_t)got;
+}
+
+static bool sd_write_text(const char *path, const char *text, size_t len)
+{
+    if (!s_sd.fs_open) return false;
+    fsFsDeleteFile(&s_sd.fs, path);
+    if (R_FAILED(fsFsCreateFile(&s_sd.fs, path, (s64)len, 0))) return false;
+    FsFile f;
+    if (R_FAILED(fsFsOpenFile(&s_sd.fs, path, FsOpenMode_Write, &f))) return false;
+    const Result rc = fsFileWrite(&f, 0, text, len, FsWriteOption_Flush);
+    fsFileClose(&f);
+    return R_SUCCEEDED(rc);
+}
+
+// The verdict a trial states for the screen and the report ("GO", "BLOCKED").
+static void result(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void result(const char *fmt, ...)
+{
+    char buf[PROBE_RESULT_MAX];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    probe_run_result(&s_run, s_run.current, "%s", buf);
+}
+
+// B on the pad ends the wait of a trial that waits for a person (T13, T20, T21).
+static bool skip_requested(void)
+{
+    if (s_have_pad && !s_skip) {
+        padUpdate(&s_pad);
+        if (padGetButtonsDown(&s_pad) & HidNpadButton_B) s_skip = true;
+    }
+    return s_skip;
 }
 
 // ---- helpers ----
@@ -219,6 +321,7 @@ static void t1_services(void)
     probe_verdict(s_services, n, &v);
     probe_log(&s_log, "T1 verdict=%s opened=%u refused=%u pctl=%d pdm=%d ns=%d", probe_verdict_name(v.kind), v.opened,
               v.refused, v.pctl ? 1 : 0, v.pdm ? 1 : 0, v.ns ? 1 : 0);
+    result("%s (%u opened, %u refused)", probe_verdict_name(v.kind), v.opened, v.refused);
     t_end("T1");
 }
 
@@ -385,6 +488,10 @@ static void t13_applet(void)
             exit_requested = true;
             break;
         }
+        if (skip_requested()) {
+            probe_log(&s_log, "T13 skipped from the pad");
+            break;
+        }
         const int f = (int)appletGetFocusState();
         const int m = (int)appletGetOperationMode();
         if (f != focus) probe_log(&s_log, "T13 focus %d -> %d", focus, f);
@@ -492,6 +599,7 @@ static void t17_running_application(void)
     probe_logl(&s_log, a == ProbeApp_Differ ? ProbeLevel_Warning : ProbeLevel_Info,
                "T17 verdict=%s pm=%016llX pdm=%016llX (kaiHEN's plugin call: not measured here)", probe_app_agreement_name(a),
                (unsigned long long)pm_program, (unsigned long long)pdm_program);
+    result("%s", probe_app_agreement_name(a));
     if (a == ProbeApp_OnlyOne || a == ProbeApp_NoneSeen)
         probe_logl(&s_log, ProbeLevel_Debug, "T17 read: run it again with a game suspended behind the probe if no game was open");
     t_end("T17");
@@ -686,6 +794,7 @@ static bool wait_ms(unsigned ms)
     const u64 until = now_ms() + ms;
     while (now_ms() < until) {
         if (!appletMainLoop()) return false;
+        if (skip_requested()) return true;   // B: on to the next step, which still ends what this one began
         svcSleepThread(100ULL * 1000000ULL);
     }
     return true;
@@ -798,6 +907,7 @@ static void t20_led(void)
     // Whatever happened: dark.
     led_off_all(s_pads, count);
     probe_log(&s_log, "T20 summary pads=%d finite_ok=%u timeout_ok=%u off_sent=1 exit_requested=%d", (int)count, a_ok, b_ok, alive ? 0 : 1);
+    result("%d pad(s), calls ok %u/%u: say what you saw", (int)count, a_ok, b_ok);
     hidsysExit();
     t_end("T20");
 }
@@ -815,6 +925,10 @@ static unsigned home_window(const char *tag, bool *exit_requested)
         if (!appletMainLoop()) {
             *exit_requested = true;
             probe_logl(&s_log, ProbeLevel_Warning, "T21 %s: the system asked the program to close", tag);
+            break;
+        }
+        if (skip_requested()) {
+            probe_log(&s_log, "T21 %s: skipped from the pad", tag);
             break;
         }
         const int f = (int)appletGetFocusState();
@@ -869,54 +983,172 @@ static void t21_home_block(void)
 
     const ProbeHomeVerdict va = probe_home_verdict((u32)rc_a, changes_a, changes_c);
     const ProbeHomeVerdict vb = probe_home_verdict((u32)rc_b, changes_b, changes_c);
+    result("block=%s short-long=%s", probe_home_verdict_name(va), probe_home_verdict_name(vb));
     probe_logl(&s_log, va == ProbeHome_NotBlocked ? ProbeLevel_Warning : ProbeLevel_Info,
                "T21 verdict block=%s block-short-long=%s control_changes=%u (UNKNOWN: no press seen in the control window)",
                probe_home_verdict_name(va), probe_home_verdict_name(vb), changes_c);
     t_end("T21");
 }
 
+// ---- the screen: the list, the confirmation, the run ----
+
+typedef void (*TestFn)(void);
+
+// The order of PROBE_TESTS (probe_menu.c).
+static const TestFn TEST_FNS[] = {
+    t0_context, t1_services, t2_pctl_reads, t4_play_timer, t3_play_log, t14_applications, t12_resources,
+    t17_running_application, t18_syscalls, t19_plugin_status, t20_led, t21_home_block, t13_applet,
+};
+
+static void run_selected(ProbeMask mask)
+{
+    sd_log_open();
+    probe_log_init(&s_log, sd_write, &s_sd, now_ms);
+    s_t0 = armGetSystemTick();   // the log's clock starts with the run, not with the screen
+    probe_run_init(&s_run, mask);
+    s_in_run = true;
+    probe_log(&s_log, "Boreale console probe %s (%s). Send this file and the report back.", PROBE_VERSION, PROBE_FLAVOR);
+    probe_log(&s_log, "selected %u trials, ui=%s", probe_mask_count(mask), s_screen ? "screen" : "headless");
+    if (!s_sd.file_open) probe_logl(&s_log, ProbeLevel_Warning, "the SD log could not be opened (%s)", LOG_PATH);
+    draw_run(false);
+
+    const size_t n = sizeof(TEST_FNS) / sizeof(TEST_FNS[0]);
+    if (n != PROBE_TEST_COUNT) probe_logl(&s_log, ProbeLevel_Error, "internal: %u functions for %u trials", (unsigned)n, (unsigned)PROBE_TEST_COUNT);
+    for (size_t i = 0; i < n && i < PROBE_TEST_COUNT && !s_closing; i++) {
+        if (!probe_mask_has(mask, i)) continue;
+        s_skip = false;
+        probe_run_begin(&s_run, i, &s_log);
+        draw_run(false);
+        const u64 t = now_ms();
+        TEST_FNS[i]();
+        probe_run_end(&s_run, i, &s_log, s_skip, (uint32_t)(now_ms() - t));
+        if (!appletMainLoop()) s_closing = true;
+    }
+
+    probe_log(&s_log, "done lines=%u cut=%u errors=%u warnings=%u", s_log.lines, s_log.cut, s_log.by_level[ProbeLevel_Error],
+              s_log.by_level[ProbeLevel_Warning]);
+    static char report[3072];
+    const size_t rn = probe_report(report, sizeof(report), PROBE_FLAVOR, PROBE_VERSION, &s_run, s_log.lines);
+    if (!sd_write_text(REPORT_PATH, report, rn)) probe_logl(&s_log, ProbeLevel_Warning, "the report could not be written (%s)", REPORT_PATH);
+    s_in_run = false;
+    sd_log_close();
+    draw_run(true);
+}
+
+typedef enum { PKey_None, PKey_Up, PKey_Down, PKey_A, PKey_B, PKey_X, PKey_Y, PKey_Plus } PKey;
+
+// Waits for a press; PKey_B when the system asks the program to close.
+static PKey wait_key(void)
+{
+    for (;;) {
+        if (!appletMainLoop()) {
+            s_closing = true;
+            return PKey_B;
+        }
+        padUpdate(&s_pad);
+        const u64 d = padGetButtonsDown(&s_pad);
+        if (d & (HidNpadButton_Up | HidNpadButton_StickLUp)) return PKey_Up;
+        if (d & (HidNpadButton_Down | HidNpadButton_StickLDown)) return PKey_Down;
+        if (d & HidNpadButton_A) return PKey_A;
+        if (d & (HidNpadButton_B | HidNpadButton_Minus)) return PKey_B;
+        if (d & HidNpadButton_X) return PKey_X;
+        if (d & HidNpadButton_Y) return PKey_Y;
+        if (d & HidNpadButton_Plus) return PKey_Plus;
+        svcSleepThread(16ULL * 1000000ULL);
+    }
+}
+
+// The list. Returns the mask to run, or 0 to leave.
+static ProbeMask menu(const char *notice)
+{
+    static char frame[4096];
+    ProbeMask mask = s_conf.mask;
+    size_t cursor = 0;
+    for (;;) {
+        probe_ui_menu(frame, sizeof(frame), PROBE_FLAVOR, PROBE_VERSION, mask, cursor, notice);
+        draw(frame);
+        switch (wait_key()) {
+        case PKey_Up:   cursor = cursor ? cursor - 1 : PROBE_TEST_COUNT - 1; break;
+        case PKey_Down: cursor = cursor + 1 < PROBE_TEST_COUNT ? cursor + 1 : 0; break;
+        case PKey_X:    mask = probe_mask_defaults(); break;
+        case PKey_Y:    mask = (mask & probe_mask_reads()) == probe_mask_reads() ? probe_mask_defaults() : probe_mask_reads(); break;
+        case PKey_A:
+            if (probe_test_acts(cursor) && !probe_mask_has(mask, cursor)) {
+                probe_ui_confirm(frame, sizeof(frame), cursor);   // a trial that acts is ticked only after this
+                draw(frame);
+                if (wait_key() == PKey_A) mask |= (ProbeMask)1u << cursor;
+            } else {
+                mask = probe_mask_toggle(mask, cursor);
+            }
+            break;
+        case PKey_Plus: return mask;
+        case PKey_B:    return 0;
+        default:       break;
+        }
+        if (s_closing) return 0;
+    }
+}
+
+// The screen's state file: "begin" before the console is touched, "ok" once a
+// frame was drawn, "done" after a clean exit.
+static void ui_state(const char *word)
+{
+    sd_write_text(STATE_PATH, word, strlen(word));
+}
+
 int main(void)
 {
     s_t0 = armGetSystemTick();
     smInitialize();   // libnx's default init closes it again
-#ifdef PROBE_SCREEN
-    consoleInit(NULL);
-#endif
-    sd_open();
-    probe_log_init(&s_log, sd_write, &s_sd, now_ms);
-    probe_log(&s_log, "Boreale console probe %s (%s). Read only. Send this file back.", PROBE_VERSION, PROBE_FLAVOR);
-    if (!s_sd.file_open) probe_log(&s_log, "warning: the SD log could not be opened (%s)", LOG_PATH);
-
-    // Order: the cheap, inert reads first; the long watch last.
-    t0_context();
-    t1_services();
-    t2_pctl_reads();
-    t4_play_timer();
-    t3_play_log();
-    t14_applications();
-    t12_resources();
-    t17_running_application();
-    t18_syscalls();
-    t19_plugin_status();
-    t20_led();
-    t21_home_block();
-    t13_applet();
-
-    probe_log(&s_log, "done lines=%u cut=%u", s_log.lines, s_log.cut);
-    sd_close();
-#ifdef PROBE_SCREEN
-    consoleUpdate(NULL);
-    printf("\nDone: %s\nPress + to quit.\n", LOG_PATH);
-    PadState pad;
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&pad);
-    for (int i = 0; i < 600 && appletMainLoop(); i++) {
-        padUpdate(&pad);
-        if (padGetButtonsDown(&pad) & HidNpadButton_Plus) break;
-        svcSleepThread(100ULL * 1000000ULL);
+    sd_mount();
+    {
+        char text[512];
+        const size_t n = sd_read_text(CONF_PATH, text, sizeof(text));
+        probe_conf_parse(&s_conf, n ? text : NULL, n);
     }
-    consoleExit(NULL);
-#endif
+    char state[16];
+    sd_read_text(STATE_PATH, state, sizeof(state));
+    const bool want_screen = probe_ui_wanted(s_conf.ui, state[0] ? state : NULL, PROBE_SCREEN_PROVEN);
+
+    if (want_screen) {
+        ui_state("begin");
+        consoleInit(NULL);
+        padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+        padInitializeDefault(&s_pad);
+        s_screen   = true;
+        s_have_pad = true;
+        // A first frame proves the console: only then is the mark moved on.
+        consoleClear();
+        fputs("Boreale console probe\n", stdout);
+        consoleUpdate(NULL);
+        ui_state("ok");
+    }
+
+    if (s_screen) {
+        const char *notice = s_conf.found ? NULL : "No saved selection yet: the defaults are ticked.";
+        for (;;) {
+            const ProbeMask mask = menu(notice);
+            if (!mask || s_closing) break;
+            if (s_conf.may_write) {   // the reads only: a trial that acts is never kept
+                static char text[512];
+                const size_t n = probe_conf_write(&s_conf, mask, text, sizeof(text));
+                if (n) sd_write_text(CONF_PATH, text, n);
+            }
+            run_selected(mask);
+            if (s_closing) break;
+            notice = "The previous log was kept as probe-" PROBE_FLAVOR ".previous.log.";
+            if (wait_key() != PKey_A) break;   // A: back to the list; + or B: quit
+        }
+    } else {
+        // No screen: the saved reads, and the trials that act only if the file asks for them.
+        run_selected(s_conf.mask | s_conf.acts);
+    }
+
+    if (s_screen) {
+        ui_state("done");
+        consoleExit(NULL);
+    }
+    sd_unmount();
     smExit();
     return 0;
 }
