@@ -41,6 +41,9 @@ GPL, AGPL or other components is used.
 ## stb_truetype (public domain / MIT)
 
 `source/third_party/stb_truetype.h`, v1.28, from
-<https://github.com/nothings/stb> (Sean Barrett), unchanged. It does not check
+<https://github.com/nothings/stb> (Sean Barrett), with one change: the four
+bitmap-size products that CodeQL flagged (`gbm.w * gbm.h`, `pw*ph` twice, `w * h`)
+are computed as `size_t` so they cannot overflow `int` before the allocation or
+the `memset`. It does not check
 the font file it is given; the probe only ever hands it the console's own shared
 fonts, which are system data, never a file from the SD card.
