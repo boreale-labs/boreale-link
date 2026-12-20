@@ -6,6 +6,9 @@
 // Switch (libnx; also the control run on a Switch 1) and for the Switch 2
 // (libounce, __SWITCH2__), see probe/README.md.
 //
+// The two HOME-button trials T20 and T21 drive the LED and block HOME for a few
+// seconds, then undo it: they are the only calls that are not pure reads.
+//
 // Every line is written to the SD as it is made, so a freeze or a reboot
 // leaves the log up to the call that did it: the last "begin" has no "end".
 //
@@ -661,6 +664,217 @@ static void t19_plugin_status(void)
     t_end("T19");
 }
 
+// ---- T20, T21: the HOME-button LED and the HOME-button block (lot OQ4 of plans/boreale/etude-oqb-updater-2026-12-20.md) ----
+//
+// The probe cannot see the LED or press HOME: it sets, waits and logs, and the
+// person at the console says what happened (README, workbench#1048). Nothing
+// here is persistent: every pattern is finite or carries a timeout, an "off"
+// pattern is sent at the end whatever happened, and every block of HOME is
+// ended in the same function that began it.
+
+#define LED_PADS_MAX    8
+#define LED_PULSE_CYCLES 2                  // the finite pulse: it must stop by itself
+#define LED_PULSE_WAIT_MS 6000
+#define LED_TIMEOUT_NS  (4ULL * 1000000000ULL)   // the endless pulse: the timeout must stop it
+#define LED_TIMEOUT_WAIT_MS 8000
+#define HOME_WINDOW_SECONDS 10                // each T21 window
+
+// Waits `ms`, keeping the applet loop alive; false when the system asked the
+// program to close.
+static bool wait_ms(unsigned ms)
+{
+    const u64 until = now_ms() + ms;
+    while (now_ms() < until) {
+        if (!appletMainLoop()) return false;
+        svcSleepThread(100ULL * 1000000ULL);
+    }
+    return true;
+}
+
+static void led_to_nx(const ProbeLedPattern *in, HidsysNotificationLedPattern *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->baseMiniCycleDuration = in->base_duration;
+    out->totalMiniCycles       = in->mini_cycles ? (u8)(in->mini_cycles - 1) : 0;
+    out->totalFullCycles       = in->full_cycles;
+    out->startIntensity        = in->start_intensity;
+    for (unsigned i = 0; i < 16; i++) {
+        out->miniCycles[i].ledIntensity     = in->intensity[i];
+        out->miniCycles[i].transitionSteps  = in->steps[i];
+        out->miniCycles[i].finalStepDuration = in->hold[i];
+    }
+}
+
+static void led_off_all(const HidsysUniquePadId *pads, s32 count)
+{
+    ProbeLedPattern off;
+    probe_led_off(&off);
+    HidsysNotificationLedPattern nx;
+    led_to_nx(&off, &nx);
+    for (s32 i = 0; i < count; i++) {
+        const Result rc = hidsysSetNotificationLedPattern(&nx, pads[i]);
+        probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Verbose : ProbeLevel_Warning, "T20 off pad[%d] rc=%s", (int)i, RC(rc));
+    }
+}
+
+// T20: a pattern on the HOME button of each controller hidsys lists: first a
+// finite pulse (it must stop on its own), then an endless one with a timeout (the
+// timeout must stop it), then off. Watch the controllers: the log says when each
+// should start and stop, and the verdict is what the person sees.
+static HidsysUniquePadId s_pads[LED_PADS_MAX];
+
+static void t20_led(void)
+{
+    t_begin("T20", "HOME-button LED (hidsys)");
+    probe_log(&s_log, "T20 applet_type=%d hos=%u.%u.%u (LED needs 7.0.0+, the timeout form 9.0.0+)", (int)appletGetAppletType(),
+              (unsigned)HOSVER_MAJOR(hosversionGet()), (unsigned)HOSVER_MINOR(hosversionGet()), (unsigned)HOSVER_MICRO(hosversionGet()));
+    Result rc = hidsysInitialize();
+    probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Debug : ProbeLevel_Error, "T20 hidsysInitialize rc=%s", RC(rc));
+    if (R_FAILED(rc)) {
+        probe_log(&s_log, "T20 verdict=REFUSED (no hidsys session: the LED cannot be driven from this program)");
+        t_end("T20");
+        return;
+    }
+
+    s32 count = 0;
+    rc = hidsysGetUniquePadIds(s_pads, LED_PADS_MAX, &count);
+    probe_log(&s_log, "T20 hidsysGetUniquePadIds rc=%s count=%d", RC(rc), (int)count);
+    if (R_FAILED(rc) || count <= 0) {
+        probe_logl(&s_log, ProbeLevel_Warning, "T20 no controller to light: pair a Joy-Con or a Pro Controller and run again");
+        hidsysExit();
+        t_end("T20");
+        return;
+    }
+    if (count > LED_PADS_MAX) count = LED_PADS_MAX;
+    for (s32 i = 0; i < count; i++) {
+        HidsysUniquePadType type = (HidsysUniquePadType)0;
+        HidNpadInterfaceType iface = (HidNpadInterfaceType)0;
+        const Result rt = hidsysGetUniquePadType(s_pads[i], &type);
+        const Result ri = hidsysGetUniquePadInterface(s_pads[i], &iface);
+        probe_log(&s_log, "T20 pad[%d] type rc=%s value=%d interface rc=%s value=%d", (int)i, RC(rt), (int)type, RC(ri), (int)iface);
+    }
+
+    ProbeLedPattern pulse, endless;
+    probe_led_pulse(&pulse, LED_PULSE_CYCLES);
+    probe_led_pulse(&endless, 0);
+    if (!probe_led_pattern_ok(&pulse) || !probe_led_pattern_finite(&pulse) || !probe_led_pattern_ok(&endless)) {
+        probe_logl(&s_log, ProbeLevel_Error, "T20 internal: the pattern is not valid, nothing sent");
+        hidsysExit();
+        t_end("T20");
+        return;
+    }
+    HidsysNotificationLedPattern nx_pulse, nx_endless;
+    led_to_nx(&pulse, &nx_pulse);
+    led_to_nx(&endless, &nx_endless);
+
+    // (a) the finite pulse, on every pad at once.
+    unsigned a_ok = 0;
+    probe_log(&s_log, "T20 (a) finite pulse, %d full cycles, base=%u: expect a fade up and down, then dark by itself within %d s",
+              LED_PULSE_CYCLES, (unsigned)pulse.base_duration, LED_PULSE_WAIT_MS / 1000);
+    for (s32 i = 0; i < count; i++) {
+        probe_logl(&s_log, ProbeLevel_Verbose, "T20 (a) setting pad[%d]", (int)i);
+        rc = hidsysSetNotificationLedPattern(&nx_pulse, s_pads[i]);
+        if (R_SUCCEEDED(rc)) a_ok++;
+        probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Info : ProbeLevel_Warning, "T20 (a) pad[%d] rc=%s", (int)i, RC(rc));
+    }
+    bool alive = wait_ms(LED_PULSE_WAIT_MS);
+    probe_log(&s_log, "T20 (a) done accepted=%u/%d: was the light off again by now? (the person notes it)", a_ok, (int)count);
+
+    // (b) the endless pulse with a timeout.
+    unsigned b_ok = 0;
+    if (alive) {
+        probe_log(&s_log, "T20 (b) endless pulse with a %d s timeout: expect it to run, then stop by itself near %d s",
+                  (int)(LED_TIMEOUT_NS / 1000000000ULL), (int)(LED_TIMEOUT_NS / 1000000000ULL));
+        for (s32 i = 0; i < count; i++) {
+            probe_logl(&s_log, ProbeLevel_Verbose, "T20 (b) setting pad[%d]", (int)i);
+            rc = hidsysSetNotificationLedPatternWithTimeout(&nx_endless, s_pads[i], LED_TIMEOUT_NS);
+            if (R_SUCCEEDED(rc)) b_ok++;
+            probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Info : ProbeLevel_Warning, "T20 (b) pad[%d] rc=%s", (int)i, RC(rc));
+        }
+        alive = wait_ms(LED_TIMEOUT_WAIT_MS);
+        probe_log(&s_log, "T20 (b) done accepted=%u/%d: did it stop by itself near the timeout? (the person notes it)", b_ok, (int)count);
+    }
+
+    // Whatever happened: dark.
+    led_off_all(s_pads, count);
+    probe_log(&s_log, "T20 summary pads=%d finite_ok=%u timeout_ok=%u off_sent=1 exit_requested=%d", (int)count, a_ok, b_ok, alive ? 0 : 1);
+    hidsysExit();
+    t_end("T20");
+}
+
+// One window of T21: HOME_WINDOW_SECONDS during which the person presses HOME
+// (a short press, then a long one) while the loop counts focus changes. A press
+// that goes through takes the focus away from the program.
+static unsigned home_window(const char *tag, bool *exit_requested)
+{
+    unsigned changes = 0;
+    int focus = (int)appletGetFocusState();
+    const u64 until = now_ms() + (u64)HOME_WINDOW_SECONDS * 1000ULL;
+    probe_log(&s_log, "T21 %s window %d s: press HOME now (a short press, then a long one)", tag, HOME_WINDOW_SECONDS);
+    while (now_ms() < until) {
+        if (!appletMainLoop()) {
+            *exit_requested = true;
+            probe_logl(&s_log, ProbeLevel_Warning, "T21 %s: the system asked the program to close", tag);
+            break;
+        }
+        const int f = (int)appletGetFocusState();
+        if (f != focus) {
+            changes++;
+            probe_log(&s_log, "T21 %s focus %d -> %d (change %u)", tag, focus, f, changes);
+            focus = f;
+        }
+        svcSleepThread(100ULL * 1000000ULL);
+    }
+    probe_log(&s_log, "T21 %s window over focus_changes=%u", tag, changes);
+    return changes;
+}
+
+// T21: does appletBeginBlockingHomeButton make HOME ignored? A window with the
+// block, one with the short-and-long form, and a control window without any, to
+// show that a press does move the focus here.
+static void t21_home_block(void)
+{
+    t_begin("T21", "HOME-button block (applet)");
+    probe_log(&s_log, "T21 applet_type=%d focus=%d (the block belongs to the application functions: a refusal is an answer)",
+              (int)appletGetAppletType(), (int)appletGetFocusState());
+    bool exit_requested = false;
+
+    probe_logl(&s_log, ProbeLevel_Debug, "T21 appletBeginBlockingHomeButton(0)");
+    const Result rc_a = appletBeginBlockingHomeButton(0);
+    probe_logl(&s_log, R_SUCCEEDED(rc_a) ? ProbeLevel_Info : ProbeLevel_Warning, "T21 appletBeginBlockingHomeButton rc=%s", RC(rc_a));
+    unsigned changes_a = 0;
+    if (R_SUCCEEDED(rc_a)) {
+        changes_a = home_window("block", &exit_requested);
+        const Result re = appletEndBlockingHomeButton();   // always paired with the begin above
+        probe_logl(&s_log, R_SUCCEEDED(re) ? ProbeLevel_Debug : ProbeLevel_Warning, "T21 appletEndBlockingHomeButton rc=%s", RC(re));
+    }
+
+    unsigned changes_b = 0;
+    Result rc_b = 0;
+    if (!exit_requested) {
+        probe_logl(&s_log, ProbeLevel_Debug, "T21 appletBeginBlockingHomeButtonShortAndLongPressed(0)");
+        rc_b = appletBeginBlockingHomeButtonShortAndLongPressed(0);
+        probe_logl(&s_log, R_SUCCEEDED(rc_b) ? ProbeLevel_Info : ProbeLevel_Warning, "T21 appletBeginBlockingHomeButtonShortAndLongPressed rc=%s",
+                   RC(rc_b));
+        if (R_SUCCEEDED(rc_b)) {
+            changes_b = home_window("block-short-long", &exit_requested);
+            const Result re = appletEndBlockingHomeButtonShortAndLongPressed();
+            probe_logl(&s_log, R_SUCCEEDED(re) ? ProbeLevel_Debug : ProbeLevel_Warning, "T21 appletEndBlockingHomeButtonShortAndLongPressed rc=%s",
+                       RC(re));
+        }
+    }
+
+    unsigned changes_c = 0;
+    if (!exit_requested) changes_c = home_window("control", &exit_requested);
+
+    const ProbeHomeVerdict va = probe_home_verdict((u32)rc_a, changes_a, changes_c);
+    const ProbeHomeVerdict vb = probe_home_verdict((u32)rc_b, changes_b, changes_c);
+    probe_logl(&s_log, va == ProbeHome_NotBlocked ? ProbeLevel_Warning : ProbeLevel_Info,
+               "T21 verdict block=%s block-short-long=%s control_changes=%u (UNKNOWN: no press seen in the control window)",
+               probe_home_verdict_name(va), probe_home_verdict_name(vb), changes_c);
+    t_end("T21");
+}
+
 int main(void)
 {
     s_t0 = armGetSystemTick();
@@ -684,6 +898,8 @@ int main(void)
     t17_running_application();
     t18_syscalls();
     t19_plugin_status();
+    t20_led();
+    t21_home_block();
     t13_applet();
 
     probe_log(&s_log, "done lines=%u cut=%u", s_log.lines, s_log.cut);

@@ -5,9 +5,11 @@ Boréale homebrews use it lets a program reach, and writes the answers to a log
 on the SD card. It is a development tool, not a release: nothing here is
 installed by an app, and it has no screen of its own on the Switch 2.
 
-It is **read only**. It opens and closes service sessions and calls read
-commands that PlayGuard already makes; it sends no setter, no PIN, no NAND
-write, and logs no serial number, account name or PIN.
+It is **read only**, with one exception: T20 and T21 (below) light the HOME
+button of the paired controllers and block HOME for a few seconds, and always
+undo it. Otherwise it opens and closes service sessions and calls read commands
+that PlayGuard already makes; it sends no PIN and no NAND write, and logs no
+serial number, account name or PIN.
 
 ## What it checks
 
@@ -24,6 +26,8 @@ write, and logs no serial number, account name or PIN.
 | T17 | Which game is running, by every source an NRO can ask: `pm:dmnt`, `pm:info`, `ro:dmnt` (the plugin route to the game, Switch 2), the play log; verdict `AGREE`, `DIFFER`, `ONLY-ONE` or `NONE`. kaiHEN's `pluginRunningApplication()` is a plugin-runtime call and is not linked here: the plugin lot measures it | `pmdmnt`, `pminfo`, `kaihenGetApplicationProcess`, `pdm:qry` |
 | T18 | Nine harmless read-only supervisor calls, each tried once, beside the list kaiHEN gives `nx-ovlloader`'s process (an NRO's view, not a plugin's) | `svc*` |
 | T19 | `/kaihen/plugin-status.txt` line by line (running, not listed, not started), the plugins HEN publishes, the folders in `/kaihen/plugins` | the SD, `henGetPlugin*` |
+| T20 | The HOME-button LED of each paired controller: a finite pulse (must stop alone), an endless pulse with a 4 s timeout (the timeout must stop it), then an "off" pattern whatever happened | `hidsysSetNotificationLedPattern`, `…WithTimeout` |
+| T21 | Does `appletBeginBlockingHomeButton` make HOME ignored? Three 10 s windows: the block, the short-and-long form, and a control without a block; verdict `BLOCKED`, `NOT-BLOCKED`, `UNKNOWN` or `REFUSED` | `appletBeginBlockingHomeButton*`, focus changes |
 | T14 | The first installed applications: id, NACP name and flags | `ns:am2`, `nsGetApplicationControlData` |
 
 ### Running T17 and T19
@@ -33,10 +37,33 @@ from the album (or from a game that loads NROs) with a game suspended behind it,
 then again from the Home menu: the two runs say whether the sources agree and
 what each says when no game is open. For **T19**, to see a failure line, put an empty (so truncated) `probe-bad.nso` in `/kaihen/plugins/probe-bad/`, restart the console, run the probe, then delete the folder.
 
+### Running T20 and T21 (HOME-button LED and block)
+
+The probe cannot see the LED or press HOME: it sets, waits and logs, and **you**
+note what happened. Run it four ways, and write what you saw (and the log) in
+workbench#1048: from the album (applet mode) and from a game that loads NROs
+(application mode); on the Switch 1 as the control and on the Switch 2.
+
+- **T20**: have a Joy-Con or a Pro Controller paired. Watch the HOME button's
+  light. (a) A soft pulse, two cycles: it must fade up and down and be dark again
+  within about six seconds. (b) An endless pulse with a 4 s timeout: it must stop
+  by itself near four seconds. The log gives the result of each call for each
+  controller; the trial then sends an "off" pattern to all of them, so the light
+  cannot stay on after the run (if one does, switch the controller off and on).
+- **T21**: during each of the three windows, press HOME (a short press, then a
+  long one). The log counts the focus changes of the window. `BLOCKED`: the
+  presses did nothing in the block window but moved the focus in the control one.
+  `NOT-BLOCKED`: the press went through. `UNKNOWN`: nothing happened even in the
+  control window, so nobody pressed, or HOME does not move the focus here. Each
+  block is ended in the same function that began it.
+
+Nothing was run on a console when these trials were written (boreale-link, lot
+OQ4 of workbench#1190): the build is checked by CI, the behaviour is not.
+
 ## The log
 
 `sdmc:/config/boreale/probe/probe-<switch1|switch2>.log`, one line per call, a
-time in milliseconds and a level letter in front (`E` error, `W` warning, `I` info, `D` debug, `V` verbose; T17 to T19 use all five), written and flushed line by line: a freeze or a
+time in milliseconds and a level letter in front (`E` error, `W` warning, `I` info, `D` debug, `V` verbose; T17 to T21 use all five), written and flushed line by line: a freeze or a
 reboot leaves the log up to the call that caused it (the last `begin Tn` with no
 `end Tn`). The run before is kept as `….previous.log`. Result codes are given
 as the raw value and as the number the system shows (`0x00000E15 (2021-0007)`).
