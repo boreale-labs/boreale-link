@@ -14,6 +14,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `source/bl_json.{h,c}` | A JSON writer into a fixed buffer. |
 | `source/bl_kv.{h,c}` | The flat files' reader: `key=value`, one per line, `#` comments; their `schema` and the round trip of the keys a version does not know. |
 | `source/bl_link_conf.{h,c}` | `sd:/config/boreale/link.conf`, the broker's settings every homebrew of the console shares: host, port, TLS, MQTT version, credentials, the console's id and name, the topic and discovery prefixes. |
+| `source/bl_console_id.{h,c}` | The console's id made from the NAND instead of drawn at random: the first 4 bytes of SHA-256 over a tag and set:sys `GetMiiAuthorId` (the 16 bytes the console made at setup), 8 lower-case hex digits like before. Says which id wins (the NAND's, or the stored one when set:sys cannot be read) and the former id to publish. Pure, host-tested (`tests/console_id`). |
 | `source/bl_jread.{h,c}` | A JSON reader without allocation: the text cut into tokens kept in the caller's array, strings unescaped, the members a version does not know copied as written. |
 | `source/bl_notices.{h,c}` | `sd:/config/boreale/notices/<module>.json`, the shared bell: each homebrew's notices (to do, going on, failed, for information), already written in the console's language, each with a route that opens its homebrew at a screen (`--open=<route>`). |
 | `source/bl_updates.{h,c}` | `sd:/config/boreale/updates.conf`, the newest release of each homebrew as the last update check found it: one homebrew checks for all, at most once a day. |
@@ -85,7 +86,7 @@ it). `bl_kv` gives each homebrew the same rule:
 needs to reach the broker and to say which console it is: the broker's
 host and port, TLS and its certificate authority (`config/boreale/ca.pem`
 by convention), the MQTT version, the credentials (or `allow_anonymous`),
-the console's id (8 lower-case hex digits, made once) and name, and the
+the console's id (8 lower-case hex digits) and name, and the
 topic and discovery prefixes (`boreale`, `homeassistant`). It is set once,
 from the screen of the homebrew that offers one (PlayGuard's *Remote
 access*), and read by the others and their sysmodules; each homebrew keeps
@@ -93,6 +94,23 @@ its own keys (what it publishes, how it takes orders) in its own file.
 Being a `bl_kv` file with a `schema`, a homebrew of another version keeps
 the keys it does not know when it writes it, and never writes over a file
 of a newer schema.
+
+**The console's id.** `console_id` is what the first homebrew drew at random.
+A fresh SD card or a wiped `config/` lost it and the console came back to Home
+Assistant as a second device, so the agent no longer takes it as is
+(`bl_console_id`): the id it goes by is made from the NAND, the first 4 bytes of
+SHA-256 over `boreale/console-id/1`, a NUL and set:sys `GetMiiAuthorId` (16
+random bytes the console made at setup and keeps in its system save; PRODINFO's
+serial is not used, it is blank or backed up on many consoles). The author id
+never leaves the console, only that truncated hash does. It has the same shape
+as before, so topics, client ids and discovery keep their form. `link.conf` is
+not rewritten: when its `console_id` differs from the NAND's, it is published as
+the *former* id (system document, `identity.former_id`, with `identity.id_source`
+`nand`; on an emuMMC the same device id as before, first digit flipped) so that
+Home Assistant can attach the console it knew. When set:sys cannot be read the
+stored id stays (`id_source` `stored`) and the Warn line says so. A console
+whose SD card was copied to another one reads the first one's id as its former
+id: Home Assistant asks before it merges anything.
 
 ## The registry of the homebrews installed
 

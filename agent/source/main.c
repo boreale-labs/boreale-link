@@ -39,6 +39,7 @@
 #include "bl_log.h"
 #include "bl_app.h"
 #include "bl_cache.h"
+#include "bl_console_id.h"
 #include "bl_http.h"
 #include "bl_latest.h"
 #include "bl_ntp.h"
@@ -481,6 +482,66 @@ static PlayLogAccountDays g_accounts[PLAYSTATS_MAX_ACCOUNTS];
 static size_t   g_n_accounts;            // SIZE_MAX: not known
 static u8       g_day_wday[7];
 
+// The console's id made from the NAND (bl_console_id.h), once: the author id
+// does not change while the console runs. A read that fails is tried again at
+// the next load_conf, and said once at Warn.
+static uint8_t     g_author[BL_CONSOLE_AUTHOR_SIZE];
+static bool        g_author_ok;
+static unsigned    g_author_fails;
+static BlConsoleId g_cid;
+
+static bool read_author(void)
+{
+    if (g_author_ok) return true;
+    Result rc = setsysInitialize();
+    if (R_SUCCEEDED(rc)) {
+        Uuid id;
+        rc = setsysGetMiiAuthorId(&id);
+        setsysExit();
+        if (R_SUCCEEDED(rc)) {
+            memcpy(g_author, id.uuid, sizeof(g_author));
+            memset(&id, 0, sizeof(id));
+            g_author_ok = bl_console_author_usable(g_author);
+            if (!g_author_ok) ALOG(BL_LOG_WARN, "id", "set:sys gave a blank author id: not used for the console id");
+            return g_author_ok;
+        }
+    }
+    g_author_fails++;
+    ALOG(g_author_fails == 1 ? BL_LOG_WARN : BL_LOG_DEBUG, "id", "cannot read the author id (set:sys, rc 0x%x, try %u)",
+         (unsigned)rc, g_author_fails);
+    return false;
+}
+
+// g_conf.console_id is link.conf's (what the app drew at random); replace it
+// by the NAND's and keep the old one as the former id. link.conf itself is not
+// touched: this runs at every start and gives the same answer.
+static void apply_console_id(void)
+{
+    const char *stored = g_conf.console_id;
+    char before[SYNC_ID_LEN + 1];
+    snprintf(before, sizeof(before), "%s", stored);
+    const bool author = read_author();
+    bl_console_id_resolve(before, author ? g_author : NULL, &g_cid);
+    snprintf(g_conf.console_id, sizeof(g_conf.console_id), "%s", g_cid.id);
+    snprintf(g_conf.former_console_id, sizeof(g_conf.former_console_id), "%s", g_cid.former);
+    ALOG(BL_LOG_VERBOSE, "id", "link.conf says '%s', the NAND says %s, set:sys %s", before, g_cid.source == BlConsoleIdSource_Nand ? g_cid.id : "(no id)",
+         author ? "read" : "not read");
+    switch (g_cid.source) {
+    case BlConsoleIdSource_Nand:
+        if (g_cid.former[0])
+            ALOG(BL_LOG_INFO, "id", "console id %s made from the NAND; it was %s: published as the former id", g_cid.id, g_cid.former);
+        else
+            ALOG(BL_LOG_DEBUG, "id", "console id %s, made from the NAND%s", g_cid.id, before[0] ? " (link.conf agrees)" : " (link.conf holds none)");
+        break;
+    case BlConsoleIdSource_Stored:
+        ALOG(BL_LOG_WARN, "id", "console id %s kept from link.conf: the NAND's could not be used (a reinstall will draw a new one)", g_cid.id);
+        break;
+    default:
+        ALOG(BL_LOG_ERROR, "id", "no console id: link.conf holds none and the NAND's could not be read");
+        break;
+    }
+}
+
 static void load_conf(void)
 {
     sync_conf_defaults(&g_conf);
@@ -495,6 +556,7 @@ static void load_conf(void)
         g_conf_ok = true;
     }
     g_conf.emummc = g_emummc;   // this system's device (sync_conf_device_id)
+    apply_console_id();
     g_conf_mtime = mtime_of(CONF_PATH);
     g_link_mtime = mtime_of(LINK_PATH);
     ALOG(BL_LOG_DEBUG, "conf", "sync.conf %u B, link.conf %u B: %s, link %s, %.64s:%u %s, policy %d, poll %u s, order delay %u min",
@@ -1333,9 +1395,11 @@ static size_t host_system(void *ctx, char *out, size_t cap)
     const bool checks = g_checks_on;
     if (checks) latest = g_latest;
     mutexUnlock(&g_lock);
+    char former_device_id[SYNC_ID_LEN + 1];
+    sync_conf_id_to_device(g_conf.former_console_id, g_emummc, former_device_id);
     SyncSystem s = { now, &si, &live, &sd, &nand, hekate, app_version, AGENT_VERSION,
                      g_conf.publish_serial && g_nro.serial[0] ? g_nro.serial : NULL, &g_conf, &health,
-                     checks ? &latest : NULL, AGENT_BUILD };
+                     checks ? &latest : NULL, AGENT_BUILD, bl_console_id_source_name(g_cid.source), former_device_id };
     const size_t built = sync_system_build(&s, out, cap);
     ALOG(BL_LOG_VERBOSE, "system", "document %u B; heap used %d of %d B, uptime %u s, checks %s", (unsigned)built, (int)mi.uordblks,
          INNER_HEAP_SIZE, (unsigned)(bl_now_ms() / 1000), checks ? "on" : "off");

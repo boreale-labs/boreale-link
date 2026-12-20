@@ -45,6 +45,9 @@ typedef struct {
     const SyncAgentHealth *health;       // NULL: not an agent
     const BlLatest     *latest;          // the agent's version and clock checks (latest.conf); NULL: none made
     const char         *agent_build;     // the agent's full build (version, dev suffix, commit); NULL or "": unknown
+    // Last, so that an initializer that stops at agent_build keeps working.
+    const char         *id_source;       // where the console id comes from ("nand", "stored"); NULL unknown
+    const char         *former_id;       // the device id the console had before it was made from the NAND; NULL or "": none
 } SyncSystem;
 
 size_t sync_system_build(const SyncSystem *s, char *out, size_t cap);

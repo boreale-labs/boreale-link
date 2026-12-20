@@ -463,3 +463,19 @@ size_t playstats_days(PlayLogTotal *out, size_t max, u64 *now, u8 day_wday[7], u
     pthread_mutex_unlock(&M.lock);
     return n;
 }
+
+// set:sys GetMiiAuthorId, the 16 bytes the console id is made from: the 32 hex
+// digits of BL_FAKE_MII_AUTHOR; unset or malformed: the call fails, like a
+// console whose set:sys cannot be opened.
+Result setsysGetMiiAuthorId(Uuid *out)
+{
+    const char *hex = getenv("BL_FAKE_MII_AUTHOR");
+    if (!hex || strlen(hex) != 32) return 1;
+    for (int i = 0; i < 16; i++) {
+        char pair[3] = { hex[i * 2], hex[i * 2 + 1], 0 }, *end;
+        const unsigned long v = strtoul(pair, &end, 16);
+        if (*end) return 1;
+        out->uuid[i] = (u8)v;
+    }
+    return 0;
+}

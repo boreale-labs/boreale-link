@@ -74,6 +74,10 @@ typedef struct {
     char       password[SYNC_PASS_MAX];
     bool       allow_anonymous;         // connect without a user name
     char       console_id[SYNC_ID_LEN + 1];
+    // The id link.conf held before console_id was made from the NAND
+    // (bl_console_id.h): "" when none or the same. Not a file key: the
+    // agent and the app fill it at start, for the system document.
+    char       former_console_id[SYNC_ID_LEN + 1];
     char       console_name[SYNC_NAME_MAX];
     SyncPolicy policy;
     bool       remote_timer_writes;     // orders may change the play timer (unlocking with the stored PIN); on by default
@@ -134,6 +138,9 @@ bool sync_conf_id_valid(const char *id);
 // digits, so that a sysMMC and an emuMMC sharing one sync.conf are two
 // devices. Empty when console_id is not valid yet.
 void sync_conf_device_id(const SyncConf *c, char out[SYNC_ID_LEN + 1]);
+// The same for any id (the former one): `id` as the device id of a system,
+// "" when `id` is not valid.
+void sync_conf_id_to_device(const char *id, bool emummc, char out[SYNC_ID_LEN + 1]);
 // Its name: console_name; when empty, the console's nickname (System
 // Settings, NULL or "" unknown) if the hardware is published, else
 // "Nintendo Switch"; " (emuMMC)" added on an emuMMC. `cap` of
