@@ -21,8 +21,19 @@ static void emit(ProbeLog *log, const char *text, size_t len, bool cut)
     if (log->sink) log->sink(log->ctx, text, len);
 }
 
-// Prefix, then the text, cut to the line size with the newline kept.
-static void line(ProbeLog *log, const char *fmt, va_list ap)
+char probe_level_letter(ProbeLevel level)
+{
+    switch (level) {
+    case ProbeLevel_Error:   return 'E';
+    case ProbeLevel_Warning: return 'W';
+    case ProbeLevel_Debug:   return 'D';
+    case ProbeLevel_Verbose: return 'V';
+    default:                 return 'I';
+    }
+}
+
+// Prefix and level, then the text, cut to the line size with the newline kept.
+static void line(ProbeLog *log, ProbeLevel level, const char *fmt, va_list ap)
 {
     char buf[PROBE_LINE_MAX];
     int  at = 0;
@@ -30,6 +41,8 @@ static void line(ProbeLog *log, const char *fmt, va_list ap)
         at = snprintf(buf, sizeof(buf), "[%7llu ms] ", (unsigned long long)log->clock());
         if (at < 0) at = 0;
     }
+    buf[at++] = probe_level_letter(level);
+    buf[at++] = ' ';
     int n = vsnprintf(buf + at, sizeof(buf) - (size_t)at, fmt, ap);
     bool cut = false;
     if (n < 0) n = 0;
@@ -47,7 +60,15 @@ void probe_log(ProbeLog *log, const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    line(log, fmt, ap);
+    line(log, ProbeLevel_Info, fmt, ap);
+    va_end(ap);
+}
+
+void probe_logl(ProbeLog *log, ProbeLevel level, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    line(log, level, fmt, ap);
     va_end(ap);
 }
 
@@ -138,5 +159,79 @@ const char *probe_verdict_name(ProbeVerdictKind kind)
     case ProbeVerdict_Go:      return "GO";
     case ProbeVerdict_Partial: return "PARTIAL";
     default:                   return "NO-GO";
+    }
+}
+
+// ---- T17 to T19 ----
+
+unsigned probe_app_id_class(uint64_t program_id)
+{
+    return (unsigned)(program_id >> 56);
+}
+
+ProbeAppAgreement probe_app_agreement(uint32_t pm_rc, uint64_t pm_program, uint64_t pdm_program, bool have_hen,
+                                      uint64_t hen_program)
+{
+    uint64_t named[3];
+    unsigned n = 0, sources = 2u + (have_hen ? 1u : 0u);
+    if (pm_rc == 0 && pm_program) named[n++] = pm_program;
+    if (pdm_program) named[n++] = pdm_program;
+    if (have_hen && hen_program) named[n++] = hen_program;
+    if (n == 0) return ProbeApp_NoneSeen;
+    for (unsigned i = 1; i < n; i++)
+        if (named[i] != named[0]) return ProbeApp_Differ;
+    return n < sources ? ProbeApp_OnlyOne : ProbeApp_Agree;
+}
+
+const char *probe_app_agreement_name(ProbeAppAgreement a)
+{
+    switch (a) {
+    case ProbeApp_Agree:   return "AGREE";
+    case ProbeApp_Differ:  return "DIFFER";
+    case ProbeApp_OnlyOne: return "ONLY-ONE";
+    default:               return "NONE";
+    }
+}
+
+bool probe_svc_in_overlay_list(unsigned svc)
+{
+    return (svc >= 0x01 && svc <= 0x29) || (svc >= 0x34 && svc <= 0x35) || (svc >= 0x40 && svc <= 0x45) ||
+           (svc >= 0x51 && svc <= 0x52);
+}
+
+// Case-blind search: the status file's wording is kaiHEN's, "running", "not
+// listed", "not started"; "not started" wins over a stage that says "started".
+static bool has(const char *line, const char *word)
+{
+    const size_t n = strlen(word);
+    for (const char *p = line; *p; p++) {
+        size_t i = 0;
+        while (i < n && p[i]) {
+            char a = p[i], b = word[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (a != b) break;
+            i++;
+        }
+        if (i == n) return true;
+    }
+    return false;
+}
+
+ProbeStatusKind probe_status_kind(const char *line)
+{
+    if (!line) return ProbeStatus_Other;
+    if (has(line, "not listed")) return ProbeStatus_NotListed;
+    if (has(line, "not started")) return ProbeStatus_NotStarted;
+    if (has(line, "running")) return ProbeStatus_Running;
+    return ProbeStatus_Other;
+}
+
+const char *probe_status_kind_name(ProbeStatusKind kind)
+{
+    switch (kind) {
+    case ProbeStatus_Running:    return "running";
+    case ProbeStatus_NotListed:  return "not-listed";
+    case ProbeStatus_NotStarted: return "not-started";
+    default:                     return "other";
     }
 }

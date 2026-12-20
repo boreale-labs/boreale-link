@@ -30,14 +30,14 @@ static void test_lines(void)
     ProbeLog log;
     probe_log_init(&log, mem_sink, &m, fake_clock);
     probe_log(&log, "T1 %s rc=%u", "pctl:s", 7u);
-    CHECK(strcmp(m.text, "[   1234 ms] T1 pctl:s rc=7\n") == 0);
+    CHECK(strcmp(m.text, "[   1234 ms] I T1 pctl:s rc=7\n") == 0);
     CHECK(m.writes == 1 && log.lines == 1 && log.cut == 0);
 
-    // No clock: no prefix.
+    // No clock: no time, the level stays.
     Mem n = {{0}, 0, 0};
     probe_log_init(&log, mem_sink, &n, NULL);
     probe_log(&log, "plain");
-    CHECK(strcmp(n.text, "plain\n") == 0);
+    CHECK(strcmp(n.text, "I plain\n") == 0);
 
     // A line over the limit is cut, ends with a newline, and is counted.
     Mem c = {{0}, 0, 0};
@@ -56,13 +56,28 @@ static void test_lines(void)
     CHECK(log.lines == 1);
 }
 
+static void test_levels(void)
+{
+    Mem m = {{0}, 0, 0};
+    ProbeLog log;
+    probe_log_init(&log, mem_sink, &m, NULL);
+    probe_logl(&log, ProbeLevel_Error, "e");
+    probe_logl(&log, ProbeLevel_Warning, "w");
+    probe_logl(&log, ProbeLevel_Info, "i");
+    probe_logl(&log, ProbeLevel_Debug, "d");
+    probe_logl(&log, ProbeLevel_Verbose, "v");
+    CHECK(strcmp(m.text, "E e\nW w\nI i\nD d\nV v\n") == 0);
+    CHECK(log.lines == 5);
+    CHECK(probe_level_letter((ProbeLevel)99) == 'I');
+}
+
 static void test_block(void)
 {
     Mem m = {{0}, 0, 0};
     ProbeLog log;
     probe_log_init(&log, mem_sink, &m, NULL);
     probe_log_block(&log, "pctl", "1006 a\n1031 b\n\nlast");
-    CHECK(strcmp(m.text, "pctl 1006 a\npctl 1031 b\npctl \npctl last\n") == 0);
+    CHECK(strcmp(m.text, "I pctl 1006 a\nI pctl 1031 b\nI pctl \nI pctl last\n") == 0);
     CHECK(log.lines == 4);
     probe_log_block(&log, NULL, NULL);
     CHECK(log.lines == 4);
@@ -142,12 +157,60 @@ static void test_verdict(void)
     CHECK(v.kind == ProbeVerdict_NoGo);
 }
 
+static void test_app_agreement(void)
+{
+    const uint64_t sw1 = 0x0100000000001000ULL, sw2 = 0x0400000000001000ULL;
+    CHECK(probe_app_id_class(sw1) == 0x01 && probe_app_id_class(sw2) == 0x04 && probe_app_id_class(0) == 0);
+    CHECK(probe_app_agreement(0, sw2, sw2, false, 0) == ProbeApp_Agree);
+    CHECK(probe_app_agreement(0, sw2, sw2, true, sw2) == ProbeApp_Agree);
+    CHECK(probe_app_agreement(0, sw1, sw2, false, 0) == ProbeApp_Differ);
+    CHECK(probe_app_agreement(0, sw2, sw2, true, sw1) == ProbeApp_Differ);
+    // pm:dmnt refused (the Switch 2 case of the precedent): only the others speak.
+    CHECK(probe_app_agreement(0x1015, 0, sw2, false, 0) == ProbeApp_OnlyOne);
+    CHECK(probe_app_agreement(0x1015, sw2, sw2, false, 0) == ProbeApp_OnlyOne);   // rc wins over a stale program
+    CHECK(probe_app_agreement(0, sw2, 0, true, sw2) == ProbeApp_OnlyOne);
+    CHECK(probe_app_agreement(0x1015, 0, 0, false, 0) == ProbeApp_NoneSeen);
+    CHECK(strcmp(probe_app_agreement_name(ProbeApp_Agree), "AGREE") == 0);
+    CHECK(strcmp(probe_app_agreement_name(ProbeApp_Differ), "DIFFER") == 0);
+    CHECK(strcmp(probe_app_agreement_name(ProbeApp_OnlyOne), "ONLY-ONE") == 0);
+    CHECK(strcmp(probe_app_agreement_name(ProbeApp_NoneSeen), "NONE") == 0);
+}
+
+static void test_svc_list(void)
+{
+    CHECK(!probe_svc_in_overlay_list(0x00));
+    CHECK(probe_svc_in_overlay_list(0x01) && probe_svc_in_overlay_list(0x29));
+    CHECK(!probe_svc_in_overlay_list(0x2A) && !probe_svc_in_overlay_list(0x33));
+    CHECK(probe_svc_in_overlay_list(0x34) && probe_svc_in_overlay_list(0x35) && !probe_svc_in_overlay_list(0x36));
+    CHECK(probe_svc_in_overlay_list(0x40) && probe_svc_in_overlay_list(0x45) && !probe_svc_in_overlay_list(0x46));
+    CHECK(probe_svc_in_overlay_list(0x51) && probe_svc_in_overlay_list(0x52) && !probe_svc_in_overlay_list(0x53));
+    CHECK(!probe_svc_in_overlay_list(0x65));   // svcGetProcessList
+}
+
+static void test_status_lines(void)
+{
+    CHECK(probe_status_kind("sys-haze: running") == ProbeStatus_Running);
+    CHECK(probe_status_kind("BAD-ONE: Not Started (stage load, rc 0x1234)") == ProbeStatus_NotStarted);
+    CHECK(probe_status_kind("x: not listed (not ready after 5 s)") == ProbeStatus_NotListed);
+    CHECK(probe_status_kind("not started but running?") == ProbeStatus_NotStarted);   // the failure wins
+    CHECK(probe_status_kind("") == ProbeStatus_Other);
+    CHECK(probe_status_kind(NULL) == ProbeStatus_Other);
+    CHECK(strcmp(probe_status_kind_name(ProbeStatus_Running), "running") == 0);
+    CHECK(strcmp(probe_status_kind_name(ProbeStatus_NotListed), "not-listed") == 0);
+    CHECK(strcmp(probe_status_kind_name(ProbeStatus_NotStarted), "not-started") == 0);
+    CHECK(strcmp(probe_status_kind_name(ProbeStatus_Other), "other") == 0);
+}
+
 int main(void)
 {
     test_lines();
+    test_levels();
     test_block();
     test_rc();
     test_services();
     test_verdict();
+    test_app_agreement();
+    test_svc_list();
+    test_status_lines();
     CHECK_DONE("probe");
 }
