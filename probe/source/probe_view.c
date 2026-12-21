@@ -33,10 +33,27 @@ static void frame_begin(Canvas *canvas)
     gfx_fill_gradient(canvas, C_BG_TOP, C_BG_BOTTOM);
 }
 
+// The logo, small: the icon's frame in the aurora's colours round the night sky,
+// and a probe's pulse across it. Drawn from rectangles, so the screen needs no image.
+static void mark(Canvas *canvas, int x, int y)
+{
+    gfx_round_rect(canvas, x, y, 36, 36, 9, rgba(0, 255, 204, 255));
+    gfx_round_rect(canvas, x + 2, y + 2, 32, 32, 7, rgba(51, 187, 255, 255));
+    gfx_round_rect(canvas, x + 4, y + 4, 28, 28, 6, rgba(11, 20, 48, 255));
+    gfx_rect(canvas, x + 7, y + 19, 6, 2, rgba(232, 238, 247, 255));
+    gfx_rect(canvas, x + 13, y + 11, 2, 10, rgba(0, 255, 204, 255));
+    gfx_rect(canvas, x + 15, y + 11, 2, 2, rgba(0, 255, 204, 255));
+    gfx_rect(canvas, x + 17, y + 11, 2, 18, rgba(0, 255, 204, 255));
+    gfx_rect(canvas, x + 19, y + 27, 2, 2, rgba(0, 255, 204, 255));
+    gfx_rect(canvas, x + 21, y + 17, 2, 12, rgba(0, 255, 204, 255));
+    gfx_rect(canvas, x + 23, y + 19, 6, 2, rgba(232, 238, 247, 255));
+}
+
 static void header(Canvas *canvas, Font *font, const char *flavor, const char *version, const char *status, uint32_t status_color)
 {
     gfx_card(canvas, MARGIN, MARGIN, PAGE_W - 2 * MARGIN, 52, 10, C_CARD, C_BORDER);
-    int x = MARGIN + 22;
+    mark(canvas, MARGIN + 12, MARGIN + 8);
+    int x = MARGIN + 12 + 36 + 14;
     font_draw(font, canvas, x, MARGIN + 14, "Boreale probe", 17, C_TEXT, 0, true);
     x += font_width(font, "Boreale probe", 17) + 18;
     char buf[64];
@@ -146,6 +163,7 @@ void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char 
     hint(canvas, font, &x, hy, "X", "defaults");
     hint(canvas, font, &x, hy, "Y", "every read");
     hint(canvas, font, &x, hy, "L", "last report");
+    hint(canvas, font, &x, hy, "R", "about");
     hint(canvas, font, &x, hy, "+", "run");
     hint(canvas, font, &x, hy, "B", "quit");
 }

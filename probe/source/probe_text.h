@@ -88,6 +88,10 @@ typedef struct {
 // "agent" when boreale-link's agent declares it (agent/boreale-link.json), then
 // the use. NULL for a service the probe only watches.
 const char *probe_service_use(const char *name);
+
+// The about page (R in the list): the standard facts of a homebrew, name, version,
+// build, author, licence, source, what it does and what it credits. Returns the length.
+size_t probe_about_text(char *out, size_t cap, const char *flavor, const char *version);
 // The report's services table, one line per service: name, answer, use.
 // Returns the length written.
 size_t      probe_services_table(char *out, size_t cap, const ProbeService *services, size_t count);
