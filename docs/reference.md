@@ -157,7 +157,10 @@ or finds the icons over their bounds (16 MiB, 1024 files) or `names.txt`
 over 512 KB, empties it, and the homebrews read again what they need. The
 files are written aside and renamed; `cache.conf` and `names.txt` follow the
 `schema` rule (a newer one leaves the cache alone). The agent sysmodule
-streams an icon from `bl_cache_icon_path()`.
+streams an icon from `bl_cache_icon_path()`. `bl_cache_forget()` drops
+the icon and the name of games that came, went or changed under the same ID
+(a forwarder installed over another, or deleted): the next reader asks the
+console again.
 
 ## The shared look
 

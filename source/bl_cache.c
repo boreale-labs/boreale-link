@@ -313,7 +313,11 @@ static bool name_ok(const char *name)
     return name && name[0] && strlen(name) < BL_CACHE_NAME_MAX && !strpbrk(name, "\r\n");
 }
 
-bool bl_cache_names_put(BlCache *c, const uint64_t *ids, const char *const *names, size_t count)
+// names.txt rewritten: the games given (`ids`/`names`) set, the games in
+// `drop` removed, the rest as read. `only_if_dropped`: nothing is written
+// when no line went (and no file is made).
+static bool names_rewrite(BlCache *c, const uint64_t *ids, const char *const *names, size_t count,
+                          const uint64_t *drop, size_t ndrop, bool only_if_dropped)
 {
     char path[PATH_MAX_], tmp[PATH_MAX_ + 4], line[LINE_MAX_];
     if (!c->ready || (count && (!ids || !names)) || !under(c->root, BL_CACHE_NAMES_FILE, path, sizeof(path)) ||
@@ -325,6 +329,8 @@ bool bl_cache_names_put(BlCache *c, const uint64_t *ids, const char *const *name
         fclose(in);
         in = open_names(c, line, sizeof(line));
         if (!in) return false;
+    } else if (only_if_dropped) {
+        return true;
     }
     FILE *out = create_file(tmp);
     if (!out) {
@@ -332,6 +338,7 @@ bool bl_cache_names_put(BlCache *c, const uint64_t *ids, const char *const *name
         return false;
     }
     bool ok = fprintf(out, "%s=%u\n", BL_KV_SCHEMA_KEY, BL_CACHE_SCHEMA) > 0;
+    size_t dropped = 0;
     // The lines kept, minus the games given; the lines it does not know as read.
     while (ok && in && fgets(line, sizeof(line), in)) {
         const size_t n = strlen(line);
@@ -343,10 +350,13 @@ bool bl_cache_names_put(BlCache *c, const uint64_t *ids, const char *const *name
         chomp(line);
         uint64_t id;
         const char *name;
-        bool given = false;
-        if (name_line(line, &id, &name))
+        bool given = false, gone = false;
+        if (name_line(line, &id, &name)) {
             for (size_t i = 0; i < count && !given; i++) given = ids[i] == id && name_ok(names[i]);
-        if (!given && line[0]) ok = fprintf(out, "%s\n", line) > 0;
+            for (size_t i = 0; i < ndrop && !gone; i++) gone = drop[i] == id;
+        }
+        if (gone) dropped++;
+        if (!given && !gone && line[0]) ok = fprintf(out, "%s\n", line) > 0;
     }
     for (size_t i = 0; ok && i < count; i++) {
         if (!name_ok(names[i])) continue;
@@ -359,5 +369,29 @@ bool bl_cache_names_put(BlCache *c, const uint64_t *ids, const char *const *name
         remove(tmp);
         return false;
     }
+    if (only_if_dropped && !dropped) {
+        remove(tmp);
+        return true;
+    }
     return replace_with(tmp, path);
+}
+
+bool bl_cache_names_put(BlCache *c, const uint64_t *ids, const char *const *names, size_t count)
+{
+    return names_rewrite(c, ids, names, count, NULL, 0, false);
+}
+
+bool bl_cache_forget(BlCache *c, const uint64_t *ids, size_t count)
+{
+    if (!c->ready || (count && !ids)) return false;
+    for (size_t i = 0; i < count; i++) {
+        char path[PATH_MAX_ + 32];
+        if (!bl_cache_icon_path(c->root, ids[i], path, sizeof(path))) continue;
+        const long size = file_size(path);
+        if (size < 0 || remove(path) != 0) continue;
+        if (c->files) c->files--;
+        c->bytes -= (uint64_t)size <= c->bytes ? (uint64_t)size : c->bytes;
+    }
+    // A names.txt of a newer schema is left alone (names_rewrite says false).
+    return names_rewrite(c, NULL, NULL, 0, ids, count, true);
 }
