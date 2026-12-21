@@ -213,12 +213,19 @@ jobs:
           git init -q boreale-kit
           git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
           git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Sync devkitA64 (retries, cache fallback)
+        if: matrix.platform == 'switch2'
+        # As ounce-devkit's Dockerfile does: the compiler first, then its
+        # packages. The action retries and falls back to the cache when
+        # pkg.devkitpro.org answers 403 to the runner.
+        uses: boreale-labs/.github/.github/actions/dkp-pacman@553245f97980e899a59a4188e2b1d23d1abd3969
+        with:
+          packages: devkitA64
+          key: switch2
       - name: Install the Switch 2 devkit (ounce-devkit)
         if: matrix.platform == 'switch2'
         run: |
           set -e
-          # As ounce-devkit's Dockerfile does: the compiler first, then its packages.
-          dkp-pacman -Sy --noconfirm devkitA64
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends curl ca-certificates
           # Its install.sh at a pinned commit, checked against its hash before it runs.
