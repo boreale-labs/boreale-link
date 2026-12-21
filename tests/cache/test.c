@@ -61,6 +61,13 @@ static int exists(const char *rel)
     return stat(path, &st) == 0;
 }
 
+static void remove_file(const char *rel)
+{
+    char path[256];
+    path_of(rel, path, sizeof(path));
+    remove(path);
+}
+
 static const unsigned char JPEG[] = { 0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4 };
 
 static void test_icons(void)
@@ -135,6 +142,55 @@ static void test_names(void)
     CHECK(get("config/boreale/cache/names.txt", text, sizeof(text)) && !strcmp(text, "schema=2\n0100000000020000=Moonlit Garden\n"));
 }
 
+static void test_forget(void)
+{
+    BlCache c;
+    char name[BL_CACHE_NAME_MAX], text[1024];
+    unsigned char buf[64];
+    if (!CHECK(bl_cache_open(&c, root, 3))) return;
+    remove_file("config/boreale/cache/names.txt");   // test_names left a newer one
+    const uint64_t a = 0x0100000000010000ull, b = 0x0100000000020000ull, none = 0x0100000000090000ull;
+    const uint64_t ids[] = { a, b };
+    const char *names[] = { "Star Kart Racers", "Moonlit Garden" };
+    CHECK(bl_cache_names_put(&c, ids, names, 2));
+    CHECK(bl_cache_icon_put(&c, a, JPEG, sizeof(JPEG)) && bl_cache_icon_put(&c, b, JPEG, sizeof(JPEG)));
+    const uint32_t files = c.files;
+    const uint64_t bytes = c.bytes;
+
+    // A game with nothing kept: nothing changes, nothing is made.
+    CHECK(bl_cache_forget(&c, &none, 1) && c.files == files && c.bytes == bytes);
+
+    // One forgotten: its icon and name gone, the other's kept.
+    CHECK(bl_cache_forget(&c, &a, 1) && c.files == files - 1 && c.bytes == bytes - sizeof(JPEG));
+    CHECK(!exists("config/boreale/cache/icons/0100000000010000.jpg") && exists("config/boreale/cache/icons/0100000000020000.jpg"));
+    CHECK(!bl_cache_name_get(&c, a, name, sizeof(name)) && bl_cache_name_get(&c, b, name, sizeof(name)));
+    CHECK(get("config/boreale/cache/names.txt", text, sizeof(text)) &&
+          !strcmp(text, "schema=1\n0100000000020000=Moonlit Garden\n"));
+    CHECK(bl_cache_icon_get(&c, b, buf, sizeof(buf)) == sizeof(JPEG));
+
+    // Another homebrew opens it after: the counts agree.
+    BlCache other;
+    CHECK(bl_cache_open(&other, root, 3) && other.files == c.files && other.bytes == c.bytes);
+
+    // A line it does not know is kept; forgetting an ID twice is fine.
+    put("config/boreale/cache/names.txt", "schema=1\n0100000000020000=Moonlit Garden\nfuture=1\n");
+    CHECK(bl_cache_forget(&c, &b, 1) && bl_cache_forget(&c, &b, 1) && c.files == 0 && c.bytes == 0);
+    CHECK(get("config/boreale/cache/names.txt", text, sizeof(text)) && !strcmp(text, "schema=1\nfuture=1\n"));
+
+    // No names.txt: icons only, no file made.
+    CHECK(bl_cache_icon_put(&c, a, JPEG, sizeof(JPEG)));
+    remove_file("config/boreale/cache/names.txt");
+    CHECK(bl_cache_forget(&c, &a, 1) && !exists("config/boreale/cache/names.txt") && c.files == 0);
+
+    // A newer version's names.txt: never written over (false), the icon still deleted.
+    CHECK(bl_cache_icon_put(&c, a, JPEG, sizeof(JPEG)));
+    put("config/boreale/cache/names.txt", "schema=2\n0100000000010000=Star Kart Racers\n");
+    CHECK(!bl_cache_forget(&c, &a, 1) && !exists("config/boreale/cache/icons/0100000000010000.jpg"));
+    CHECK(get("config/boreale/cache/names.txt", text, sizeof(text)) &&
+          !strcmp(text, "schema=2\n0100000000010000=Star Kart Racers\n"));
+    CHECK(!bl_cache_forget(&c, NULL, 1));
+}
+
 static void test_conf(void)
 {
     BlCache c;
@@ -188,6 +244,7 @@ int main(void)
     REQUIRE(mkdtemp(root) != NULL);
     test_icons();
     test_names();
+    test_forget();
     test_conf();
     test_bounds();
     char cmd[160];

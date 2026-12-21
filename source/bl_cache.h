@@ -80,6 +80,15 @@ bool bl_cache_name_get(const BlCache *c, uint64_t id, char *out, size_t cap);
 // rewrite of names.txt for them all. False when it was not written.
 bool bl_cache_names_put(BlCache *c, const uint64_t *ids, const char *const *names, size_t count);
 
+// Forgets `count` games (`ids[i]`): their icons deleted and their names
+// removed from names.txt, in one rewrite, so the next reader asks the
+// console again. For a title that came, went or changed under the same ID (a
+// forwarder installed over another, deleted): the icon and name kept for it
+// would be the old ones. A game with nothing kept is not an error. False
+// when the cache is not usable or names.txt (not of a newer schema, which is
+// left alone) could not be written; the icons are deleted anyway.
+bool bl_cache_forget(BlCache *c, const uint64_t *ids, size_t count);
+
 #ifdef __cplusplus
 }
 #endif
