@@ -145,6 +145,7 @@ void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char 
     hint(canvas, font, &x, hy, "A", "tick");
     hint(canvas, font, &x, hy, "X", "defaults");
     hint(canvas, font, &x, hy, "Y", "every read");
+    hint(canvas, font, &x, hy, "L", "last report");
     hint(canvas, font, &x, hy, "+", "run");
     hint(canvas, font, &x, hy, "B", "quit");
 }
@@ -248,4 +249,39 @@ void probe_view_run(Canvas *canvas, Font *font, const char *flavor, const char *
     const int bx = x0, bw = PAGE_W - 2 * MARGIN - 44;
     gfx_pill(canvas, bx, 666, bw, 10, C_TRACK);
     if (pct) gfx_pill(canvas, bx, 666, bw * (int)pct / 100 < 10 ? 10 : bw * (int)pct / 100, 10, C_GREEN);
+}
+
+// ---- a text file ----
+
+size_t probe_view_text(Canvas *canvas, Font *font, const char *flavor, const char *version, const char *title, const char *text, size_t first)
+{
+    frame_begin(canvas);
+    header(canvas, font, flavor, version, title ? title : "report", C_DIM);
+    log_card(canvas);
+    size_t total = 0, row = 0;
+    const int x0 = MARGIN + 22, pitch = 19;
+    int y = 104;
+    for (const char *p = text ? text : ""; *p; total++) {
+        const char *end = strchr(p, '\n');
+        const size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (total >= first && row < PROBE_VIEW_TEXT_ROWS) {
+            char line[200];
+            const size_t k = n < sizeof(line) - 1 ? n : sizeof(line) - 1;
+            memcpy(line, p, k);
+            line[k] = '\0';
+            if (k) font_draw(font, canvas, x0, y, line, 14, strncmp(line, "Overall", 7) == 0 ? C_YELLOW : C_TEXT, PAGE_W - 2 * MARGIN - 44, false);
+            y += pitch;
+            row++;
+        }
+        p += n + (end ? 1 : 0);
+    }
+    if (!total) font_draw(font, canvas, x0, 104, "There is no report on the SD card yet: run the probe once.", 15, C_DIM, 0, false);
+    footer_card(canvas);
+    char pos[64];
+    snprintf(pos, sizeof(pos), "lines %u-%u of %u", (unsigned)(total ? first + 1 : 0), (unsigned)(first + row), (unsigned)total);
+    font_draw(font, canvas, x0, 634, pos, 16, C_TEXT, 0, true);
+    int x = x0;
+    hint(canvas, font, &x, 662, "Up Down", "scroll");
+    hint(canvas, font, &x, 662, "B", "back");
+    return total;
 }

@@ -472,13 +472,15 @@ static void put(Out *o, const char *fmt, ...)
     o->len += (size_t)n < o->cap - o->len ? (size_t)n : o->cap - o->len - 1;
 }
 
-size_t probe_report(char *out, size_t cap, const char *flavor, const char *version, const ProbeRun *run, unsigned log_lines)
+size_t probe_report(char *out, size_t cap, const char *flavor, const char *version, const char *context, const ProbeRun *run, unsigned log_lines)
 {
     Out o = {out, cap, 0};
     if (!out || !cap) return 0;
     out[0] = '\0';
     put(&o, "Boreale console probe %s (%s): summary\n", version ? version : "?", flavor ? flavor : "?");
-    put(&o, "Detail: the log next to this file (%u lines). Paste both in workbench#1048.\n\n", log_lines);
+    put(&o, "Detail: the log next to this file (%u lines). Paste both in workbench#1048.\n", log_lines);
+    if (context && context[0]) put(&o, "%s%s", context, context[strlen(context) - 1] == '\n' ? "" : "\n");
+    put(&o, "\n");
     put(&o, "%-4s %-5s %-5s %-6s %s\n", "id", "state", "E/W", "ms", "verdict / what it asks");
     for (size_t i = 0; i < PROBE_TEST_COUNT; i++) {
         if (run->status[i] == ProbeRun_Off) {
@@ -492,4 +494,61 @@ size_t probe_report(char *out, size_t cap, const char *flavor, const char *versi
     }
     put(&o, "\nOverall: %s in %u ms\n", probe_run_status_name(probe_run_worst(run)), (unsigned)run->total_ms);
     return o.len;
+}
+
+// ---- the reports kept ----
+
+void probe_report_stamp(long long t, char *out, size_t cap)
+{
+    if (!out || !cap) return;
+    if (t < 1672531200LL) {   // 2023-01-01: the console's clock was never set
+        snprintf(out, cap, "nodate");
+        return;
+    }
+    long long days = t / 86400, rem = t % 86400;
+    // Civil from days (H. Hinnant): days since 1970-01-01 to y-m-d.
+    days += 719468;
+    const long long era = days / 146097, doe = days % 146097;
+    const long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    long long y = yoe + era * 400;
+    const long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const long long mp = (5 * doy + 2) / 153;
+    const long long d = doy - (153 * mp + 2) / 5 + 1;
+    const long long m = mp < 10 ? mp + 3 : mp - 9;
+    if (m <= 2) y++;
+    snprintf(out, cap, "%04lld%02lld%02lld-%02lld%02lld%02lld", y, m, d, rem / 3600, rem % 3600 / 60, rem % 60);
+}
+
+bool probe_report_is_stamped(const char *name, const char *flavor)
+{
+    char head[40];
+    snprintf(head, sizeof(head), "probe-%s-", flavor);
+    const size_t hl = strlen(head), nl = strlen(name), tl = strlen(".report.txt");
+    if (nl <= hl + tl || strncmp(name, head, hl) != 0) return false;
+    if (strcmp(name + nl - tl, ".report.txt") != 0) return false;
+    return nl - hl - tl <= 15;   // the stamp: 15 characters, or "nodate"
+}
+
+size_t probe_report_stale(const char (*names)[PROBE_REPORT_NAME_MAX], size_t count, const char *flavor, size_t keep, size_t *stale_out)
+{
+    size_t idx[64], n = 0;
+    for (size_t i = 0; i < count && n < 64; i++)
+        if (probe_report_is_stamped(names[i], flavor)) idx[n++] = i;
+    if (n <= keep) return 0;
+    // Oldest first: by name, which is by stamp; "nodate" sorts after the digits, so it is moved ahead.
+    for (size_t a = 1; a < n; a++) {
+        const size_t v = idx[a];
+        size_t b = a;
+        while (b > 0) {
+            const bool vn = strstr(names[v], "-nodate.") != NULL, pn = strstr(names[idx[b - 1]], "-nodate.") != NULL;
+            const bool before = vn != pn ? vn : strcmp(names[v], names[idx[b - 1]]) < 0;
+            if (!before) break;
+            idx[b] = idx[b - 1];
+            b--;
+        }
+        idx[b] = v;
+    }
+    const size_t stale = n - keep;
+    for (size_t i = 0; i < stale; i++) stale_out[i] = idx[i];
+    return stale;
 }

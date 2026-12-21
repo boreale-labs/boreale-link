@@ -182,7 +182,28 @@ ProbeRunStatus probe_run_worst(const ProbeRun *run);
 
 // The report written to the SD: a summary a person can paste into the issue,
 // the log being the detail.
-size_t probe_report(char *out, size_t cap, const char *flavor, const char *version, const ProbeRun *run, unsigned log_lines);
+// `context`: what the console was when the run began (time, firmware, mode...),
+// printed under the title, one "key=value" per line; NULL for none.
+size_t probe_report(char *out, size_t cap, const char *flavor, const char *version, const char *context, const ProbeRun *run, unsigned log_lines);
+
+// ---- the reports kept on the SD card ----
+//
+// probe-<flavor>.report.txt is always the newest. Each run also leaves
+// probe-<flavor>-<YYYYMMDD-HHMMSS>.report.txt (UTC), so a second run (the other
+// console, docked after handheld) does not take the first one's place; the
+// oldest ones go beyond PROBE_REPORTS_KEEP.
+
+#define PROBE_REPORTS_KEEP     5
+#define PROBE_REPORT_NAME_MAX  64
+
+// "20261221-004530" for a Unix time in UTC; "nodate" when the clock was never
+// set (before 2023).
+void probe_report_stamp(long long unix_utc, char *out, size_t cap);
+// Whether `name` is one of ours with a stamp: probe-<flavor>-<stamp>.report.txt.
+bool probe_report_is_stamped(const char *name, const char *flavor);
+// Of `count` file names, the indices of the stamped reports to delete so that
+// `keep` remain (the oldest by name; "nodate" ones first). Returns how many.
+size_t probe_report_stale(const char (*names)[PROBE_REPORT_NAME_MAX], size_t count, const char *flavor, size_t keep, size_t *stale_out);
 
 #ifdef __cplusplus
 }

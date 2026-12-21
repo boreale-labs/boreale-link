@@ -32,6 +32,7 @@ adapted under its MIT licence (`probe/THIRD_PARTY_NOTICES.md`).
 | A | tick or untick (a trial that acts asks first) | | back to the list |
 | X | the defaults | | |
 | Y | every read (T13 included), or back to the defaults | | |
+| L | the last report, read on the console (Up / Down scroll, B back) | | |
 | + | run | | quit |
 | B or - | quit | skip the trial that is waiting for you (T13, T20, T21) | quit |
 
@@ -122,8 +123,27 @@ OQ4 of workbench#1190): the build is checked by CI, the behaviour is not.
 ## The log and the report
 
 `sdmc:/config/boreale/probe/probe-<switch1|switch2>.report.txt` is the short
-summary to paste in workbench#1048: one row per trial (state, errors/warnings,
-milliseconds, verdict) and the overall result. The detail is the log:
+summary to paste in workbench#1048: under the title, what the console was when
+the run began (`utc=`, `hos=` with `mode=handheld|docked`, and kaiHEN's own
+`/kaihen/system.json` on one line when the card has it), then one row per trial
+(state, errors/warnings, milliseconds, verdict) and the overall result. Each run
+also leaves `probe-<flavor>-<YYYYMMDD-HHMMSS>.report.txt` (UTC; `nodate` when
+the console's clock was never set), so a second run, on the other console or
+docked after handheld, does not take the first one's place; the five newest are
+kept. On a Switch 2, T0 also logs what HEN says about LayeredFS and about the
+last game it saw start (an older HEN answers with a result code instead).
+Press L in the list to read the newest report on the console, with where the
+last run stood (`probe.run`).
+
+## What to send back
+
+From `sdmc:/config/boreale/probe/`: `probe-<flavor>.report.txt`,
+`probe-<flavor>.log` (and `.previous.log` if the run before matters),
+`probe.run` if a run stopped by itself, `ui.state` and `probe.conf` if the screen
+did not show. Say whether the console was docked or handheld, which firmware and
+which kaiHEN build (the report has them), and which trial it stopped in.
+
+The detail is the log:
 
 `sdmc:/config/boreale/probe/probe-<switch1|switch2>.log`, one line per call, a
 time in milliseconds and a level letter in front (`E` error, `W` warning, `I` info, `D` debug, `V` verbose; T17 to T21 use all five), written and flushed line by line: a freeze or a

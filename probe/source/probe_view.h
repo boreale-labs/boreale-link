@@ -23,6 +23,12 @@ void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char 
 void probe_view_confirm(Canvas *canvas, Font *font, size_t index);
 void probe_view_run(Canvas *canvas, Font *font, const char *flavor, const char *version, const ProbeRun *run, bool finished);
 
+// A text file read on the console (the last report), from line `first`. Returns
+// the number of lines of the text, so the caller can keep the scroll in range.
+size_t probe_view_text(Canvas *canvas, Font *font, const char *flavor, const char *version, const char *title, const char *text, size_t first);
+// The most lines probe_view_text shows at once.
+#define PROBE_VIEW_TEXT_ROWS 26
+
 // Done and selected trials, for the bar: 0..100.
 unsigned probe_view_percent(const ProbeRun *run);
 
