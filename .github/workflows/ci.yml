@@ -213,18 +213,26 @@ jobs:
           git init -q boreale-kit
           git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
           git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
-      - name: Install the Switch 2 devkit (ounce-devkit)
+      - name: Fetch the devkit installer (ounce-devkit)
         if: matrix.platform == 'switch2'
         run: |
           set -e
-          # As ounce-devkit's Dockerfile does: the compiler first, then its packages.
-          dkp-pacman -Sy --noconfirm devkitA64
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends curl ca-certificates
           # Its install.sh at a pinned commit, checked against its hash before it runs.
           curl -fsSL -o install.sh https://raw.githubusercontent.com/ouncebrew/ounce-devkit/707bcc9f2ce4042bd34eff03b6d3f7eb2670aa2b/install.sh
           echo "802206c5436ff768344680d119a3e7df2318efcc86680772a98e2f770be8b922  install.sh" | sha256sum -c -
-          sh install.sh
+      - name: Install the Switch 2 devkit (ounce-devkit)
+        if: matrix.platform == 'switch2'
+        # As ounce-devkit's Dockerfile does: the compiler first, then its
+        # packages. Every dkp-pacman call is retried and falls back to the cache
+        # when pkg.devkitpro.org answers 403 to the runner.
+        uses: boreale-labs/.github/.github/actions/dkp-pacman@dd583509a0bff20065575f0233003acc6e14f2a9
+        with:
+          key: switch2
+          run: |
+            dkp-pacman -Sy --noconfirm devkitA64
+            sh install.sh
       - name: Build the probe
         run: make -C boreale-link/probe PLATFORM=${{ matrix.platform }} PROBE_VERSION=0.0.0-ci
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
