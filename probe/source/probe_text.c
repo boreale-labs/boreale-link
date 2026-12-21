@@ -355,3 +355,35 @@ const char *probe_home_verdict_name(ProbeHomeVerdict v)
     default:                   return "REFUSED";
     }
 }
+
+size_t probe_about_text(char *out, size_t cap, const char *flavor, const char *version)
+{
+    if (!out || !cap) return 0;
+    const int n = snprintf(out, cap,
+        "Boreale probe\n"
+        "Version  %s (%s build)\n"
+        "Author   JigSawFr\n"
+        "Licence  GPLv3-or-later\n"
+        "Source   github.com/boreale-labs/boreale-link (probe/)\n"
+        "\n"
+        "What it does\n"
+        "It asks the console what PlayGuard, PlayShelf and the agent need\n"
+        "(services, firmware, kaiHEN, parental controls) and writes the answers\n"
+        "to the SD card. It only reads, except the two trials marked \"acts\",\n"
+        "which stay unticked until you confirm them.\n"
+        "\n"
+        "Files it writes (SD card, /config/boreale/probe/)\n"
+        "probe-<build>.log, probe-<build>.report.txt (and dated copies),\n"
+        "probe.conf, ui.state, probe.run.\n"
+        "\n"
+        "Send back\n"
+        "The .log and the newest .report.txt, in an issue on the repository.\n"
+        "\n"
+        "Credits\n"
+        "Screen code adapted from Civ-Autoloader by Sean (MIT).\n"
+        "stb_truetype by Sean Barrett (public domain / MIT).\n"
+        "Built with devkitPro (libnx, libounce).\n",
+        version ? version : "?", flavor ? flavor : "?");
+    if (n < 0) { out[0] = '\0'; return 0; }
+    return (size_t)n >= cap ? cap - 1 : (size_t)n;
+}

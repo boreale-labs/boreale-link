@@ -564,6 +564,13 @@ static void test_view(void)
         probe_view_text(&c, &font, "switch", "1.2.3", "last report", rep, 3);
         CHECK(hash_canvas(&c) != top);   // scrolling moves the rep_lines
         CHECK(probe_view_text(&c, &font, "switch", "1.2.3", "last report", "", 0) == 0);
+        // The about page.
+        static char about[2048];
+        probe_about_text(about, sizeof(about), "switch", "1.2.3");
+        const size_t about_lines = probe_view_text(&c, &font, "switch", "1.2.3", "about", about, 0);
+        CHECK(about_lines > 10 && about_lines <= PROBE_VIEW_TEXT_ROWS);   // it fits on one screen
+        snprintf(name, sizeof(name), "about%s", sfx);
+        save_ppm(&c, name);
         free(px);
     }
     CHECK(probe_view_percent(&(ProbeRun){0}) == 0);
@@ -587,6 +594,25 @@ static void test_view(void)
     CHECK(probe_view_percent(&r) == 100);
     font_close(&font);
     free(fdata);
+}
+
+static void test_about_text(void)
+{
+    char out[2048];
+    const size_t n = probe_about_text(out, sizeof(out), "switch2", "1.2.3");
+    CHECK(n > 0 && n == strlen(out));
+    CHECK(strstr(out, "Boreale probe") != NULL);
+    CHECK(strstr(out, "Version  1.2.3 (switch2 build)") != NULL);
+    CHECK(strstr(out, "JigSawFr") != NULL);
+    CHECK(strstr(out, "GPLv3-or-later") != NULL);
+    CHECK(strstr(out, "Civ-Autoloader") != NULL);
+    // a short buffer is cut, terminated, and never overrun
+    char tiny[16];
+    const size_t t = probe_about_text(tiny, sizeof(tiny), "switch", "0");
+    CHECK(t == sizeof(tiny) - 1 && tiny[t] == '\0');
+    // no version or flavour still prints
+    CHECK(probe_about_text(out, sizeof(out), NULL, NULL) > 0 && strstr(out, "Version  ? (? build)") != NULL);
+    CHECK(probe_about_text(NULL, 0, "x", "y") == 0);
 }
 
 static void test_services_table(void)
@@ -676,5 +702,6 @@ int main(void)
     test_report();
     test_report_files();
     test_services_table();
+    test_about_text();
     CHECK_DONE("probe");
 }

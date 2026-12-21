@@ -111,7 +111,8 @@ static struct {
     ProbeMask   mask;
     size_t      cursor;
     const char *notice;
-    const char *text;    // Scene_Text: the last report
+    const char *text;    // Scene_Text: the last report, or the about page
+    const char *title;   // its title in the header
     size_t      first;   // its first visible line
     size_t      lines;
 } s_view;
@@ -175,7 +176,7 @@ static void present(bool finished)
     Canvas canvas = {pixels, (int)s_display.width, (int)s_display.height, (int)(stride / sizeof(u32))};
     switch (s_view.scene) {
     case Scene_Text:
-        s_view.lines = probe_view_text(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, "last report", s_view.text, s_view.first);
+        s_view.lines = probe_view_text(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, s_view.title ? s_view.title : "last report", s_view.text, s_view.first);
         break;
     case Scene_Menu:
     case Scene_Confirm:
@@ -1274,7 +1275,7 @@ static void run_selected(ProbeMask mask)
     draw_run(true);
 }
 
-typedef enum { PKey_None, PKey_Up, PKey_Down, PKey_A, PKey_B, PKey_X, PKey_Y, PKey_L, PKey_Plus } PKey;
+typedef enum { PKey_None, PKey_Up, PKey_Down, PKey_A, PKey_B, PKey_X, PKey_Y, PKey_L, PKey_R, PKey_Plus } PKey;
 
 // Waits for a press; PKey_B when the system asks the program to close.
 static PKey wait_key(void)
@@ -1293,9 +1294,25 @@ static PKey wait_key(void)
         if (d & HidNpadButton_X) return PKey_X;
         if (d & HidNpadButton_Y) return PKey_Y;
         if (d & HidNpadButton_L) return PKey_L;
+        if (d & HidNpadButton_R) return PKey_R;
         if (d & HidNpadButton_Plus) return PKey_Plus;
         svcSleepThread(16ULL * 1000000ULL);
     }
+}
+
+// Scrolls the text in s_view until the person leaves it.
+static void view_scroll(void)
+{
+    for (;;) {
+        present(false);
+        const PKey k = wait_key();
+        if (k == PKey_Up && s_view.first) s_view.first--;
+        else if (k == PKey_Down && s_view.first + PROBE_VIEW_TEXT_ROWS < s_view.lines) s_view.first++;
+        else if (k == PKey_B || k == PKey_A || s_closing) break;
+    }
+    s_view.scene = Scene_Menu;
+    s_view.text  = NULL;
+    s_view.title = NULL;
 }
 
 // The newest report, and where the last run stopped, read on the console.
@@ -1309,17 +1326,22 @@ static void view_report(void)
         n += (size_t)snprintf(text + n, sizeof(text) - n, "\n\nprobe.run (where the last run stood):\n%s", run);
     }
     s_view.text  = text;
+    s_view.title = "last report";
     s_view.first = 0;
     s_view.scene = Scene_Text;
-    for (;;) {
-        present(false);
-        const PKey k = wait_key();
-        if (k == PKey_Up && s_view.first) s_view.first--;
-        else if (k == PKey_Down && s_view.first + PROBE_VIEW_TEXT_ROWS < s_view.lines) s_view.first++;
-        else if (k == PKey_B || k == PKey_A || s_closing) break;
-    }
-    s_view.scene = Scene_Menu;
-    s_view.text  = NULL;
+    view_scroll();
+}
+
+// The standard facts of a homebrew: name, version, author, licence, source, credits.
+static void view_about(void)
+{
+    static char text[2048];
+    probe_about_text(text, sizeof(text), PROBE_FLAVOR, PROBE_VERSION);
+    s_view.text  = text;
+    s_view.title = "about";
+    s_view.first = 0;
+    s_view.scene = Scene_Text;
+    view_scroll();
 }
 
 // The list. Returns the mask to run, or 0 to leave.
@@ -1346,6 +1368,7 @@ static ProbeMask menu(const char *notice, ProbeMask start)
             }
             break;
         case PKey_L:    view_report(); break;
+        case PKey_R:    view_about(); break;
         case PKey_Plus: return s_view.mask;
         case PKey_B:    return 0;
         default:        break;

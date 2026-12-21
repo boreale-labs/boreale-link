@@ -33,6 +33,7 @@ adapted under its MIT licence (`probe/THIRD_PARTY_NOTICES.md`).
 | X | the defaults | | |
 | Y | every read (T13 included), or back to the defaults | | |
 | L | the last report, read on the console (Up / Down scroll, B back) | | |
+| R | about: version, author, licence, source, what it writes, credits (Up / Down scroll, B back) | | |
 | + | run | | quit |
 | B or - | quit | skip the trial that is waiting for you (T13, T20, T21) | quit |
 
@@ -135,7 +136,7 @@ the console's clock was never set), so a second run, on the other console or
 docked after handheld, does not take the first one's place; the five newest are
 kept. On a Switch 2, T0 also logs what HEN says about LayeredFS and about the
 last game it saw start (an older HEN answers with a result code instead).
-Press L in the list to read the newest report on the console, with where the
+Both builds carry the usual homebrew facts for the launcher (name, author, version in the NACP, and `probe/icon.jpg`), and the screen shows the logo and an about page (R). Press L in the list to read the newest report on the console, with where the
 last run stood (`probe.run`).
 
 ## What to send back

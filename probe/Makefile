@@ -62,17 +62,18 @@ $(BUILD)/%.o: %.c | $(BUILD)
 $(BUILD)/$(TARGET).elf: $(OFILES)
 	$(PREFIX)gcc $(LDFLAGS) $(OFILES) $(LIBPATHS) $(LIBS) -o $@
 
-# The Switch build carries a NACP, so hbmenu shows a name; the Switch 2 build
-# keeps to what ounce-devkit's own examples do (elf2nro alone).
+# Both builds carry a NACP (name, author, version) and the icon, so the launcher
+# shows a homebrew's usual facts. The Switch 2 loader reads the same NRO asset
+# section (Olmectron's nx2-flow builds its menu this way).
+TITLE := Boreale probe
 ifeq ($(PLATFORM),switch2)
-$(NRO): $(BUILD)/$(TARGET).elf | out
-	$(DEVKITPRO)/tools/bin/elf2nro $< $@
-else
-$(BUILD)/$(TARGET).nacp: | $(BUILD)
-	$(DEVKITPRO)/tools/bin/nacptool --create "Boreale probe" "JigSawFr" "$(PROBE_VERSION)" $@
-$(NRO): $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).nacp | out
-	$(DEVKITPRO)/tools/bin/elf2nro $< $@ --nacp=$(BUILD)/$(TARGET).nacp
+TITLE := Boreale probe (Switch 2)
 endif
+
+$(BUILD)/$(TARGET).nacp: Makefile | $(BUILD)
+	$(DEVKITPRO)/tools/bin/nacptool --create "$(TITLE)" "JigSawFr" "$(PROBE_VERSION)" $@
+$(NRO): $(BUILD)/$(TARGET).elf $(BUILD)/$(TARGET).nacp icon.jpg | out
+	$(DEVKITPRO)/tools/bin/elf2nro $< $@ --nacp=$(BUILD)/$(TARGET).nacp --icon=icon.jpg
 
 $(BUILD) out:
 	mkdir -p $@
