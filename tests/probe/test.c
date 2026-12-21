@@ -555,7 +555,7 @@ static void test_view(void)
         save_ppm(&c, name);
         // The last report, read on the console.
         static char rep[3072];
-        probe_report(rep, sizeof(rep), "switch", "1.2.3", "utc=20261221-004530\nhos=23.0.1 mode=handheld\nkaihen/system.json={\"build\":\"20261208.1\"}", &run, 61);
+        probe_report(rep, sizeof(rep), "switch", "1.2.3", "utc=20261221-004530\nhos=23.0.1 mode=handheld\nkaihen/system.json={\"build\":\"20261208.1\"}", "pctl:s open\n", &run, 61);
         const size_t rep_lines = probe_view_text(&c, &font, "switch", "1.2.3", "last report", rep, 0);
         CHECK(rep_lines > 10 && rep_lines < 60);
         const unsigned long top = hash_canvas(&c);
@@ -587,6 +587,21 @@ static void test_view(void)
     CHECK(probe_view_percent(&r) == 100);
     font_close(&font);
     free(fdata);
+}
+
+static void test_services_table(void)
+{
+    CHECK(probe_service_use("pctl:s") && strstr(probe_service_use("pctl:s"), "parental"));
+    CHECK(probe_service_use("pdm:qry") && !probe_service_use("pdm:ntfy") && !probe_service_use(NULL));
+    ProbeService sv[3] = {{"pctl:s", 0, true}, {"avm", 0x00000E15, true}, {"caps:a", 0, false}};
+    char t[512];
+    const size_t n = probe_services_table(t, sizeof(t), sv, 3);
+    CHECK(n == strlen(t) && strstr(t, "pctl:s") && strstr(t, " open ") && strstr(t, "parental controls"));
+    CHECK(strstr(t, "avm") && strstr(t, "refused 0x00000E15 (2021-0007)"));
+    CHECK(strstr(t, "caps:a") && strstr(t, "skipped"));
+    char small[40];
+    CHECK(probe_services_table(small, sizeof(small), sv, 3) < sizeof(small));   // cut at a line, never past the buffer
+    CHECK(probe_services_table(small, sizeof(small), NULL, 0) == 0);
 }
 
 static void test_report_files(void)
@@ -631,7 +646,7 @@ static void test_report(void)
     probe_run_begin(&run, t1, &log);
     probe_run_result(&run, t1, "GO");
     probe_run_end(&run, t1, &log, false, 5);
-    const size_t n = probe_report(rep, sizeof(rep), "switch2", "9.9", "utc=2026-12-21T00:45:30Z\nmode=handheld", &run, 42);
+    const size_t n = probe_report(rep, sizeof(rep), "switch2", "9.9", "utc=2026-12-21T00:45:30Z\nmode=handheld", "pctl:s      open   x\n", &run, 42);
     CHECK(n > 0 && strstr(rep, "(switch2)") && strstr(rep, "42 lines") && strstr(rep, "T1   ok") && strstr(rep, "GO  -  "));
     CHECK(strstr(rep, "T21  off") && strstr(rep, "Overall: ok"));
     // The tail keeps the level and the time, and the newest lines.
@@ -660,5 +675,6 @@ int main(void)
     test_view();
     test_report();
     test_report_files();
+    test_services_table();
     CHECK_DONE("probe");
 }

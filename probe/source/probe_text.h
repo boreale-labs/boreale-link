@@ -84,6 +84,14 @@ typedef struct {
     ProbeVerdictKind kind;
 } ProbeVerdict;
 
+// What each service is for in our programs, as far as the repositories say so:
+// "agent" when boreale-link's agent declares it (agent/boreale-link.json), then
+// the use. NULL for a service the probe only watches.
+const char *probe_service_use(const char *name);
+// The report's services table, one line per service: name, answer, use.
+// Returns the length written.
+size_t      probe_services_table(char *out, size_t cap, const ProbeService *services, size_t count);
+
 void        probe_verdict(const ProbeService *services, size_t count, ProbeVerdict *out);
 const char *probe_verdict_name(ProbeVerdictKind kind);   // "GO", "PARTIAL", "NO-GO"
 
