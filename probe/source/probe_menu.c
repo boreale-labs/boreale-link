@@ -215,6 +215,146 @@ bool probe_ui_wanted(ProbeUiMode mode, const char *state_text, bool screen_prove
     return state_text == NULL || strncmp(state_text, "begin", 5) != 0;
 }
 
+// ---- a run that did not come back ----
+
+void probe_state_init(ProbeRunState *st)
+{
+    memset(st, 0, sizeof(*st));
+    st->current   = PROBE_TEST_COUNT;
+    st->may_write = true;
+}
+
+static void put_ids(char *out, size_t cap, size_t *len, ProbeMask mask)
+{
+    bool first = true;
+    for (size_t i = 0; i < PROBE_TEST_COUNT; i++) {
+        if (!probe_mask_has(mask, i)) continue;
+        const int n = snprintf(out + *len, cap - *len, "%s%s", first ? "" : ",", PROBE_TESTS[i].id);
+        if (n < 0 || (size_t)n >= cap - *len) return;
+        *len += (size_t)n;
+        first = false;
+    }
+}
+
+size_t probe_state_format(const ProbeRunState *st, char *out, size_t cap)
+{
+    if (!st || !out || cap < 16) return 0;
+    size_t len = 0;
+    int n = snprintf(out, cap, "schema=%u\nactive=%d\nselected=", (unsigned)PROBE_RUN_SCHEMA, st->active ? 1 : 0);
+    if (n < 0 || (size_t)n >= cap) return 0;
+    len = (size_t)n;
+    put_ids(out, cap, &len, st->selected);
+    n = snprintf(out + len, cap - len, "\ndone=");
+    if (n < 0 || (size_t)n >= cap - len) return 0;
+    len += (size_t)n;
+    put_ids(out, cap, &len, st->done);
+    n = snprintf(out + len, cap - len, "\ncurrent=%s\nstep=%s\ncrashed=", st->current < PROBE_TEST_COUNT ? PROBE_TESTS[st->current].id : "", st->step);
+    if (n < 0 || (size_t)n >= cap - len) return 0;
+    len += (size_t)n;
+    put_ids(out, cap, &len, st->crashed);
+    n = snprintf(out + len, cap - len, "\ncrashed_steps=%s\n", st->crashed_steps);
+    if (n < 0 || (size_t)n >= cap - len) return 0;
+    return len + (size_t)n;
+}
+
+// Every id in a list, whatever the trial is: the run state records what happened.
+static ProbeMask parse_ids(const char *value)
+{
+    ProbeMask m = 0;
+    char id[8];
+    size_t n = 0;
+    for (const char *p = value;; p++) {
+        if (*p == ',' || *p == '\0' || *p == ' ') {
+            if (n) {
+                id[n] = '\0';
+                const size_t i = probe_test_index(id);
+                if (i < PROBE_TEST_COUNT) m |= (ProbeMask)1u << i;
+                n = 0;
+            }
+            if (*p == '\0') break;
+        } else if (n + 1 < sizeof(id)) {
+            id[n++] = *p;
+        } else {
+            n = 0;
+        }
+    }
+    return m;
+}
+
+static void on_state_kv(void *ctx, const char *key, const char *value)
+{
+    ProbeRunState *st = (ProbeRunState *)ctx;
+    if (!strcmp(key, "active")) st->active = value[0] == '1';
+    else if (!strcmp(key, "selected")) st->selected = parse_ids(value);
+    else if (!strcmp(key, "done")) st->done = parse_ids(value);
+    else if (!strcmp(key, "crashed")) st->crashed = parse_ids(value);
+    else if (!strcmp(key, "current")) st->current = probe_test_index(value);
+    else if (!strcmp(key, "step")) snprintf(st->step, sizeof(st->step), "%s", value);
+    else if (!strcmp(key, "crashed_steps")) snprintf(st->crashed_steps, sizeof(st->crashed_steps), "%s", value);
+}
+
+void probe_state_parse(ProbeRunState *st, const char *text, size_t len)
+{
+    probe_state_init(st);
+    if (!text || !len) return;
+    BlKvFile file;
+    char kept[8];
+    bl_kv_file_init(&file, kept, sizeof(kept));
+    bl_kv_read(&file, text, len, on_state_kv, st);
+    if (file.schema != PROBE_RUN_SCHEMA) {
+        // A newer (or unreadable) file is not ours to read or to write over.
+        probe_state_init(st);
+        st->may_write = false;
+    }
+}
+
+size_t probe_state_recover(ProbeRunState *st, char *step_out)
+{
+    size_t fell = PROBE_TEST_COUNT;
+    if (step_out) step_out[0] = '\0';
+    if (st->active && st->current < PROBE_TEST_COUNT) {
+        fell = st->current;
+        if (st->step[0]) {
+            const size_t have = strlen(st->crashed_steps);
+            const int n = snprintf(st->crashed_steps + have, sizeof(st->crashed_steps) - have, "%s%s:%s", have ? "," : "",
+                                   PROBE_TESTS[fell].id, st->step);
+            if (n < 0 || (size_t)n >= sizeof(st->crashed_steps) - have) st->crashed_steps[have] = '\0';   // full: not recorded
+            if (step_out) snprintf(step_out, PROBE_STEP_MAX, "%s", st->step);
+        } else {
+            st->crashed |= (ProbeMask)1u << fell;
+        }
+    }
+    st->active  = false;
+    st->current = PROBE_TEST_COUNT;
+    st->step[0] = '\0';
+    return fell;
+}
+
+bool probe_state_step_crashed(const ProbeRunState *st, const char *test_id, const char *step)
+{
+    char key[PROBE_STEP_MAX + 8];
+    snprintf(key, sizeof(key), "%s:%s", test_id, step);
+    const size_t kl = strlen(key);
+    for (const char *p = st->crashed_steps; *p;) {
+        const char *end = strchr(p, ',');
+        const size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n == kl && !strncmp(p, key, kl)) return true;
+        if (!end) break;
+        p = end + 1;
+    }
+    return false;
+}
+
+ProbeMask probe_state_resume(const ProbeRunState *st)
+{
+    return st->selected & ~st->done & ~st->crashed;
+}
+
+void probe_state_forgive(ProbeRunState *st, ProbeMask ticked)
+{
+    st->crashed &= ~ticked;
+}
+
 // ---- a run ----
 
 void probe_run_init(ProbeRun *run, ProbeMask mask)
@@ -258,10 +398,14 @@ void probe_run_result(ProbeRun *run, size_t index, const char *fmt, ...)
 
 void probe_run_tail(ProbeRun *run, const char *line, size_t len)
 {
-    // Drop the "[ 1234 ms] " prefix: the screen has its own columns.
+    // "[   1234 ms] I text": the time and the level go to their own columns.
+    uint32_t ms    = 0;
+    char     level = 'I';
     if (len > 0 && line[0] == '[') {
         const char *close = memchr(line, ']', len);
         if (close) {
+            for (const char *p = line + 1; p < close; p++)
+                if (*p >= '0' && *p <= '9') ms = ms * 10u + (uint32_t)(*p - '0');
             len -= (size_t)(close + 1 - line);
             line = close + 1;
             while (len && *line == ' ') {
@@ -270,11 +414,18 @@ void probe_run_tail(ProbeRun *run, const char *line, size_t len)
             }
         }
     }
+    if (len >= 2 && line[1] == ' ' && (line[0] == 'E' || line[0] == 'W' || line[0] == 'I' || line[0] == 'D' || line[0] == 'V')) {
+        level = line[0];
+        line += 2;
+        len -= 2;
+    }
     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) len--;
-    char *slot = run->tail[run->tail_total % PROBE_TAIL_LINES];
+    const unsigned at = run->tail_total % PROBE_TAIL_LINES;
     if (len > PROBE_TAIL_WIDTH) len = PROBE_TAIL_WIDTH;
-    memcpy(slot, line, len);
-    slot[len] = '\0';
+    memcpy(run->tail[at], line, len);
+    run->tail[at][len]  = '\0';
+    run->tail_level[at] = level;
+    run->tail_ms[at]    = ms;
     run->tail_total++;
 }
 
@@ -302,7 +453,7 @@ ProbeRunStatus probe_run_worst(const ProbeRun *run)
     return worst;
 }
 
-// ---- the frames ----
+// ---- the report ----
 
 typedef struct {
     char  *out;
@@ -319,93 +470,6 @@ static void put(Out *o, const char *fmt, ...)
     va_end(ap);
     if (n < 0) return;
     o->len += (size_t)n < o->cap - o->len ? (size_t)n : o->cap - o->len - 1;
-}
-
-// `text` wrapped at the console's width, each line indented.
-static void put_wrapped(Out *o, const char *indent, const char *text)
-{
-    const size_t width = 78 - strlen(indent);
-    const char *p = text;
-    while (*p) {
-        while (*p == ' ') p++;
-        size_t n = strlen(p);
-        if (n > width) {
-            n = width;
-            while (n > 0 && p[n] != ' ') n--;
-            if (n == 0) n = width;   // a word longer than the line: cut it
-        }
-        put(o, "%s%.*s\n", indent, (int)n, p);
-        p += n;
-    }
-}
-
-size_t probe_ui_menu(char *out, size_t cap, const char *flavor, const char *version, ProbeMask mask, size_t cursor, const char *notice)
-{
-    Out o = {out, cap, 0};
-    if (!out || !cap) return 0;
-    out[0] = '\0';
-    put(&o, "Boreale console probe %s (%s)\n", version ? version : "?", flavor ? flavor : "?");
-    put(&o, "Pick what to run, then press +. Nothing is installed or changed by a read.\n\n");
-    for (size_t i = 0; i < PROBE_TEST_COUNT; i++) {
-        const ProbeTestInfo *t = &PROBE_TESTS[i];
-        const bool on = probe_mask_has(mask, i);
-        put(&o, "%c [%c] %-3s %-60.60s", i == cursor ? '>' : ' ', t->locked ? '*' : on ? 'x' : ' ', t->id, t->title);
-        if (t->warning) put(&o, " !");
-        else if (t->person) put(&o, " *");
-        put(&o, "\n");
-    }
-    put(&o, "\n  ! acts on the console for a moment: asks first, never saved\n");
-    put(&o, "  * waits for you at the console       Selected: %u trials, about %u s\n", probe_mask_count(mask), probe_mask_seconds(mask));
-    if (cursor < PROBE_TEST_COUNT && PROBE_TESTS[cursor].warning) {
-        put(&o, "\n");
-        put_wrapped(&o, "  ", PROBE_TESTS[cursor].warning);
-    }
-    if (notice && *notice) {
-        put(&o, "\n");
-        put_wrapped(&o, "  ", notice);
-    }
-    put(&o, "\n  Up/Down move   A tick   X defaults   Y every read   + run   B/- exit\n");
-    return o.len;
-}
-
-size_t probe_ui_confirm(char *out, size_t cap, size_t index)
-{
-    Out o = {out, cap, 0};
-    if (!out || !cap) return 0;
-    out[0] = '\0';
-    if (!probe_test_acts(index)) return 0;
-    put(&o, "%s: %s\n\n", PROBE_TESTS[index].id, PROBE_TESTS[index].title);
-    put(&o, "This one is not a read.\n\n");
-    put_wrapped(&o, "  ", PROBE_TESTS[index].warning);
-    put(&o, "\nIt undoes itself in the function that does it, and it has not been run on every\n");
-    put(&o, "firmware. If you worry about this console, leave it unticked.\n\n");
-    put(&o, "  A  tick it for this run        B  leave it unticked\n");
-    return o.len;
-}
-
-size_t probe_ui_run(char *out, size_t cap, const char *flavor, const ProbeRun *run, bool finished, const char *report_path)
-{
-    Out o = {out, cap, 0};
-    if (!out || !cap) return 0;
-    out[0] = '\0';
-    put(&o, "Boreale console probe (%s): %s\n\n", flavor ? flavor : "?", finished ? "finished" : "running");
-    for (size_t i = 0; i < PROBE_TEST_COUNT; i++) {
-        if (run->status[i] == ProbeRun_Off) continue;
-        put(&o, "  %-3s %-4s %-38.38s %-30.30s", PROBE_TESTS[i].id, probe_run_status_name(run->status[i]), PROBE_TESTS[i].title, run->result[i]);
-        if (run->errors[i] || run->warnings[i]) put(&o, " E%u W%u", run->errors[i], run->warnings[i]);
-        put(&o, "\n");
-    }
-    put(&o, "\n");
-    const unsigned shown = run->tail_total < PROBE_TAIL_LINES ? run->tail_total : PROBE_TAIL_LINES;
-    for (unsigned k = 0; k < shown; k++) put(&o, "  %s\n", run->tail[(run->tail_total - shown + k) % PROBE_TAIL_LINES]);
-    if (finished) {
-        put(&o, "\n  Result: %s (warn = a refusal, which is an answer; FAIL = an error line)\n", probe_run_status_name(probe_run_worst(run)));
-        if (report_path && *report_path) put(&o, "  Report and log: %s\n", report_path);
-        put(&o, "\n  A back to the list   + quit\n");
-    } else {
-        put(&o, "\n  B skips the trial that is waiting for you\n");
-    }
-    return o.len;
 }
 
 size_t probe_report(char *out, size_t cap, const char *flavor, const char *version, const ProbeRun *run, unsigned log_lines)

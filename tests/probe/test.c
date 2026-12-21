@@ -4,6 +4,10 @@
 #include "probe_menu.h"
 #include "probe_text.h"
 
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct {
@@ -322,6 +326,64 @@ static void test_ui_wanted(void)
     CHECK(!probe_ui_wanted(ProbeUi_Off, "ok\n", true));
 }
 
+static ProbeMask bit(const char *id) { return (ProbeMask)1u << probe_test_index(id); }
+
+// A run that did not come back: the trial (or the step) it was in is blamed, once.
+static void test_run_state(void)
+{
+    ProbeRunState st;
+    char step[PROBE_STEP_MAX];
+    probe_state_parse(&st, NULL, 0);
+    CHECK(!st.active && st.may_write && st.current == PROBE_TEST_COUNT && !st.crashed);
+    CHECK(probe_state_recover(&st, step) == PROBE_TEST_COUNT);   // nothing to blame
+
+    // A run that stopped in T4: T4 fell, T0 came back, T2 never started.
+    probe_state_init(&st);
+    st.active   = true;
+    st.selected = bit("T0") | bit("T2") | bit("T4");
+    st.done     = bit("T0");
+    st.current  = probe_test_index("T4");
+    char text[640];
+    size_t n = probe_state_format(&st, text, sizeof(text));
+    CHECK(n > 0 && strstr(text, "schema=1\n") && strstr(text, "active=1\n") && strstr(text, "current=T4\n"));
+    ProbeRunState back;
+    probe_state_parse(&back, text, n);
+    CHECK(back.active && back.selected == st.selected && back.done == st.done && back.current == st.current);
+    CHECK(probe_state_recover(&back, step) == probe_test_index("T4") && !step[0]);
+    CHECK(!back.active && back.crashed == bit("T4") && back.current == PROBE_TEST_COUNT);
+    CHECK(probe_state_resume(&back) == bit("T2"));   // asked, not done, not fallen
+    // Recovered once: the file written after it has nothing active, the fall stays.
+    n = probe_state_format(&back, text, sizeof(text));
+    probe_state_parse(&st, text, n);
+    CHECK(!st.active && st.crashed == bit("T4") && probe_state_recover(&st, step) == PROBE_TEST_COUNT);
+    // Ticking it again is trying it again.
+    probe_state_forgive(&st, bit("T4") | bit("T2"));
+    CHECK(!st.crashed);
+
+    // A step that fell: the step is blamed, not the whole trial.
+    probe_state_init(&st);
+    st.active  = true;
+    st.current = probe_test_index("T1");
+    snprintf(st.step, sizeof(st.step), "caps:a");
+    n = probe_state_format(&st, text, sizeof(text));
+    probe_state_parse(&back, text, n);
+    CHECK(probe_state_recover(&back, step) == probe_test_index("T1") && !strcmp(step, "caps:a"));
+    CHECK(!back.crashed && probe_state_step_crashed(&back, "T1", "caps:a"));
+    CHECK(!probe_state_step_crashed(&back, "T1", "caps") && !probe_state_step_crashed(&back, "T2", "caps:a"));
+    n = probe_state_format(&back, text, sizeof(text));
+    probe_state_parse(&st, text, n);
+    CHECK(probe_state_step_crashed(&st, "T1", "caps:a"));   // kept across starts
+
+    // A newer schema is left alone: nothing blamed, nothing written.
+    const char *newer = "schema=2\nactive=1\ncurrent=T4\n";
+    probe_state_parse(&st, newer, strlen(newer));
+    CHECK(!st.may_write && !st.active && probe_state_recover(&st, step) == PROBE_TEST_COUNT);
+    // Keys it does not know are skipped.
+    const char *extra = "schema=1\nactive=0\nfuture=1\n";
+    probe_state_parse(&st, extra, strlen(extra));
+    CHECK(st.may_write && !st.active);
+}
+
 static void test_run(void)
 {
     Mem m = {{0}, 0, 0};
@@ -359,47 +421,166 @@ static void test_run(void)
 
     // The tail keeps the newest lines, without the time prefix or the line break.
     probe_run_tail(&run, "[   1234 ms] I T1 pctl:s rc=7\n", 30);
-    CHECK(strcmp(run.tail[0], "I T1 pctl:s rc=7") == 0 && run.tail_total == 1);
+    CHECK(strcmp(run.tail[0], "T1 pctl:s rc=7") == 0 && run.tail_total == 1 && run.tail_level[0] == 'I');
     for (int i = 0; i < 10; i++) {
         char l[40];
         int k = snprintf(l, sizeof(l), "I line %d\n", i);
         probe_run_tail(&run, l, (size_t)k);
     }
-    CHECK(run.tail_total == 11);
+    CHECK(run.tail_total == 11 && strcmp(run.tail[1], "line 0") == 0);
     char longline[200];
     memset(longline, 'x', sizeof(longline));
     probe_run_tail(&run, longline, sizeof(longline));
     CHECK(strlen(run.tail[(run.tail_total - 1) % PROBE_TAIL_LINES]) == PROBE_TAIL_WIDTH);
 }
 
-static void test_frames(void)
+#include "probe_view.h"
+
+static unsigned long hash_canvas(const Canvas *c)
 {
-    char out[4096];
-    const size_t t21 = probe_test_index("T21");
-    size_t n = probe_ui_menu(out, sizeof(out), "switch2", "1.2.3", probe_mask_defaults(), t21, "SD: ready");
-    CHECK(n == strlen(out) && n > 0);
-    CHECK(strstr(out, "(switch2)") && strstr(out, "1.2.3") && strstr(out, "> [ ] T21"));
-    CHECK(strstr(out, "[*] T0") && strstr(out, "[x] T1") && strstr(out, "SD: ready"));
-    CHECK(strstr(out, "ignore the HOME button"));   // the warning of the trial under the cursor
-    CHECK(strstr(out, "Up/Down"));
-    int lines = 0;
-    for (const char *p = out; *p; p++) lines += *p == '\n';
-    CHECK(lines <= 40);                              // fits the console's 45 rows
-    // No line wider than 80 columns.
-    size_t col = 0;
-    for (const char *p = out; *p; p++) {
-        if (*p == '\n') col = 0;
-        else CHECK(++col <= 80);
+    unsigned long h = 1469598103934665603ul;
+    for (int y = 0; y < c->height; y++)
+        for (int x = 0; x < c->width; x++) h = (h ^ c->pixels[y * c->stride + x]) * 1099511628211ul;
+    return h;
+}
+
+static void save_ppm(const Canvas *c, const char *name)
+{
+    // Frames for a person to look at: written only where build/probe-shots exists.
+    char path[128];
+    snprintf(path, sizeof(path), "build/probe-shots/%s.ppm", name);
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) {
+        close(fd);
+        return;
     }
-    // Tiny buffer: cut, never overrun.
-    char tiny[40];
-    n = probe_ui_menu(tiny, sizeof(tiny), "switch", "0", 0, 0, NULL);
-    CHECK(n < sizeof(tiny) && strlen(tiny) == n);
+    fprintf(f, "P6\n%d %d\n255\n", c->width, c->height);
+    for (int y = 0; y < c->height; y++)
+        for (int x = 0; x < c->width; x++) {
+            const uint32_t p = c->pixels[y * c->stride + x];
+            fputc((int)(p & 255), f);
+            fputc((int)(p >> 8 & 255), f);
+            fputc((int)(p >> 16 & 255), f);
+        }
+    fclose(f);
+}
 
-    char conf[1024];
-    CHECK(probe_ui_confirm(conf, sizeof(conf), t21) > 0 && strstr(conf, "not a read") && strstr(conf, "B  leave it unticked"));
-    CHECK(probe_ui_confirm(conf, sizeof(conf), probe_test_index("T1")) == 0);
+static unsigned char *read_file(const char *path, size_t *size)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    *size = (size_t)ftell(f);
+    fseek(f, 0, SEEK_SET);
+    unsigned char *b = malloc(*size);
+    if (b && fread(b, 1, *size, f) != *size) {
+        free(b);
+        b = NULL;
+    }
+    fclose(f);
+    return b;
+}
 
+static void test_view(void)
+{
+    // A face is needed to measure and draw text: any TrueType file will do (the
+    // console gives the shared font). Without one on this host, only the shapes are checked.
+    size_t fsize = 0;
+    unsigned char *fdata = read_file("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", &fsize);
+    Font font;
+    memset(&font, 0, sizeof(font));
+    if (fdata) CHECK(font_add_face(&font, fdata, fsize));
+    else fprintf(stderr, "probe: no TrueType font on this host, the view test draws without text\n");
+
+    for (int pass = 0; pass < 2; pass++) {   // 1280x720 and the 1080p the console may give
+        const int w = pass ? 1920 : 1280, h = pass ? 1080 : 720;
+        uint32_t *px = calloc((size_t)w * (size_t)h, sizeof(uint32_t));
+        REQUIRE(px);
+        Canvas c = {px, w, h, w};
+        const char *sfx = pass ? "-1080" : "";
+        char name[64];
+
+        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), 0, probe_test_index("T21"), "No saved selection yet: the defaults are ticked.");
+        CHECK(px[0] != 0 && px[(h / 2) * w + w / 2] != 0);   // the page is painted
+        const unsigned long menu_hash = hash_canvas(&c);
+        snprintf(name, sizeof(name), "menu%s", sfx);
+        save_ppm(&c, name);
+        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), (ProbeMask)1u << probe_test_index("T4"), probe_test_index("T1"), NULL);
+        CHECK(hash_canvas(&c) != menu_hash);   // the cursor and the warning moved
+
+        const unsigned long before = hash_canvas(&c);
+        probe_view_confirm(&c, &font, probe_test_index("T21"));
+        CHECK(hash_canvas(&c) != before);
+        snprintf(name, sizeof(name), "confirm%s", sfx);
+        save_ppm(&c, name);
+        const unsigned long same = hash_canvas(&c);
+        probe_view_confirm(&c, &font, probe_test_index("T1"));   // not a trial that acts: nothing drawn
+        CHECK(hash_canvas(&c) == same);
+
+        Mem m = {{0}, 0, 0};
+        ProbeLog log;
+        probe_log_init(&log, mem_sink, &m, NULL);
+        ProbeRun run;
+        probe_run_init(&run, probe_mask_defaults());
+        const char *lines[] = {
+            "[    120 ms] I begin T1 services (open, close)",
+            "[    130 ms] I T1 trying pctl:s",
+            "[    140 ms] W T1 pdm:ntfy rc=0x00000415 (2021-0002)",
+            "[    150 ms] I T1 verdict=GO opened=24 refused=2",
+            "[    160 ms] E T2 something failed",
+            "[    170 ms] D T2 raw bytes 00 01 02",
+            "[   1210 ms] I begin T4 play timer",
+            "[   1260 ms] I T4 limit=02:00 remaining=01:14 state=running",
+            "[   2310 ms] I begin T3 play log",
+            "[   2330 ms] I T3 24 events, newest 2026-12-20",
+            "[   3400 ms] I begin T14 installed applications",
+        };
+        for (size_t i = 0; i < PROBE_TEST_COUNT; i++) {   // some trials done, to show the bar
+            if (!probe_mask_has(run.mask, i) || i > 2) continue;
+            probe_run_begin(&run, i, &log);
+            probe_run_end(&run, i, &log, false, 7);
+        }
+        for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) probe_run_tail(&run, lines[i], strlen(lines[i]));
+        probe_run_begin(&run, probe_test_index("T2"), &log);
+        probe_view_run(&c, &font, "switch", "1.2.3", &run, false);
+        snprintf(name, sizeof(name), "run%s", sfx);
+        save_ppm(&c, name);
+        const unsigned long running = hash_canvas(&c);
+        probe_run_end(&run, probe_test_index("T2"), &log, false, 3);
+        probe_view_run(&c, &font, "switch", "1.2.3", &run, true);
+        CHECK(hash_canvas(&c) != running);
+        snprintf(name, sizeof(name), "finished%s", sfx);
+        save_ppm(&c, name);
+        free(px);
+    }
+    CHECK(probe_view_percent(&(ProbeRun){0}) == 0);
+    ProbeRun r;
+    probe_run_init(&r, probe_mask_defaults());
+    CHECK(probe_view_percent(&r) == 0);
+    const size_t t1 = probe_test_index("T1");
+    Mem m2 = {{0}, 0, 0};
+    ProbeLog l2;
+    probe_log_init(&l2, mem_sink, &m2, NULL);
+    probe_run_begin(&r, t1, &l2);
+    probe_run_end(&r, t1, &l2, false, 1);
+    const unsigned p = probe_view_percent(&r);
+    CHECK(p > 0 && p < 100);
+    for (size_t i = 0; i < PROBE_TEST_COUNT; i++) {
+        if (r.status[i] == ProbeRun_Pending) {
+            probe_run_begin(&r, i, &l2);
+            probe_run_end(&r, i, &l2, false, 1);
+        }
+    }
+    CHECK(probe_view_percent(&r) == 100);
+    font_close(&font);
+    free(fdata);
+}
+
+static void test_report(void)
+{
+    char rep[2048];
     Mem m = {{0}, 0, 0};
     ProbeLog log;
     probe_log_init(&log, mem_sink, &m, NULL);
@@ -408,18 +589,13 @@ static void test_frames(void)
     const size_t t1 = probe_test_index("T1");
     probe_run_begin(&run, t1, &log);
     probe_run_result(&run, t1, "GO");
-    probe_run_tail(&run, "I T1 verdict=GO\n", 16);
-    n = probe_ui_run(out, sizeof(out), "switch", &run, false, NULL);
-    CHECK(n > 0 && strstr(out, "running") && strstr(out, "T1") && strstr(out, "..."));
-    CHECK(strstr(out, "I T1 verdict=GO") && strstr(out, "B skips") && !strstr(out, "T20"));
     probe_run_end(&run, t1, &log, false, 5);
-    n = probe_ui_run(out, sizeof(out), "switch", &run, true, "sdmc:/config/boreale/probe");
-    CHECK(strstr(out, "finished") && strstr(out, "Result: ok") && strstr(out, "sdmc:/config/boreale/probe") && strstr(out, "+ quit"));
-
-    char rep[2048];
-    n = probe_report(rep, sizeof(rep), "switch2", "9.9", &run, 42);
+    const size_t n = probe_report(rep, sizeof(rep), "switch2", "9.9", &run, 42);
     CHECK(n > 0 && strstr(rep, "(switch2)") && strstr(rep, "42 lines") && strstr(rep, "T1   ok") && strstr(rep, "GO  -  "));
     CHECK(strstr(rep, "T21  off") && strstr(rep, "Overall: ok"));
+    // The tail keeps the level and the time, and the newest lines.
+    probe_run_tail(&run, "[   1234 ms] W T1 refused\n", 26);
+    CHECK(strcmp(run.tail[0], "T1 refused") == 0 && run.tail_level[0] == 'W' && run.tail_ms[0] == 1234);
 }
 
 int main(void)
@@ -439,6 +615,8 @@ int main(void)
     test_conf();
     test_ui_wanted();
     test_run();
-    test_frames();
+    test_run_state();
+    test_view();
+    test_report();
     CHECK_DONE("probe");
 }

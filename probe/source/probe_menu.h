@@ -1,6 +1,6 @@
 // probe_menu — the pure half of the probe's screen (probe/): the list of
 // trials with what each one does to the console, the selection and the file
-// that keeps it, the state of a run, the frames the screen shows and the short
+// that keeps it, the state of a run, the state of a run and the short
 // report written beside the log. No libnx: the host tests render the frames
 // into buffers; probe_main.c only draws them and reads the pad.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
@@ -92,6 +92,49 @@ size_t probe_conf_write(const ProbeConf *conf, ProbeMask mask, char *out, size_t
 // proven; `ui=on` overrides it.
 bool probe_ui_wanted(ProbeUiMode mode, const char *state_text, bool screen_proven);
 
+// ---- a run that did not come back: /config/boreale/probe/probe.run (schema 1) ----
+//
+// A call that kills or freezes the program leaves no line saying so. Before each
+// trial (and each step of one that has steps, like T1's services) the program
+// writes where it is; the next start finds a run still marked active, takes the
+// trial (or the step) it was in for the one that fell, and does not run it again
+// unless it is ticked on purpose.
+//
+//     schema=1
+//     active=1              1 while a run is going, 0 after a clean end
+//     selected=T0,T1,...    what that run was asked to do
+//     done=T0,T1            trials that came back
+//     current=T4            the trial in progress ("" none)
+//     step=capsa            its step in progress ("" none)
+//     crashed=T4            trials that did not come back, kept until ticked again
+//     crashed_steps=T1:capsa,...   steps that did not come back
+
+#define PROBE_STEP_MAX    32
+#define PROBE_STEPS_KEEP  192
+#define PROBE_RUN_SCHEMA  1u
+
+typedef struct {
+    bool      active;
+    ProbeMask selected, done, crashed;
+    size_t    current;                       // PROBE_TEST_COUNT when none
+    char      step[PROBE_STEP_MAX];
+    char      crashed_steps[PROBE_STEPS_KEEP];   // "T1:capsa,T1:avm"
+    bool      may_write;                     // false: a newer schema, left alone
+} ProbeRunState;
+
+void probe_state_init(ProbeRunState *st);
+void probe_state_parse(ProbeRunState *st, const char *text, size_t len);   // NULL: empty
+size_t probe_state_format(const ProbeRunState *st, char *out, size_t cap);
+// A run still active is one that did not come back: its current trial (or step)
+// is recorded as fallen, the run closed. The trial's index, or PROBE_TEST_COUNT
+// when there was nothing to blame; `step_out` (PROBE_STEP_MAX) gets the step.
+size_t probe_state_recover(ProbeRunState *st, char *step_out);
+bool   probe_state_step_crashed(const ProbeRunState *st, const char *test_id, const char *step);
+// The selection after a fallen run: what was asked, not done, not fallen.
+ProbeMask probe_state_resume(const ProbeRunState *st);
+// Ticking a fallen trial again means trying it again.
+void probe_state_forgive(ProbeRunState *st, ProbeMask ticked);
+
 // ---- a run ----
 
 typedef enum {
@@ -105,8 +148,8 @@ typedef enum {
 } ProbeRunStatus;
 
 #define PROBE_RESULT_MAX 44
-#define PROBE_TAIL_LINES 8
-#define PROBE_TAIL_WIDTH 78
+#define PROBE_TAIL_LINES 24
+#define PROBE_TAIL_WIDTH 150
 
 typedef struct {
     ProbeRunStatus status[PROBE_TEST_MAX];
@@ -117,6 +160,8 @@ typedef struct {
     size_t         current;                  // PROBE_TEST_COUNT when none
     ProbeMask      mask;
     char           tail[PROBE_TAIL_LINES][PROBE_TAIL_WIDTH + 1];
+    char           tail_level[PROBE_TAIL_LINES];   // E W I D V
+    uint32_t       tail_ms[PROBE_TAIL_LINES];
     unsigned       tail_total;
     uint32_t       total_ms;
 } ProbeRun;
@@ -125,23 +170,15 @@ void probe_run_init(ProbeRun *run, ProbeMask mask);
 void probe_run_begin(ProbeRun *run, size_t index, const ProbeLog *log);
 void probe_run_end(ProbeRun *run, size_t index, const ProbeLog *log, bool skipped, uint32_t elapsed_ms);
 void probe_run_result(ProbeRun *run, size_t index, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
-// The newest log line, for the screen's tail (the "[ms] " prefix and the line
-// break dropped, cut to the width).
+// The newest log line, for the screen's tail: the "[ms] L " prefix is read into
+// the time and the level, the line break dropped, the text cut to the width.
 void probe_run_tail(ProbeRun *run, const char *line, size_t len);
 
 const char *probe_run_status_name(ProbeRunStatus status);   // "ok", "warn", "FAIL", "skip", "..."
 // "ok" / "WARN" / "FAIL" over the whole run: the worst status of a trial that ran.
 ProbeRunStatus probe_run_worst(const ProbeRun *run);
 
-// ---- the frames (plain text, 80 columns, no escape codes) ----
-
-// The list: a cursor, a box per trial, the cost of the selection, the keys.
-// `notice` (may be NULL) is a line under the list ("SD log: …").
-size_t probe_ui_menu(char *out, size_t cap, const char *flavor, const char *version, ProbeMask mask, size_t cursor, const char *notice);
-// The confirmation of a trial that acts: what it does, then the two keys.
-size_t probe_ui_confirm(char *out, size_t cap, size_t index);
-// A run in progress, or its end: one row per trial with its status and verdict, then the newest lines.
-size_t probe_ui_run(char *out, size_t cap, const char *flavor, const ProbeRun *run, bool finished, const char *report_path);
+// ---- the report ----
 
 // The report written to the SD: a summary a person can paste into the issue,
 // the log being the detail.
