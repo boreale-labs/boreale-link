@@ -509,6 +509,8 @@ static void t1_services(void)
     for (size_t i = 0; i < n; i++) {
         ProbeService *s = &s_services[i];
         s->name  = PROBE_SERVICE_NAMES[i];
+        s->tried = false;   // a service skipped this run is not the answer of the one before
+        s->rc    = 0;
         if (probe_state_step_crashed(&s_state, "T1", s->name)) {
             // It took the program down last time: not asked again.
             probe_logl(&s_log, ProbeLevel_Warning, "T1 %-9s skipped: it did not come back last run", s->name);
@@ -1251,8 +1253,12 @@ static void run_selected(ProbeMask mask)
 
     probe_log(&s_log, "done lines=%u cut=%u errors=%u warnings=%u", s_log.lines, s_log.cut, s_log.by_level[ProbeLevel_Error],
               s_log.by_level[ProbeLevel_Warning]);
-    static char report[3072];
-    const size_t rn = probe_report(report, sizeof(report), PROBE_FLAVOR, PROBE_VERSION, s_context, &s_run, s_log.lines);
+    static char report[6144];
+    static char svc[2600];
+    svc[0] = '\0';
+    if (s_run.status[probe_test_index("T1")] != ProbeRun_Off)
+        probe_services_table(svc, sizeof(svc), s_services, PROBE_SERVICE_COUNT < 64 ? PROBE_SERVICE_COUNT : 64);
+    const size_t rn = probe_report(report, sizeof(report), PROBE_FLAVOR, PROBE_VERSION, s_context, svc, &s_run, s_log.lines);
     if (!sd_write_text(REPORT_PATH, report, rn)) probe_logl(&s_log, ProbeLevel_Warning, "the report could not be written (%s)", REPORT_PATH);
     {   // a copy that keeps its place when the next run takes the newest one's
         char stamp[24], path[160];
@@ -1295,8 +1301,8 @@ static PKey wait_key(void)
 // The newest report, and where the last run stopped, read on the console.
 static void view_report(void)
 {
-    static char text[4096 + 640];
-    size_t n = sd_read_text(REPORT_PATH, text, 4096);
+    static char text[6144 + 640];
+    size_t n = sd_read_text(REPORT_PATH, text, 6144);
     char run[640];
     const size_t rn = probe_state_format(&s_state, run, sizeof(run));
     if (rn && n + rn + 32 < sizeof(text)) {

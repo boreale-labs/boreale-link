@@ -131,6 +131,68 @@ const char *const PROBE_SERVICE_NAMES[] = {
 };
 const size_t PROBE_SERVICE_COUNT = sizeof(PROBE_SERVICE_NAMES) / sizeof(PROBE_SERVICE_NAMES[0]);
 
+typedef struct {
+    const char *name, *use;
+} ServiceUse;
+
+// Checked against agent/boreale-link.json (service_access) and the study of
+// 2026-12-18 (plans/playguard/etude-switch2-2026-12-18.md, section 5): only what
+// they say is written here.
+static const ServiceUse SERVICE_USE[] = {
+    {"pctl:a", "agent, PlayGuard: parental controls, read and write"},
+    {"pctl:s", "agent, PlayGuard: parental controls, read and write"},
+    {"pctl:r", "agent: parental controls, read only"},
+    {"pdm:qry", "agent, PlayGuard: the play log"},
+    {"ns:am2", "PlayGuard: installed games (list, check, delete)"},
+    {"set:sys", "agent: system settings"},
+    {"set", "agent: system settings"},
+    {"psm", "agent"},
+    {"ts", "agent"},
+    {"apm", "agent"},
+    {"omm", "agent"},
+    {"spl:", "agent"},
+    {"time:u", "agent: the clock"},
+    {"time:s", "PlayGuard: sets the system clock (NTP)"},
+    {"bsd:u", "agent: network link (MQTT over TLS)"},
+    {"bsd:s", "agent: network link (MQTT over TLS)"},
+    {"sfdnsres", "agent: network link (DNS)"},
+    {"ssl", "agent: network link (TLS)"},
+    {"nifm:u", "agent: network link"},
+    {"fsp-srv", "agent: the SD card and the logs"},
+    {"ldr:ro", "kaiHEN: its session (T0)"},
+};
+
+const char *probe_service_use(const char *name)
+{
+    for (size_t i = 0; name && i < sizeof(SERVICE_USE) / sizeof(SERVICE_USE[0]); i++)
+        if (strcmp(SERVICE_USE[i].name, name) == 0) return SERVICE_USE[i].use;
+    return NULL;
+}
+
+size_t probe_services_table(char *out, size_t cap, const ProbeService *services, size_t count)
+{
+    if (!out || !cap) return 0;
+    out[0] = '\0';
+    size_t len = 0;
+    for (size_t i = 0; services && i < count; i++) {
+        const ProbeService *s = &services[i];
+        if (!s->name) continue;
+        char answer[48];
+        if (!s->tried) snprintf(answer, sizeof(answer), "skipped");
+        else if (s->rc == 0) snprintf(answer, sizeof(answer), "open");
+        else {
+            char rc[32];
+            probe_rc_text(s->rc, rc, sizeof(rc));
+            snprintf(answer, sizeof(answer), "refused %s", rc);
+        }
+        const char *use = probe_service_use(s->name);
+        const int n = snprintf(out + len, cap - len, "%-9s %-34s %s\n", s->name, answer, use ? use : "");
+        if (n < 0 || (size_t)n >= cap - len) break;   // a table that does not fit is cut at a line
+        len += (size_t)n;
+    }
+    return len;
+}
+
 static bool opened(const ProbeService *s)
 {
     return s->tried && s->rc == 0;

@@ -126,7 +126,10 @@ OQ4 of workbench#1190): the build is checked by CI, the behaviour is not.
 summary to paste in workbench#1048: under the title, what the console was when
 the run began (`utc=`, `hos=` with `mode=handheld|docked`, and kaiHEN's own
 `/kaihen/system.json` on one line when the card has it), then one row per trial
-(state, errors/warnings, milliseconds, verdict) and the overall result. Each run
+(state, errors/warnings, milliseconds, verdict), when T1 ran a table of the
+services it tried (open, refused with the code, or skipped) with what each is for
+in our programs where the repositories say so (`agent` marks the ones boreale-link's
+agent declares), and the overall result. Each run
 also leaves `probe-<flavor>-<YYYYMMDD-HHMMSS>.report.txt` (UTC; `nodate` when
 the console's clock was never set), so a second run, on the other console or
 docked after handheld, does not take the first one's place; the five newest are
