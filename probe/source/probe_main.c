@@ -434,8 +434,19 @@ static void t0_context(void)
     if (R_SUCCEEDED(rc)) {
         SetSysFirmwareVersion fw;
         rc = setsysGetFirmwareVersion(&fw);
-        if (R_SUCCEEDED(rc)) probe_log(&s_log, "firmware=%s", fw.display_version);
-        else probe_log(&s_log, "firmware rc=%s", RC(rc));
+        if (R_SUCCEEDED(rc)) {
+            probe_log(&s_log, "firmware=%s", fw.display_version);
+            // An NRO on the Switch 2 is told 20.0.0 by its loader while set:sys says 23.0.1
+            // (seen 2026-12-21), and every service command is gated on that number: the
+            // play timer read was skipped as "firmware below 21.0.0". Trust set:sys, like the agent.
+            const u32 real = MAKEHOSVERSION(fw.major, fw.minor, fw.micro);
+            if (real > (hos & ~BIT(31))) {
+                hosversionSet(real | (hos & BIT(31)));
+                probe_logl(&s_log, ProbeLevel_Warning, "hos=%u.%u.%u from the loader is below set:sys %u.%u.%u: using set:sys for every gate",
+                           (unsigned)HOSVER_MAJOR(hos), (unsigned)HOSVER_MINOR(hos), (unsigned)HOSVER_MICRO(hos),
+                           (unsigned)fw.major, (unsigned)fw.minor, (unsigned)fw.micro);
+            }
+        } else probe_log(&s_log, "firmware rc=%s", RC(rc));
         SetSysProductModel model = (SetSysProductModel)0;
         rc = setsysGetProductModel(&model);
         probe_log(&s_log, "product_model rc=%s value=%d", RC(rc), (int)model);
@@ -822,12 +833,15 @@ static void t17_running_application(void)
 typedef struct {
     unsigned    svc;
     const char *name;
+    bool        kills;   // outside the process's own list the kernel kills it: not called (see t18_syscalls)
 } SvcTrial;
 
 static const SvcTrial SVC_TRIALS[] = {
-    {0x06, "QueryMemory"},     {0x0B, "SleepThread(0)"}, {0x0C, "GetThreadPriority"}, {0x0E, "GetThreadCoreMask"},
-    {0x10, "GetCurrentProcessorNumber"}, {0x24, "GetProcessId"}, {0x25, "GetThreadId"}, {0x29, "GetInfo"},
-    {0x65, "GetProcessList(0)"},
+    {0x06, "QueryMemory", false},     {0x0B, "SleepThread(0)", false}, {0x0C, "GetThreadPriority", false}, {0x0E, "GetThreadCoreMask", false},
+    {0x10, "GetCurrentProcessorNumber", false}, {0x24, "GetProcessId", false}, {0x25, "GetThreadId", false}, {0x29, "GetInfo", false},
+    // A debug call: not in an NRO's list. The kernel does not return an error for a call a process
+    // may not make, it ends the process: it killed the probe on the Switch 2 (23.0.1, 2026-12-21).
+    {0x65, "GetProcessList(0)", true},
 };
 
 static Result svc_trial(unsigned svc)
@@ -861,10 +875,15 @@ static void t18_syscalls(void)
     t_begin("T18", "supervisor calls: this program's, beside kaiHEN's overlay list");
     probe_logl(&s_log, ProbeLevel_Debug, "T18 list given to nx-ovlloader's process (kaihen-tools): 0x01-0x29 0x34-0x35 0x40-0x45 0x51-0x52");
     probe_logl(&s_log, ProbeLevel_Debug, "T18 this is an NRO's view: a plugin's own list is measured by the plugin lot");
-    unsigned ok = 0, refused = 0, beyond = 0;
+    unsigned ok = 0, refused = 0, beyond = 0, skipped = 0;
     for (size_t i = 0; i < sizeof(SVC_TRIALS) / sizeof(SVC_TRIALS[0]); i++) {
         const SvcTrial *t = &SVC_TRIALS[i];
         const bool listed = probe_svc_in_overlay_list(t->svc);
+        if (t->kills) {
+            skipped++;
+            probe_logl(&s_log, ProbeLevel_Info, "T18 0x%02X %-26s not called: a call a process may not make ends the process (it did on the Switch 2)", t->svc, t->name);
+            continue;
+        }
         probe_logl(&s_log, ProbeLevel_Verbose, "T18 trying 0x%02X %s", t->svc, t->name);
         const Result rc = svc_trial(t->svc);
         if (R_SUCCEEDED(rc)) ok++; else refused++;
@@ -872,8 +891,8 @@ static void t18_syscalls(void)
         probe_logl(&s_log, R_SUCCEEDED(rc) ? ProbeLevel_Info : ProbeLevel_Warning, "T18 0x%02X %-26s rc=%s overlay_list=%s", t->svc,
                    t->name, RC(rc), listed ? "yes" : "no");
     }
-    probe_log(&s_log, "T18 summary tried=%u ok=%u refused=%u ok_beyond_overlay_list=%u",
-              (unsigned)(sizeof(SVC_TRIALS) / sizeof(SVC_TRIALS[0])), ok, refused, beyond);
+    probe_log(&s_log, "T18 summary tried=%u ok=%u refused=%u skipped=%u ok_beyond_overlay_list=%u",
+              ok + refused, ok, refused, skipped, beyond);
     t_end("T18");
 }
 

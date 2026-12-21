@@ -22,7 +22,7 @@ const ProbeTestInfo PROBE_TESTS[] = {
     {"T14", "Installed applications: id, name, flags",                        NULL, 2,  false, true,  false},
     {"T12", "Cores, priorities, memory, largest block",                       NULL, 1,  false, true,  false},
     {"T17", "Which game runs, by every source an NRO can ask",                NULL, 1,  false, true,  false},
-    {"T18", "Nine harmless supervisor calls",                                 NULL, 1,  false, true,  false},
+    {"T18", "Eight harmless supervisor calls",                                 NULL, 1,  false, true,  false},
     {"T19", "/kaihen/plugin-status.txt and the plugins HEN lists",            NULL, 1,  false, true,  false},
     {"T20", "HOME-button LED of the paired controllers (you watch it)",       ACTS_LED,  14, false, false, true},
     {"T21", "HOME-button block: three windows, you press HOME in each",       ACTS_HOME, 32, false, false, true},
