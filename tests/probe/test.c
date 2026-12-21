@@ -553,6 +553,17 @@ static void test_view(void)
         CHECK(hash_canvas(&c) != running);
         snprintf(name, sizeof(name), "finished%s", sfx);
         save_ppm(&c, name);
+        // The last report, read on the console.
+        static char rep[3072];
+        probe_report(rep, sizeof(rep), "switch", "1.2.3", "utc=20261221-004530\nhos=23.0.1 mode=handheld\nkaihen/system.json={\"build\":\"20261208.1\"}", &run, 61);
+        const size_t rep_lines = probe_view_text(&c, &font, "switch", "1.2.3", "last report", rep, 0);
+        CHECK(rep_lines > 10 && rep_lines < 60);
+        const unsigned long top = hash_canvas(&c);
+        snprintf(name, sizeof(name), "report%s", sfx);
+        save_ppm(&c, name);
+        probe_view_text(&c, &font, "switch", "1.2.3", "last report", rep, 3);
+        CHECK(hash_canvas(&c) != top);   // scrolling moves the rep_lines
+        CHECK(probe_view_text(&c, &font, "switch", "1.2.3", "last report", "", 0) == 0);
         free(px);
     }
     CHECK(probe_view_percent(&(ProbeRun){0}) == 0);
@@ -578,6 +589,36 @@ static void test_view(void)
     free(fdata);
 }
 
+static void test_report_files(void)
+{
+    char st[32];
+    probe_report_stamp(1766277930LL, st, sizeof(st));   // 2025-12-21 00:45:30 UTC
+    CHECK(strcmp(st, "20251221-004530") == 0);
+    probe_report_stamp(1798676130LL, st, sizeof(st));   // 2026-12-31 00:15:30 UTC
+    CHECK(strcmp(st, "20261231-001530") == 0);
+    probe_report_stamp(1709164800LL, st, sizeof(st));   // 2024-02-29 00:00:00 UTC, a leap day
+    CHECK(strcmp(st, "20240229-000000") == 0);
+    probe_report_stamp(0, st, sizeof(st));
+    CHECK(strcmp(st, "nodate") == 0);
+
+    CHECK(probe_report_is_stamped("probe-switch2-20261221-004530.report.txt", "switch2"));
+    CHECK(probe_report_is_stamped("probe-switch2-nodate.report.txt", "switch2"));
+    CHECK(!probe_report_is_stamped("probe-switch2.report.txt", "switch2"));   // the newest copy is never pruned
+    CHECK(!probe_report_is_stamped("probe-switch1-20261221-004530.report.txt", "switch2"));
+    CHECK(!probe_report_is_stamped("probe-switch2-20261221-004530.log", "switch2"));
+    CHECK(!probe_report_is_stamped("probe-switch2-this-is-far-too-long-to-be-a-stamp.report.txt", "switch2"));
+
+    char names[8][PROBE_REPORT_NAME_MAX] = {
+        "probe-switch2.report.txt", "probe-switch2-20261221-100000.report.txt", "probe-switch2.log",
+        "probe-switch2-20261219-100000.report.txt", "probe-switch2-nodate.report.txt",
+        "probe-switch2-20261220-100000.report.txt", "probe-switch1-20200101-000000.report.txt", "ui.state"};
+    size_t stale[64];
+    CHECK(probe_report_stale((const char (*)[PROBE_REPORT_NAME_MAX])names, 8, "switch2", 4, stale) == 0);   // four stamped: all kept
+    CHECK(probe_report_stale((const char (*)[PROBE_REPORT_NAME_MAX])names, 8, "switch2", 3, stale) == 1 && stale[0] == 4);   // nodate first
+    CHECK(probe_report_stale((const char (*)[PROBE_REPORT_NAME_MAX])names, 8, "switch2", 1, stale) == 3);
+    CHECK(stale[0] == 4 && stale[1] == 3 && stale[2] == 5);   // nodate, then oldest first; the newest stays
+}
+
 static void test_report(void)
 {
     char rep[2048];
@@ -590,7 +631,7 @@ static void test_report(void)
     probe_run_begin(&run, t1, &log);
     probe_run_result(&run, t1, "GO");
     probe_run_end(&run, t1, &log, false, 5);
-    const size_t n = probe_report(rep, sizeof(rep), "switch2", "9.9", &run, 42);
+    const size_t n = probe_report(rep, sizeof(rep), "switch2", "9.9", "utc=2026-12-21T00:45:30Z\nmode=handheld", &run, 42);
     CHECK(n > 0 && strstr(rep, "(switch2)") && strstr(rep, "42 lines") && strstr(rep, "T1   ok") && strstr(rep, "GO  -  "));
     CHECK(strstr(rep, "T21  off") && strstr(rep, "Overall: ok"));
     // The tail keeps the level and the time, and the newest lines.
@@ -618,5 +659,6 @@ int main(void)
     test_run_state();
     test_view();
     test_report();
+    test_report_files();
     CHECK_DONE("probe");
 }

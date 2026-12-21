@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <switch.h>
 #ifdef __SWITCH2__
@@ -59,6 +60,7 @@
 #define CONF_PATH    LOG_DIR "/probe.conf"
 #define STATE_PATH   LOG_DIR "/ui.state"
 #define RUN_PATH     LOG_DIR "/probe.run"
+#define REPORT_STAMPED LOG_DIR "/probe-" PROBE_FLAVOR "-%s.report.txt"
 
 #define WATCH_SECONDS 45   // T13: how long the app is watched for focus and mode changes
 #define EVENTS_SHOWN  24   // T3: the newest play-log entries listed
@@ -100,7 +102,7 @@ typedef struct {
     u32         width, height;
 } Display;
 
-typedef enum { Scene_Menu, Scene_Confirm, Scene_Run, Scene_Done } Scene;
+typedef enum { Scene_Menu, Scene_Confirm, Scene_Run, Scene_Done, Scene_Text } Scene;
 
 static Display s_display;
 static Font    s_font;
@@ -109,6 +111,9 @@ static struct {
     ProbeMask   mask;
     size_t      cursor;
     const char *notice;
+    const char *text;    // Scene_Text: the last report
+    size_t      first;   // its first visible line
+    size_t      lines;
 } s_view;
 
 static bool try_display(u32 width, u32 height)
@@ -169,6 +174,9 @@ static void present(bool finished)
     if (!pixels) return;
     Canvas canvas = {pixels, (int)s_display.width, (int)s_display.height, (int)(stride / sizeof(u32))};
     switch (s_view.scene) {
+    case Scene_Text:
+        s_view.lines = probe_view_text(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, "last report", s_view.text, s_view.first);
+        break;
     case Scene_Menu:
     case Scene_Confirm:
         probe_view_menu(&canvas, &s_font, PROBE_FLAVOR, PROBE_VERSION, s_view.mask, s_state.crashed, s_view.cursor, s_view.notice);
@@ -306,6 +314,55 @@ static size_t state_load(char *step)
     return fell;
 }
 
+// What the console was when the run began, as "key=value" lines: for the head of
+// the report and the log. Everything here is read, nothing is asked of a service.
+static char s_context[480];
+
+static void build_context(void)
+{
+    char stamp[24];
+    probe_report_stamp((long long)time(NULL), stamp, sizeof(stamp));
+    const u32 hos = hosversionGet();
+    size_t n = (size_t)snprintf(s_context, sizeof(s_context), "utc=%s\nhos=%u.%u.%u mode=%s\n", stamp, (unsigned)HOSVER_MAJOR(hos),
+                                (unsigned)HOSVER_MINOR(hos), (unsigned)HOSVER_MICRO(hos),
+                                appletGetOperationMode() == AppletOperationMode_Handheld ? "handheld" : "docked");
+    if (n >= sizeof(s_context)) n = sizeof(s_context) - 1;
+    // kaiHEN's own description of the build, when the card has it (the file's format is
+    // not ours: it is shown as it is, on one line).
+    char json[200];
+    const size_t got = sd_read_text("/kaihen/system.json", json, sizeof(json));
+    if (got) {
+        for (size_t i = 0; i < got; i++)
+            if (json[i] == '\n' || json[i] == '\r' || json[i] == '\t') json[i] = ' ';
+        snprintf(s_context + n, sizeof(s_context) - n, "kaihen/system.json=%s\n", json);
+    }
+}
+
+// The files of the log folder that are stamped reports, beyond the newest PROBE_REPORTS_KEEP.
+static void prune_reports(void)
+{
+    if (!s_sd.fs_open) return;
+    FsDir dir;
+    if (R_FAILED(fsFsOpenDirectory(&s_sd.fs, LOG_DIR, FsDirOpenMode_ReadFiles, &dir))) return;
+    static char names[64][PROBE_REPORT_NAME_MAX];
+    size_t count = 0;
+    for (;;) {
+        static FsDirectoryEntry entries[16];
+        s64 got = 0;
+        if (R_FAILED(fsDirRead(&dir, &got, 16, entries)) || got <= 0) break;
+        for (s64 i = 0; i < got && count < 64; i++)
+            if (strlen(entries[i].name) < PROBE_REPORT_NAME_MAX) snprintf(names[count++], PROBE_REPORT_NAME_MAX, "%s", entries[i].name);
+    }
+    fsDirClose(&dir);
+    size_t stale[64];
+    const size_t n = probe_report_stale((const char (*)[PROBE_REPORT_NAME_MAX])names, count, PROBE_FLAVOR, PROBE_REPORTS_KEEP, stale);
+    for (size_t i = 0; i < n; i++) {
+        char path[160];
+        snprintf(path, sizeof(path), LOG_DIR "/%s", names[stale[i]]);
+        fsFsDeleteFile(&s_sd.fs, path);
+    }
+}
+
 // The verdict a trial states for the screen and the report ("GO", "BLOCKED").
 static void result(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void result(const char *fmt, ...)
@@ -386,6 +443,13 @@ static void t0_context(void)
         probe_log(&s_log, "set:sys rc=%s", RC(rc));
     }
 
+    // The same lines as the head of the report.
+    for (const char *p = s_context; *p;) {
+        const char *end = strchr(p, '\n');
+        const size_t len = end ? (size_t)(end - p) : strlen(p);
+        probe_log(&s_log, "context: %.*s", (int)len, p);
+        p += len + (end ? 1 : 0);
+    }
     probe_log(&s_log, "tick_freq=%llu", (unsigned long long)armGetSystemTickFreq());
     probe_log(&s_log, "sd: /atmosphere=%s /kaihen=%s /kaihen/plugins=%s /switch=%s /bootloader=%s",
               entry_kind("/atmosphere"), entry_kind("/kaihen"), entry_kind("/kaihen/plugins"),
@@ -414,6 +478,20 @@ static void t0_context(void)
             rc = henGetStatus(&hen, &status);
             probe_log(&s_log, "kaihen: status rc=%s protocol=%u init_rc=%s", RC(rc), (unsigned)status.protocol_version,
                       RC(status.initialization_result));
+            // What HEN says about LayeredFS and about the last game it saw start. An older HEN
+            // does not know these commands: the result code is the answer.
+            HenLayeredFsStatus lf;
+            memset(&lf, 0, sizeof(lf));
+            rc = henGetLayeredFsStatus(&hen, &lf);
+            probe_log(&s_log, "kaihen: layeredfs rc=%s phase=%d result=%s aux=0x%llx", RC(rc), (int)lf.phase, RC(lf.result),
+                      (unsigned long long)lf.failure_step);
+            HenApplicationLaunchStatus ls;
+            memset(&ls, 0, sizeof(ls));
+            rc = henGetApplicationLaunchStatus(&hen, &ls);
+            probe_log(&s_log, "kaihen: launch rc=%s hook=%s resume=%s observed=%u resumed=%u", RC(rc), RC(ls.hook_result),
+                      RC(ls.resume_result), (unsigned)ls.observed_count, (unsigned)ls.resumed_count);
+            probe_log(&s_log, "kaihen: launch overlay stage=%u result=%s files=%u published=%u route=%u", (unsigned)ls.overlay_stage,
+                      RC(ls.overlay_result), (unsigned)ls.overlay_files, (unsigned)ls.overlay_published, (unsigned)ls.overlay_route);
             serviceClose(&hen);
         }
     }
@@ -1135,6 +1213,7 @@ static void run_selected(ProbeMask mask)
     probe_log_init(&s_log, sd_write, &s_sd, now_ms);
     s_t0 = armGetSystemTick();   // the log's clock starts with the run, not with the screen
     probe_run_init(&s_run, mask);
+    build_context();
     s_in_run = true;
     probe_log(&s_log, "Boreale probe %s (%s). Send this file and the report back.", PROBE_VERSION, PROBE_FLAVOR);
     probe_log(&s_log, "selected %u trials, ui=%s", probe_mask_count(mask), s_screen ? "screen" : "headless");
@@ -1173,8 +1252,14 @@ static void run_selected(ProbeMask mask)
     probe_log(&s_log, "done lines=%u cut=%u errors=%u warnings=%u", s_log.lines, s_log.cut, s_log.by_level[ProbeLevel_Error],
               s_log.by_level[ProbeLevel_Warning]);
     static char report[3072];
-    const size_t rn = probe_report(report, sizeof(report), PROBE_FLAVOR, PROBE_VERSION, &s_run, s_log.lines);
+    const size_t rn = probe_report(report, sizeof(report), PROBE_FLAVOR, PROBE_VERSION, s_context, &s_run, s_log.lines);
     if (!sd_write_text(REPORT_PATH, report, rn)) probe_logl(&s_log, ProbeLevel_Warning, "the report could not be written (%s)", REPORT_PATH);
+    {   // a copy that keeps its place when the next run takes the newest one's
+        char stamp[24], path[160];
+        probe_report_stamp((long long)time(NULL), stamp, sizeof(stamp));
+        snprintf(path, sizeof(path), REPORT_STAMPED, stamp);
+        if (sd_write_text(path, report, rn)) prune_reports();
+    }
     s_state.active  = false;
     s_state.current = PROBE_TEST_COUNT;
     state_save();   // a clean end: the next start has nothing to recover
@@ -1183,7 +1268,7 @@ static void run_selected(ProbeMask mask)
     draw_run(true);
 }
 
-typedef enum { PKey_None, PKey_Up, PKey_Down, PKey_A, PKey_B, PKey_X, PKey_Y, PKey_Plus } PKey;
+typedef enum { PKey_None, PKey_Up, PKey_Down, PKey_A, PKey_B, PKey_X, PKey_Y, PKey_L, PKey_Plus } PKey;
 
 // Waits for a press; PKey_B when the system asks the program to close.
 static PKey wait_key(void)
@@ -1201,9 +1286,34 @@ static PKey wait_key(void)
         if (d & (HidNpadButton_B | HidNpadButton_Minus)) return PKey_B;
         if (d & HidNpadButton_X) return PKey_X;
         if (d & HidNpadButton_Y) return PKey_Y;
+        if (d & HidNpadButton_L) return PKey_L;
         if (d & HidNpadButton_Plus) return PKey_Plus;
         svcSleepThread(16ULL * 1000000ULL);
     }
+}
+
+// The newest report, and where the last run stopped, read on the console.
+static void view_report(void)
+{
+    static char text[4096 + 640];
+    size_t n = sd_read_text(REPORT_PATH, text, 4096);
+    char run[640];
+    const size_t rn = probe_state_format(&s_state, run, sizeof(run));
+    if (rn && n + rn + 32 < sizeof(text)) {
+        n += (size_t)snprintf(text + n, sizeof(text) - n, "\n\nprobe.run (where the last run stood):\n%s", run);
+    }
+    s_view.text  = text;
+    s_view.first = 0;
+    s_view.scene = Scene_Text;
+    for (;;) {
+        present(false);
+        const PKey k = wait_key();
+        if (k == PKey_Up && s_view.first) s_view.first--;
+        else if (k == PKey_Down && s_view.first + PROBE_VIEW_TEXT_ROWS < s_view.lines) s_view.first++;
+        else if (k == PKey_B || k == PKey_A || s_closing) break;
+    }
+    s_view.scene = Scene_Menu;
+    s_view.text  = NULL;
 }
 
 // The list. Returns the mask to run, or 0 to leave.
@@ -1229,6 +1339,7 @@ static ProbeMask menu(const char *notice, ProbeMask start)
                 s_view.mask = probe_mask_toggle(s_view.mask, s_view.cursor);
             }
             break;
+        case PKey_L:    view_report(); break;
         case PKey_Plus: return s_view.mask;
         case PKey_B:    return 0;
         default:        break;
