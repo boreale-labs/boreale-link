@@ -35,6 +35,17 @@ boreale-kit's `tests/sysmodule_flow/`).
   midnight, the finished day. `state` and `system` go out when they change
   (their `ts` and `uptime_s` aside), else every 5 minutes as a heartbeat; the
   availability topic, not their silence, tells that the console is gone.
+- Adds the time of the homebrews given to an account in PlayGuard
+  (`nand/<system>/homebrew_owners.json`, `schema` 1, read only) to that
+  account's, today, on the finished day and in the week: the console opens no
+  account in a forwarder. A launch in which an account was opened ("choose a
+  user at launch") is the console's to count and is left out, so nothing
+  counts twice. The console's total, `homebrew_s` and the limits do not
+  change, and a day already published is not published again. The file is read
+  with each read of the play log; absent, unreadable, of a newer schema, or
+  still changing after three tries, the accounts have the console's own
+  figures alone and `agent.log` says why (module `owners`). See
+  `modules/playguard/sync/sync_owners.h` and `playlog_owner_days`.
 - Publishes the icon of the game played when the broker does not have it
   yet and the Boréale homebrews' shared icon cache on the SD card does
   (`config/boreale/cache/icons/`, boreale-link's `bl_cache`), streamed from

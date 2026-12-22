@@ -62,7 +62,8 @@ change this model, and the next state says so.
 ## What is not the console's
 
 Timer arithmetic, titles, icons and accounts are simplified: one console in
-UTC, no account events, no icon cache. TLS and the checks thread (versions,
+UTC, no account events (an account has the time of the homebrews given to it in
+`homebrew_owners.json` alone), no icon cache. TLS and the checks thread (versions,
 clock) are off (`check_versions=0` in `agent.conf`); `bl_tls` has no `ssl`
 service here. The made-up SD card is as fast as a disk. Names, ids and numbers
 are fictional.

@@ -222,6 +222,64 @@ size_t playlog_account_days(const PlayLogEvent *events, size_t n, uint64_t now, 
     return count;
 }
 
+// The launches in which no account was opened, without their account events
+// (at most `n` out). A launch is taken whole: an account picked a moment
+// after the start is the one that plays, and one picked in a launch stays
+// open until the next (playlog_for_account).
+static size_t without_account(const PlayLogEvent *events, size_t n, PlayLogEvent *out)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < n;) {
+        // The launch: this event and what follows, up to the next Launch.
+        size_t end = i;
+        bool picked = false;
+        do {
+            const PlayLogEvent *e = &events[end++];
+            picked |= e->kind == PlayLogEv_AccountOpen && (e->uid[0] || e->uid[1]);
+        } while (end < n && events[end].kind != PlayLogEv_Launch);
+        // Its Launch is kept in any case: it ends what was played before.
+        for (size_t k = i; k < end; k++) {
+            const uint8_t kind = events[k].kind;
+            if (kind == PlayLogEv_AccountOpen || kind == PlayLogEv_AccountClose) continue;
+            if (!picked || kind == PlayLogEv_Launch) out[count++] = events[k];
+        }
+        i = end;
+    }
+    return count;
+}
+
+size_t playlog_owner_days(const PlayLogEvent *events, size_t n, uint64_t now, const uint64_t day_starts[7],
+                          const PlayLogOwners *owners, PlayLogEvent *scratch, PlayLogTotal *totals, size_t totals_max,
+                          PlayLogAccountDays *out, size_t count, size_t max)
+{
+    if (!owners || !owners->n) return count;
+    const size_t m = without_account(events, n, scratch);
+    const size_t t = playlog_fold_days(scratch, m, now, day_starts, totals, totals_max);
+    return playlog_owner_add(owners, totals, t, out, count, max);
+}
+
+size_t playlog_owner_add(const PlayLogOwners *owners, const PlayLogTotal *totals, size_t n_totals,
+                         PlayLogAccountDays *out, size_t count, size_t max)
+{
+    for (size_t i = 0; owners && i < n_totals; i++) {
+        size_t o = 0;
+        while (o < owners->n && owners->ids[o] != totals[i].app_id) o++;
+        if (o == owners->n || !totals[i].week_s) continue;
+        const uint64_t *uid = owners->accounts[owners->who[o]];
+        size_t a = 0;
+        while (a < count && (out[a].uid[0] != uid[0] || out[a].uid[1] != uid[1])) a++;
+        if (a == count) {
+            if (count == max) continue;
+            memset(&out[count], 0, sizeof(out[count]));
+            out[count].uid[0] = uid[0];
+            out[count].uid[1] = uid[1];
+            count++;
+        }
+        for (int k = 0; k < 7; k++) out[a].day_s[k] += totals[i].day_s[k];
+    }
+    return count;
+}
+
 void playlog_fold_hours(const PlayLogEvent *events, size_t n, uint64_t now,
                         const uint64_t day_starts[7], PlayLogHours *out)
 {

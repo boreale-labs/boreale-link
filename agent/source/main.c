@@ -15,7 +15,8 @@
 // (core/nand_key.h): nro_state.txt (what PlayGuard last saved: records,
 // read-only) and names.txt, and, written here, agent_state.txt (the records of
 // what the agent changed) and agent_events.log (its orders, imported into
-// PlayGuard's history); logs/reports/report_*.txt (reports asked for, named
+// PlayGuard's history); one folder up, homebrew_owners.json (which account
+// plays each homebrew, read only); logs/reports/report_*.txt (reports asked for, named
 // and pruned as PlayGuard's).
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include <errno.h>
@@ -58,6 +59,7 @@
 #include "sync_state.h"
 #include "sync_system.h"
 #include "sync_notices.h"
+#include "sync_owners.h"
 #include "sync_rules.h"
 #include "sync_seen.h"
 #include "sync_titles.h"
@@ -92,6 +94,7 @@
 static char g_system_dir[64];
 static char NRO_STATE[96], AGENT_STATE[96], AGENT_EVENTS[96], NAMES[96], INTEGRATION[96], AGENT_WATCHDOG[96];
 static char ICONS[96], AGENT_ICONS[96], TITLES[96];
+static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
 static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96];   // the local rules: PlayGuard's, and the agent's record
 static bool g_emummc;
 
@@ -458,6 +461,7 @@ static void system_paths(void)
     snprintf(ICONS, sizeof(ICONS), "%s/sync/icons.txt", g_system_dir);
     snprintf(AGENT_ICONS, sizeof(AGENT_ICONS), "%s/sync/agent_icons.txt", g_system_dir);
     snprintf(TITLES, sizeof(TITLES), "%s/sync/titles.txt", g_system_dir);
+    snprintf(OWNERS_JSON, sizeof(OWNERS_JSON), "%s/homebrew_owners.json", g_system_dir);
     snprintf(RULES_JSON, sizeof(RULES_JSON), "%s/rules.json", g_system_dir);
     snprintf(RULES_STATE, sizeof(RULES_STATE), "%s/sync/rules_state.txt", g_system_dir);
     snprintf(WEEK_LEDGER, sizeof(WEEK_LEDGER), "%s/sync/week_ledger.txt", g_system_dir);
@@ -738,16 +742,90 @@ static void load_titles(void)
     sync_titles_parse(&g_titles, g_text, n);
 }
 
+// Which account plays each homebrew (sync_owners.h): PlayGuard's
+// homebrew_owners.json, read with each read of the play log. Nobody when it is
+// absent, unreadable, of a newer schema, or still changing after a few tries:
+// the accounts then have the console's own figures alone.
+static PlayLogOwners g_owners;
+
+#define OWNERS_TRIES    3
+#define OWNERS_RETRY_NS 50000000ULL   // PlayGuard puts its new file in place of the old one: a moment
+#define OWNERS_TOKENS   1024          // four a title: more than g_text holds
+
+// NULL when read, else why not. `*again`: another try may do better.
+static const char *owners_read_once(bool *absent, bool *again)
+{
+    struct stat a, b;
+    *absent = false;
+    *again = true;
+    memset(&g_owners, 0, sizeof(g_owners));
+    if (stat(OWNERS_JSON, &a) != 0) {
+        *absent = true;
+        return "absent";
+    }
+    if (a.st_size >= (off_t)sizeof(g_text)) {
+        *again = false;
+        return "too long";
+    }
+    const size_t n = read_file(OWNERS_JSON, g_text, sizeof(g_text));
+    if (stat(OWNERS_JSON, &b) != 0 || a.st_size != b.st_size || a.st_mtime != b.st_mtime || (off_t)n != b.st_size)
+        return "changed while it was read";
+    // From the heap, and given back before the play log asks for far more.
+    BlJTok *toks = malloc(OWNERS_TOKENS * sizeof(*toks));
+    if (!toks) return "not read (out of memory)";
+    const SyncOwnersStatus st = sync_owners_parse(&g_owners, g_text, n, toks, OWNERS_TOKENS);
+    free(toks);
+    *again = st == SyncOwners_Unreadable;
+    switch (st) {
+    case SyncOwners_Read:    return NULL;
+    case SyncOwners_Newer:   return "of a newer schema";
+    case SyncOwners_TooLong: return "too long";
+    default:                 return "unreadable";
+    }
+}
+
+static void load_owners(void)
+{
+    static const char *last = "";         // what the journal said last: told again only when it changes
+    static unsigned last_n, last_skipped;
+    static bool had;                      // the last read found owners
+    const char *why = NULL;
+    bool absent = false, again = false;
+    for (int i = 0; i < OWNERS_TRIES; i++) {
+        if (i) svcSleepThread(OWNERS_RETRY_NS);
+        why = owners_read_once(&absent, &again);
+        // No file is the usual case; one that was there a moment ago may be being replaced.
+        if (!why || !again || (absent && !had)) break;
+        ALOG(BL_LOG_VERBOSE, "owners", "homebrew_owners.json %s (try %d/%d)", why, i + 1, OWNERS_TRIES);
+    }
+    had = !why;
+    const bool news = why != last || g_owners.n != last_n || g_owners.skipped != last_skipped;
+    if (why && !absent)
+        ALOG(news ? BL_LOG_WARN : BL_LOG_VERBOSE, "owners", "homebrew_owners.json %s: no homebrew counted for an account", why);
+    else if (why)
+        ALOG(news ? BL_LOG_INFO : BL_LOG_VERBOSE, "owners", "no homebrew_owners.json: no homebrew counted for an account");
+    else
+        ALOG(news ? BL_LOG_INFO : BL_LOG_VERBOSE, "owners", "%u homebrew(s) counted for %u account(s)", (unsigned)g_owners.n,
+             (unsigned)g_owners.n_accounts);
+    if (g_owners.skipped)
+        ALOG(news ? BL_LOG_WARN : BL_LOG_VERBOSE, "owners", "%u entry(ies) of homebrew_owners.json left out", (unsigned)g_owners.skipped);
+    last = why;
+    last_n = g_owners.n;
+    last_skipped = g_owners.skipped;
+}
+
 static void read_activity(uint64_t now_ms, bool force)
 {
     if (!force && g_activity_at && now_ms - g_activity_at < ACTIVITY_EVERY_MS) return;
     g_activity_at = now_ms;
     u64 now = 0;
     Result rc = 0;
+    const char *was = phase("homebrew_owners.json (SD card)");
+    load_owners();
+    phase("the play log (pdm)");
     const uint64_t t0 = bl_now_ms();
-    const char *was = phase("the play log (pdm)");
     g_n_totals = playstats_days(g_totals, PLAYSTATS_MAX, &now, g_day_wday, &g_playing, &g_playing_since, &g_waiting,
-                                g_accounts, PLAYSTATS_MAX_ACCOUNTS, &g_n_accounts, &rc);
+                                &g_owners, g_accounts, PLAYSTATS_MAX_ACCOUNTS, &g_n_accounts, &rc);
     phase(was);
     g_activity_ok = R_SUCCEEDED(rc);
     const uint64_t t1 = bl_now_ms();

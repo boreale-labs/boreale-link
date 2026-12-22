@@ -99,10 +99,12 @@ bool playstats_cancelled(void);
 // Returns how many totals were written to `out`; *rc says why none.
 // `accounts`: each user account's time per day (playlog_account_days), at
 // most `max_accounts`, their number in *n_accounts; none when the room to
-// work it out was missing (*n_accounts = SIZE_MAX: not known).
+// work it out was missing (*n_accounts = SIZE_MAX: not known). `owners` (may
+// be NULL): the homebrews given to an account, their time added to its own
+// (playlog_owner_days); the totals per game never change with it.
 size_t playstats_days(PlayLogTotal *out, size_t max, u64 *now, u8 day_wday[7], u64 *playing,
-                      u64 *playing_since, u64 *waiting, PlayLogAccountDays *accounts, size_t max_accounts,
-                      size_t *n_accounts, Result *rc);
+                      u64 *playing_since, u64 *waiting, const PlayLogOwners *owners, PlayLogAccountDays *accounts,
+                      size_t max_accounts, size_t *n_accounts, Result *rc);
 
 // What is in front now, from the newest events of the play log only (a few
 // dozen, pdm:qry): the application with the focus since when, else the one
