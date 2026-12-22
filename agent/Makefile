@@ -13,6 +13,11 @@
 # AGENT_BUILD: the full build, what tells two builds of one version apart: a
 # dev suffix, a commit (the app passes its own; "1.4.0-dev.5+a1b2c3d"). Without
 # it, the commit of this library's checkout, "" when there is none (an archive).
+# AGENT_SOURCE: whose numbers AGENT_VERSION follows: boreale-link for a build of
+# this repository, the app's module id (playguard, playshelf) for one an app
+# compiles with its own version. AGENT_CHANNEL: release, main, pr or commit. Both
+# are the words of version.txt (boreale-kit), published in the system document;
+# left out, they are unknown (null) and nobody compares the version.
 
 # TOPDIR: this folder, in both passes (the second runs from build/).
 TOPDIR      ?= $(CURDIR)
@@ -26,7 +31,10 @@ APP_JSON    := $(TOPDIR)/boreale-link.json
 
 AGENT_VERSION ?= 0.0.0
 AGENT_BUILD ?= $(shell git -C $(TOPDIR)/.. rev-parse --short=9 HEAD 2>/dev/null)
-EXTRA_CFLAGS := -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$(AGENT_BUILD)\"
+AGENT_SOURCE ?=
+AGENT_CHANNEL ?=
+EXTRA_CFLAGS := -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$(AGENT_BUILD)\" \
+                -DAGENT_SOURCE=\"$(AGENT_SOURCE)\" -DAGENT_CHANNEL=\"$(AGENT_CHANNEL)\"
 
 CFILES      := main.c agent_core.c agent_ipc.c agent_relay.c \
                pctl_ops.c pctl_dump.c pure.c fw_compat.c rescue.c write_guard.c time_ops.c calendar.c local_time.c sysinfo.c sys_platform.c \

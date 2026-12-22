@@ -1,6 +1,6 @@
 // bl_latest — what the console runs on, as the agent last saw it: the newest
-// Atmosphère, hekate, sys-patch and Nintendo firmware, the newest release of
-// the Home Assistant integration, and how far the console's clocks are from
+// Atmosphère, hekate, sys-patch and Nintendo firmware, the newest releases of
+// the Home Assistant integration and of the agent itself, and how far the console's clocks are from
 // a time server. sd:/config/boreale/latest.conf, written by the agent only;
 // the homebrews read it to show an update or a clock that drifted without
 // asking the network themselves.
@@ -12,6 +12,7 @@
 //     firmware=23.0.1
 //     syspatch=1.6.3.0
 //     integration=0.9.0           boreale-ha
+//     agent=0.4.0                 boreale-link, the agent's own releases
 //     clock_checked=1792000000    when the clocks were compared, 0 never
 //     clock_network=-2            seconds the network clock is ahead of the server
 //     clock_user=0                the same for the user clock
@@ -55,6 +56,7 @@ typedef struct {
     char     firmware[BL_LATEST_VER_MAX];
     char     syspatch[BL_LATEST_VER_MAX];
     char     integration[BL_LATEST_VER_MAX];
+    char     agent[BL_LATEST_VER_MAX];      // this library's releases, which carry the agent
     int64_t  checked;                       // 0 never
     int64_t  clock_checked;                 // 0 never: then the drifts below mean nothing
     int32_t  clock_network;

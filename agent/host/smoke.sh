@@ -92,6 +92,7 @@ check "PlayGuard's state: the week's limits" "$WORK/topics" "^$BASE/playguard/st
 check "PlayGuard's state: what is played" "$WORK/topics" "^$BASE/playguard/state [01] .*\"now_playing\":\{\"app_id\":\"0100AAAA00001000\""
 check "PlayGuard's activity: today's game" "$WORK/topics" "^$BASE/playguard/activity [01] .*\"per_app\":\[\{\"app_id\":\"0100AAAA00001000\",\"s\":1800"
 check "the system document names the agent" "$WORK/topics" "^$BASE/system [01] .*\"agent\":\"0.0.0"
+check "it says whose numbers its version follows, and its channel" "$WORK/topics" "^$BASE/system [01] .*\"agent_source\":\"boreale-link\",\"agent_channel\":\"commit\""
 check "the notices document" "$WORK/topics" "^$BASE/notices [01] \{\"schema\":1"
 check "Home Assistant's discovery" "$WORK/discovery" '^homeassistant/device/boreale_a1b2c3d4/config '
 
@@ -121,6 +122,9 @@ tail -n 3 "$WORK/topics" | grep -q "^$BASE/availability [01] offline" && echo "o
 # The console id made from the NAND: the same SD card, but set:sys answers. The
 # agent leaves the stored id behind and publishes it as the former one.
 NEWID=1b9c9103
+# The versions check on, with a reading taken just now: published, and nothing is asked of the network.
+printf 'schema=1\ncheck_versions=1\ncheck_clock=0\nlog_level=verbose\n' > "$SD/config/boreale/agent.conf"
+printf 'schema=1\nchecked=%s\nagent=0.4.0\n' "$(date +%s)" > "$SD/config/boreale/latest.conf"
 mkfifo "$WORK/in2"
 exec 4<>"$WORK/in2"
 BL_FAKE_MII_AUTHOR=000102030405060708090a0b0c0d0e0f "$BIN" "$WORK/console" "$WORK/console.init" < "$WORK/in2" > "$WORK/agent2.out" 2>&1 &
@@ -129,6 +133,7 @@ PIDS+=($AGENT2)
 check "the agent starts again, set:sys readable" "$WORK/agent2.out" '^READY$'
 check "the console is now under its NAND id" "$WORK/topics" "^boreale/$NEWID/availability [01] online"
 check "the system document names the NAND as the id's source" "$WORK/topics" "^boreale/$NEWID/system [01] .*\"identity\":\{\"id_source\":\"nand\",\"former_id\":\"$ID\"\}"
+check "the system document tells the agent's newest release" "$WORK/topics" "^boreale/$NEWID/system [01] .*\"latest\":\{[^}]*\"agent\":\"0\.4\.0\"\}" 90
 grep -q "^console_id=$ID\$" "$SD/config/boreale/link.conf" && echo "ok   link.conf is left as it was" || { echo "FAIL link.conf was rewritten"; FAILED=1; }
 printf 'crash\n' >&4
 wait "$AGENT2" 2>/dev/null || true

@@ -18,7 +18,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `source/bl_jread.{h,c}` | A JSON reader without allocation: the text cut into tokens kept in the caller's array, strings unescaped, the members a version does not know copied as written. |
 | `source/bl_notices.{h,c}` | `sd:/config/boreale/notices/<module>.json`, the shared bell: each homebrew's notices (to do, going on, failed, for information), already written in the console's language, each with a route that opens its homebrew at a screen (`--open=<route>`). |
 | `source/bl_updates.{h,c}` | `sd:/config/boreale/updates.conf`, the newest release of each homebrew as the last update check found it: one homebrew checks for all, at most once a day. |
-| `source/bl_latest.{h,c}` | `sd:/config/boreale/latest.conf`, what the console runs on as the agent last saw it: the newest Atmosphère, hekate, sys-patch, Nintendo firmware and Home Assistant integration, and how far the network and user clocks are from a time server. Also reads a version out of a release tag, a redirect and switchbrew's table. |
+| `source/bl_latest.{h,c}` | `sd:/config/boreale/latest.conf`, what the console runs on as the agent last saw it: the newest Atmosphère, hekate, sys-patch, Nintendo firmware, Home Assistant integration and agent (`agent=`, this library's releases), and how far the network and user clocks are from a time server. Also reads a version out of a release tag, a redirect and switchbrew's table. |
 | `source/bl_agent_conf.{h,c}` | `sd:/config/boreale/agent.conf`, the agent's own settings: `check_versions`, `check_clock` (both on by default), `ntp_server`, and the journal's `log_level`, `log_max_kb`, `log_keep_files` (`schema` 2), with setters for a settings screen. |
 | `source/bl_trace.{h,c}` | How the transport (net, TLS, MQTT, session, HTTP, NTP) and the console readers write to the caller's journal: `BL_TRACE(level, module, fmt, …)` hands one line to the sink the caller installed (`bl_trace_set`, `bl_trace_level_set`); no sink or a level over the threshold is one integer comparison, before any argument is evaluated. Host-tested (`tests/log`). `bl_trace_fail_level` says a failure that keeps coming back once, `bl_trace_sm_hint` what a refusal of the service manager means. |
 | `source/bl_log.{h,c}` | The journal's line format (`HH:MM:SS.mmm L module text`) and its reader (older lines still read), the levels and the zero-cost test before formatting, the write buffer, and the size-rotated file (`agent.log`, `.1` … `.N`). Host-tested (`tests/log`). |
@@ -222,7 +222,10 @@ redirects to the newest tag: no API, no rate limit) and switchbrew's
 what was known and tries again after 10 minutes, doubling up to 2 hours. The
 result is `sd:/config/boreale/latest.conf` (`bl_latest`, a `bl_kv` file with a
 `schema`), read by the homebrews, and the `latest` and `clock` objects of the
-`system` document for Home Assistant. `clock_network` and `clock_user` are the
+`system` document for Home Assistant. The newest agent (`latest.agent`) compares
+with the one running only when `versions.agent_source` is `boreale-link`:
+[the agent's README](../agent/README.md#which-agent-runs-and-whether-there-is-a-newer-one)
+has the whole contract. `clock_network` and `clock_user` are the
 seconds the console's clock is ahead of the server's (negative: behind), to the
 second, which is all SNTP's whole seconds give. A clock that cannot be read is
 published null (`network_drift_s`, `user_drift_s`) with its Result in
