@@ -258,8 +258,8 @@ static bool played_totals(void *ctx, u64 app_id, GameStat *g)
 }
 
 size_t playstats_days(PlayLogTotal *out, size_t max, u64 *now, u8 day_wday[7], u64 *playing,
-                      u64 *playing_since, u64 *waiting, PlayLogAccountDays *accounts, size_t max_accounts,
-                      size_t *n_accounts, Result *rc_out)
+                      u64 *playing_since, u64 *waiting, const PlayLogOwners *owners, PlayLogAccountDays *accounts,
+                      size_t max_accounts, size_t *n_accounts, Result *rc_out)
 {
     *n_accounts = SIZE_MAX;
     *now = 0;
@@ -289,9 +289,15 @@ size_t playstats_days(PlayLogTotal *out, size_t max, u64 *now, u8 day_wday[7], u
         // folded into `totals` (`out` is the caller's).
         PlayLogEvent *scratch = count ? malloc(count * sizeof(*scratch)) : NULL;
         PlayLogTotal *totals = malloc(PLAYSTATS_MAX * sizeof(*totals));
-        if (totals && (scratch || !count))
-            *n_accounts = playlog_account_days(events, count, *now, day_starts, scratch, totals, PLAYSTATS_MAX,
-                                               accounts, max_accounts);
+        if (totals && (scratch || !count)) {
+            const size_t opened = playlog_account_days(events, count, *now, day_starts, scratch, totals, PLAYSTATS_MAX,
+                                                       accounts, max_accounts);
+            // The homebrews given to an account, in the same buffers.
+            *n_accounts = playlog_owner_days(events, count, *now, day_starts, owners, scratch, totals, PLAYSTATS_MAX,
+                                             accounts, opened, max_accounts);
+            BL_TRACE(BL_LOG_VERBOSE, "pdm", "accounts: %u opened in the log, %u with their homebrews", (unsigned)opened,
+                     (unsigned)*n_accounts);
+        }
         free(scratch);
         free(totals);
         u64 waiting_id = 0;

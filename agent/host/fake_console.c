@@ -436,7 +436,8 @@ Result playstats_front(u64 *playing, u64 *since, u64 *waiting)
 }
 
 size_t playstats_days(PlayLogTotal *out, size_t max, u64 *now, u8 day_wday[7], u64 *playing, u64 *playing_since,
-                      u64 *waiting, PlayLogAccountDays *accounts, size_t max_accounts, size_t *n_accounts, Result *rc)
+                      u64 *waiting, const PlayLogOwners *owners, PlayLogAccountDays *accounts, size_t max_accounts,
+                      size_t *n_accounts, Result *rc)
 {
     pthread_mutex_lock(&M.lock);
     model_init();
@@ -457,8 +458,8 @@ size_t playstats_days(PlayLogTotal *out, size_t max, u64 *now, u8 day_wday[7], u
     if (playing) *playing = M.playing;
     if (playing_since) *playing_since = M.playing_since;
     if (waiting) *waiting = M.waiting;
-    if (n_accounts) *n_accounts = 0;
-    (void)accounts; (void)max_accounts;
+    // The made-up games are played with no account open: only the owners' have one.
+    if (n_accounts) *n_accounts = playlog_owner_add(owners, out, n, accounts, 0, max_accounts);
     if (rc) *rc = 0;
     pthread_mutex_unlock(&M.lock);
     return n;

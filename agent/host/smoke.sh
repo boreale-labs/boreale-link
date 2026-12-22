@@ -75,7 +75,14 @@ mkdir -p "$SD/config/playguard/nand/sysmmc/sync"
 printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$SD/config/playguard/nand/sysmmc/sync/nro_state.txt"
 printf 'schema=1\npolicy=auto\n' > "$SD/config/playguard/sync.conf"
 
-printf 'game 0100aaaa00001000 1800\nspent 1800\nplaying 0100aaaa00001000\n' > "$WORK/console.init"
+# A homebrew given to an account in PlayGuard, in the file of a newer one: read as none, left as it is.
+BREW=05000000000000AB
+OWNER=00112233445566778899AABBCCDDEEFF
+printf '{\n  "schema": 2,\n  "titles": {\n    "%s": {\n      "account": "%s"\n    }\n  }\n}\n' $BREW $OWNER \
+    > "$SD/config/playguard/nand/sysmmc/homebrew_owners.json"
+cp "$SD/config/playguard/nand/sysmmc/homebrew_owners.json" "$WORK/owners.before"
+
+printf 'game 0100aaaa00001000 1800\ngame '$BREW' 600\nspent 1800\nplaying 0100aaaa00001000\n' > "$WORK/console.init"
 mkfifo "$WORK/in"
 exec 3<>"$WORK/in"
 "$BIN" "$WORK/console" "$WORK/console.init" < "$WORK/in" > "$WORK/agent.out" 2>&1 &
@@ -91,6 +98,8 @@ check "capabilities name both homebrews" "$WORK/topics" "^$BASE/capabilities [01
 check "PlayGuard's state: the week's limits" "$WORK/topics" "^$BASE/playguard/state [01] .*\"limits_min\":\[120,120,120,120,120,120,120\]"
 check "PlayGuard's state: what is played" "$WORK/topics" "^$BASE/playguard/state [01] .*\"now_playing\":\{\"app_id\":\"0100AAAA00001000\""
 check "PlayGuard's activity: today's game" "$WORK/topics" "^$BASE/playguard/activity [01] .*\"per_app\":\[\{\"app_id\":\"0100AAAA00001000\",\"s\":1800"
+check "owners of a newer schema: the console's own figures" "$WORK/topics" "^$BASE/playguard/activity [01] .*\"total_s\":2400,.*\"homebrew_s\":600,.*\"per_account\":\[\]"
+cmp -s "$WORK/owners.before" "$SD/config/playguard/nand/sysmmc/homebrew_owners.json" && echo "ok   the owners' file is left as it was" || { echo "FAIL the owners' file was rewritten"; FAILED=1; }
 check "the system document names the agent" "$WORK/topics" "^$BASE/system [01] .*\"agent\":\"0.0.0"
 check "it says whose numbers its version follows, and its channel" "$WORK/topics" "^$BASE/system [01] .*\"agent_source\":\"boreale-link\",\"agent_channel\":\"commit\""
 check "the notices document" "$WORK/topics" "^$BASE/notices [01] \{\"schema\":1"
@@ -134,6 +143,8 @@ NEWID=1b9c9103
 # The versions check on, with a reading taken just now: published, and nothing is asked of the network.
 printf 'schema=1\ncheck_versions=1\ncheck_clock=0\nlog_level=verbose\n' > "$SD/config/boreale/agent.conf"
 printf 'schema=1\nchecked=%s\nagent=0.4.0\n' "$(date +%s)" > "$SD/config/boreale/latest.conf"
+# The same owners, in a schema this agent reads.
+sed -i 's/"schema": 2/"schema": 1/' "$SD/config/playguard/nand/sysmmc/homebrew_owners.json"
 mkfifo "$WORK/in2"
 exec 4<>"$WORK/in2"
 BL_FAKE_MII_AUTHOR=000102030405060708090a0b0c0d0e0f "$BIN" "$WORK/console" "$WORK/console.init" < "$WORK/in2" > "$WORK/agent2.out" 2>&1 &
@@ -141,6 +152,7 @@ AGENT2=$!
 PIDS+=($AGENT2)
 check "the agent starts again, set:sys readable" "$WORK/agent2.out" '^READY$'
 check "the console is now under its NAND id" "$WORK/topics" "^boreale/$NEWID/availability [01] online"
+check "the homebrew's time is its account's, the console's total unchanged" "$WORK/topics" "^boreale/$NEWID/playguard/activity [01] .*\"total_s\":2400,.*\"homebrew_s\":600,.*\"per_account\":\[\{\"uid\":\"$OWNER\",\"s\":600,\"min\":10\}\]"
 check "the system document names the NAND as the id's source" "$WORK/topics" "^boreale/$NEWID/system [01] .*\"identity\":\{\"id_source\":\"nand\",\"former_id\":\"$ID\"\}"
 check "the system document tells the agent's newest release" "$WORK/topics" "^boreale/$NEWID/system [01] .*\"latest\":\{[^}]*\"agent\":\"0\.4\.0\"\}" 90
 grep -q "^console_id=$ID\$" "$SD/config/boreale/link.conf" && echo "ok   link.conf is left as it was" || { echo "FAIL link.conf was rewritten"; FAILED=1; }
@@ -150,6 +162,8 @@ exec 4>&-
 
 # The journal at its most detailed, over both runs: neither the broker's address nor either id.
 cat "$SD"/config/boreale/agent.log* > "$WORK/journal"
+check "the journal says whose homebrews are counted" "$WORK/journal" " I owners 1 homebrew\(s\) counted for 1 account\(s\)" 1
+if grep -q "$OWNER" "$WORK/journal"; then echo "FAIL the journal names an account"; FAILED=1; else echo "ok   the journal names no account"; fi
 check "the journal says the link started, the broker hidden" "$WORK/journal" " I link started \(<broker>:$PORT, tcp\)" 1
 check "the journal names topics, the id hidden" "$WORK/journal" " V mqtt publish boreale/<id>/" 1
 if grep -nEi "127\.0\.0\.1|$ID|$NEWID" "$WORK/journal" | head -n 5 | grep .; then

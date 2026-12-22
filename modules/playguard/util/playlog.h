@@ -116,6 +116,35 @@ size_t playlog_account_days(const PlayLogEvent *events, size_t n, uint64_t now, 
                             PlayLogEvent *scratch, PlayLogTotal *totals, size_t totals_max,
                             PlayLogAccountDays *out, size_t max);
 
+// Which account plays a homebrew, as a parent said it in PlayGuard
+// (homebrew_owners.json, sync_owners.h): the console opens no account in a
+// forwarder, unless it asks for one at launch.
+#define PLAYLOG_OWNED_MAX  192   // more titles than the agent's text buffer holds
+#define PLAYLOG_OWNERS_MAX 8     // as many accounts as the console has
+typedef struct {
+    uint16_t n;
+    uint16_t skipped;                          // entries left out (no title, no account, no room)
+    uint8_t  n_accounts;
+    uint8_t  who[PLAYLOG_OWNED_MAX];           // ids[i] is accounts[who[i]]'s
+    uint64_t ids[PLAYLOG_OWNED_MAX];
+    uint64_t accounts[PLAYLOG_OWNERS_MAX][2];
+} PlayLogOwners;
+
+// Adds each owned homebrew's time to its account's in `out`, which holds the
+// `count` accounts playlog_account_days() found; an account with no line yet
+// gets one while there is room (`max`). A launch in which any account was
+// opened is left out: playlog_account_days() has counted it already, for the
+// account that was picked. So no second is counted twice, whatever the file
+// says. `scratch` and `totals` as above; `owners` may be NULL (nothing to
+// add). Returns the number of accounts in `out`.
+size_t playlog_owner_days(const PlayLogEvent *events, size_t n, uint64_t now, const uint64_t day_starts[7],
+                          const PlayLogOwners *owners, PlayLogEvent *scratch, PlayLogTotal *totals, size_t totals_max,
+                          PlayLogAccountDays *out, size_t count, size_t max);
+
+// The second half of it: `totals`, time played with no account open, given to the owners.
+size_t playlog_owner_add(const PlayLogOwners *owners, const PlayLogTotal *totals, size_t n_totals,
+                         PlayLogAccountDays *out, size_t count, size_t max);
+
 #ifdef __cplusplus
 }
 #endif
