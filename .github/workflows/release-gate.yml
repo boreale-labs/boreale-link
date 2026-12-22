@@ -1,0 +1,29 @@
+name: release-gate
+
+# The commit status `release-ready`: pending on a release pull request
+# (release-please's) until it carries the `release-ready` label, green on any other
+# one. It blocks a merge only where main's ruleset requires it. A workflow of its
+# own, so a label rebuilds nothing.
+#
+# No check of the pins here: this library has no submodule, and the one commit it
+# names, boreale-kit's (agent/KIT_REF), need not be a release. The kit's own release
+# asks for a tag of this library: asking for one of the kit in turn would block both.
+on:
+  pull_request:
+    types: [ opened, reopened, synchronize, labeled, unlabeled ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  release-gate:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - uses: boreale-labs/.github/.github/actions/release-gate@4d54434b6147c3b9073f744654766576316976db

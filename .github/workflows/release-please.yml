@@ -5,14 +5,22 @@ name: release-please
 # Merging that PR creates the vX.Y.Z tag and the GitHub release, as a
 # pre-release; agent-release.yml then attaches the agent and the probe to it and
 # publishes it. The homebrews take this library as a submodule pinned on such a tag.
+#
+# By hand on another branch, or with "dry-run", it only writes in the run's
+# summary what it would do with that branch's configuration.
 on:
   push:
     branches: [ main ]
-  # Re-run by hand, e.g. after editing a merged PR's release notes.
   workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Only say what it would do (always so on another branch than main)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  pull-requests: read   # the dry run's; the rest is done with the release app's token
 
 jobs:
   release-please:
@@ -22,34 +30,20 @@ jobs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      # A token of the release GitHub App, not GITHUB_TOKEN: the app is on the
-      # tag ruleset's bypass list (GITHUB_TOKEN cannot create the vX.Y.Z tag),
-      # and its pushes to the release PR trigger the required checks. Without the
-      # app (not set up yet), nothing is released.
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app-token
-        if: vars.RELEASE_APP_CLIENT_ID != '' || vars.RELEASE_APP_ID != ''
-        with:
-          client-id: ${{ vars.RELEASE_APP_CLIENT_ID || vars.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
-      - uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+      # Shared by the repositories of the organisation: the release app's token,
+      # a second try after a failure, an error when the app is missing.
+      - uses: boreale-labs/.github/.github/actions/release-please@4d54434b6147c3b9073f744654766576316976db
         id: release
-        if: vars.RELEASE_APP_CLIENT_ID != '' || vars.RELEASE_APP_ID != ''
         with:
-          token: ${{ steps.app-token.outputs.token }}
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-      # A pre-release until its files are attached: releases/latest, which the
-      # homebrews read the agent's manifest from, stays on the previous release
-      # meanwhile, and on it should the build fail. release-please already makes
-      # a 0.x release so ("prerelease" in its config); this covers the others.
-      - name: The release a pre-release until its files are there
-        if: steps.release.outputs.release_created == 'true'
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.release.outputs.tag_name }}
-        run: gh release edit "$TAG" --prerelease
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          target-branch: ${{ github.ref_name }}
+          dry-run: ${{ inputs.dry-run || github.ref != 'refs/heads/main' }}
+          # Until its files are attached: releases/latest, which the homebrews read
+          # the agent's manifest from, stays on the previous release meanwhile, and
+          # on it should the build fail. release-please already makes a 0.x release
+          # so ("prerelease" in its config); this covers the others.
+          prerelease: "true"
 
   assets:
     needs: release-please
