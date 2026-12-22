@@ -8,12 +8,17 @@
 # It links boreale-link's modules (../modules/playguard) and the kit's console
 # helpers (boreale-kit's source/core), like the agent: the kit sits beside this
 # library (KIT, or the commit agent/KIT_REF names when CI fetches it).
+#
+# PROBE_VERSION: the version alone (the NACP's, which holds 15 characters).
+# PROBE_BUILD: the full build ("0.4.0-main+a1b2c3d"), on the screen, in the log
+# and in the report; the version when it is not given.
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
 endif
 
 PLATFORM      ?= switch
 PROBE_VERSION ?= 0.0.0
+PROBE_BUILD   ?= $(PROBE_VERSION)
 KIT           ?= ../../boreale-kit/source
 LINK          := ..
 PG            := ../modules/playguard
@@ -49,7 +54,7 @@ endif
 BUILD   := build/$(PLATFORM)
 OFILES  := $(addprefix $(BUILD)/,$(CFILES:.c=.o))
 CFLAGS  := -g -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections $(ARCH) -std=gnu11 $(DEFS) \
-           -I$(SDK)/include -I$(PORTLIB)/include $(INCLUDES) -DPROBE_VERSION=\"$(PROBE_VERSION)\"
+           -I$(SDK)/include -I$(PORTLIB)/include $(INCLUDES) -DPROBE_VERSION=\"$(PROBE_BUILD)\"
 LDFLAGS := -specs=$(SDK)/switch.specs -g $(ARCH) -Wl,--gc-sections
 LIBS    := -lz -lnx -lm
 

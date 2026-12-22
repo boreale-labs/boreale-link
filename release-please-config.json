@@ -20,6 +20,7 @@
     { "type": "test", "section": "🧪 Tests" },
     { "type": "docs", "section": "📚 Documentation" }
   ],
+  "prerelease": true,
   "bump-minor-pre-major": true,
   "bump-patch-for-minor-pre-major": false,
   "packages": {

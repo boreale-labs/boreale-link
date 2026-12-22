@@ -132,114 +132,16 @@ jobs:
           done
           ls -l build/switch
 
-  # The agent (agent/): the sysmodule that holds the console's one broker
-  # connection, built as a release builds it. It compiles boreale-kit's console
-  # helpers (source/core), which carries this library as a submodule and so cannot
-  # be one of ours: the kit is fetched beside it, at the commit agent/KIT_REF names
-  # (agent/README.md). The zip, the manifest and the sums are kept as artifacts.
-  agent:
+  # The agent and the console probe, built as a release builds them, each kept
+  # as an artifact named after its build (components.yml).
+  components:
     needs: changes
-    if: needs.changes.outputs.agent == 'true'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    container:
-      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: boreale-link
-      - name: The kit
-        # The commit comes from a file of the change under test: it must be a
-        # full SHA before it is fetched, and it is fetched by a plain git
-        # command, not by a checkout step driven by that file.
-        run: |
-          set -e
-          ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)
-          case "$ref" in
-            *[!0-9a-f]*|"") echo "agent/KIT_REF is not a commit SHA" >&2; exit 1 ;;
-          esac
-          [ "${#ref}" -eq 40 ] || { echo "agent/KIT_REF is not a full commit SHA" >&2; exit 1; }
-          git init -q boreale-kit
-          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
-          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
-      - name: Build the agent
-        working-directory: boreale-link/agent
-        run: |
-          set -e
-          make AGENT_VERSION=0.0.0-ci
-          AGENT_VERSION=0.0.0-ci ./dist.sh
-      - name: The agent
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: boreale-link-agent
-          path: |
-            boreale-link/agent/out/boreale-link.zip
-            boreale-link/agent/out/boreale-link.nsp
-            boreale-link/agent/out/boreale-link.json
-            boreale-link/agent/out/SHA256SUMS.txt
-          if-no-files-found: error
-
-  # The console probe (probe/): the same source built for the Switch (libnx) and
-  # for the Switch 2 (libounce, from ounce-devkit's [ounce] pacman repository,
-  # the way its Dockerfile installs it). It links boreale-kit's console helpers,
-  # fetched as for the agent. The NROs are kept as an artifact: that is how the
-  # maintainer gets them for the console test (workbench#1048).
-  probe:
-    needs: changes
-    if: needs.changes.outputs.probe == 'true'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: ${{ github.event_name == 'pull_request' }}
-      matrix:
-        platform: ${{ fromJSON(needs.changes.outputs.platforms) }}
-    container:
-      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: boreale-link
-      - name: The kit
-        # The commit comes from a file of the change under test: it must be a
-        # full SHA before it is fetched, and it is fetched by a plain git
-        # command, not by a checkout step driven by that file.
-        run: |
-          set -e
-          ref=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)
-          case "$ref" in
-            *[!0-9a-f]*|"") echo "agent/KIT_REF is not a commit SHA" >&2; exit 1 ;;
-          esac
-          [ "${#ref}" -eq 40 ] || { echo "agent/KIT_REF is not a full commit SHA" >&2; exit 1; }
-          git init -q boreale-kit
-          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
-          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
-      - name: Fetch the devkit installer (ounce-devkit)
-        if: matrix.platform == 'switch2'
-        run: |
-          set -e
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends curl ca-certificates
-          # Its install.sh at a pinned commit, checked against its hash before it runs.
-          curl -fsSL -o install.sh https://raw.githubusercontent.com/ouncebrew/ounce-devkit/707bcc9f2ce4042bd34eff03b6d3f7eb2670aa2b/install.sh
-          echo "802206c5436ff768344680d119a3e7df2318efcc86680772a98e2f770be8b922  install.sh" | sha256sum -c -
-      - name: Install the Switch 2 devkit (ounce-devkit)
-        if: matrix.platform == 'switch2'
-        # As ounce-devkit's Dockerfile does: the compiler first, then its
-        # packages. Every dkp-pacman call is retried and falls back to the cache
-        # when pkg.devkitpro.org answers 403 to the runner.
-        uses: boreale-labs/.github/.github/actions/dkp-pacman@dd583509a0bff20065575f0233003acc6e14f2a9
-        with:
-          key: switch2
-          run: |
-            dkp-pacman -Sy --noconfirm devkitA64
-            sh install.sh
-      - name: Build the probe
-        run: make -C boreale-link/probe PLATFORM=${{ matrix.platform }} PROBE_VERSION=0.0.0-ci
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: boreale-probe-${{ matrix.platform }}
-          path: boreale-link/probe/out/*.nro
-          if-no-files-found: error
+    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.probe == 'true'
+    uses: ./.github/workflows/components.yml
+    with:
+      agent: ${{ needs.changes.outputs.agent == 'true' }}
+      probe: ${{ needs.changes.outputs.probe == 'true' }}
+      platforms: ${{ needs.changes.outputs.platforms }}
 
   # The agent's own main.c on a desktop (agent/host/): a made-up console, a real
   # Mosquitto, and what the agent publishes checked on the broker. Home
@@ -284,7 +186,7 @@ jobs:
   # skipped jobs (nothing relevant in the diff) pass.
   ci-ok:
     if: always()
-    needs: [ changes, host-tests, switch, agent, probe, host-agent ]
+    needs: [ changes, host-tests, switch, components, host-agent ]
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:

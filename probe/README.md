@@ -4,7 +4,7 @@ A small homebrew that asks a console which of the system services the Boréale
 homebrews use it lets a program reach, and writes the answers to a log and a
 short report on the SD card. It opens on a list of the trials, each with a box
 to tick, shows the results as they come in and ends on a summary. It is a
-development tool, not a release: nothing here is installed by an app.
+development tool: no app installs it on its own.
 
 It is **read only**, with one exception: T20 and T21 (below) light the HOME
 button of the paired controllers and block HOME for a few seconds, and always
@@ -15,7 +15,8 @@ serial number, account name or PIN.
 
 ## The screen
 
-Copy `boreale-probe.nro` (Switch) or `boreale-probe-switch2.nro` (Switch 2) to
+Take it from the [latest release](https://github.com/boreale-labs/boreale-link/releases/latest)
+(from 0.4.0 on). Copy `boreale-probe.nro` (Switch) or `boreale-probe-switch2.nro` (Switch 2) to
 `/switch/` and start it from the album (or, on a Switch 2, from a game that
 loads NROs).
 
@@ -167,7 +168,15 @@ make -C probe                        # out/boreale-probe.nro          (libnx)
 make -C probe PLATFORM=switch2       # out/boreale-probe-switch2.nro  (libounce)
 ```
 
-CI builds both and keeps the `.nro` files as the `boreale-probe-switch` and
-`boreale-probe-switch2` artifacts. The pure part (the line writer, the result
+`PROBE_VERSION` is the version alone, `PROBE_BUILD` (optional) the full build the
+screen, the log and the report show (`0.4.0-main+a1b2c3d`). `PROBE_VERSION=1.2.0
+probe/dist.sh` then writes the manifest `out/boreale-probe.json` for the `.nro`
+files it finds in `out/`.
+
+A release of this library carries both `.nro` files and the manifest; CI keeps
+those of a pull request and of `main` as artifacts
+(`boreale-link-<version>-<ref>-<commit>-probe-switch` and `-probe-switch2`). See
+[the agent's README](../agent/README.md#release) for the names and the manifest.
+On a pull request the Switch 2 build needs the `ci-full` label. The pure part (the line writer, the result
 code names, the verdict) is `source/probe_text.c`, tested on the host
 (`tests/probe`).
