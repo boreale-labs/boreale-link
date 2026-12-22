@@ -12,21 +12,26 @@
     "Lights the HOME button of each paired controller for a few seconds. It stops by itself and an off pattern is sent at the end."
 #define ACTS_HOME \
     "Asks the system to ignore the HOME button for three 10 s windows, then gives it back. Not run on a console yet: if the program is killed inside a window, the block may last until a restart."
+#define ACTS_LINK \
+    "Takes this console off its Wi-Fi for a few minutes: no internet, no FTP, no Home Assistant. Two consoles needed, one on T22 and one on T23. "\
+    "It moves 256 MiB each way, twice, keeps nothing, then closes the link and checks that the Wi-Fi is back. Do not press HOME meanwhile."
 
 const ProbeTestInfo PROBE_TESTS[] = {
-    {"T0",  "Context: firmware, model, SD folders, how it was started",       NULL, 0,  true,  true,  false},
-    {"T1",  "Services a session opens on, and the verdict GO / NO-GO",        NULL, 2,  false, true,  false},
-    {"T2",  "Parental controls: the read commands, raw",                      NULL, 1,  false, true,  false},
-    {"T4",  "Play timer: limit, remaining time, state",                       NULL, 1,  false, true,  false},
-    {"T3",  "Play log: the newest entries",                                   NULL, 1,  false, true,  false},
-    {"T14", "Installed applications: id, name, flags",                        NULL, 2,  false, true,  false},
-    {"T12", "Cores, priorities, memory, largest block",                       NULL, 1,  false, true,  false},
-    {"T17", "Which game runs, by every source an NRO can ask",                NULL, 1,  false, true,  false},
-    {"T18", "Eight harmless supervisor calls",                                 NULL, 1,  false, true,  false},
-    {"T19", "/kaihen/plugin-status.txt and the plugins HEN lists",            NULL, 1,  false, true,  false},
-    {"T20", "HOME-button LED of the paired controllers (you watch it)",       ACTS_LED,  14, false, false, true},
-    {"T21", "HOME-button block: three windows, you press HOME in each",       ACTS_HOME, 32, false, false, true},
-    {"T13", "Applet type, focus and mode for 45 s (HOME, sleep, dock)",       NULL, 45, false, false, true},
+    {"T0",  "Context: firmware, model, SD folders, how it was started",       NULL, 0,  true,  true,  false, false},
+    {"T1",  "Services a session opens on, and the verdict GO / NO-GO",        NULL, 2,  false, true,  false, false},
+    {"T2",  "Parental controls: the read commands, raw",                      NULL, 1,  false, true,  false, false},
+    {"T4",  "Play timer: limit, remaining time, state",                       NULL, 1,  false, true,  false, false},
+    {"T3",  "Play log: the newest entries",                                   NULL, 1,  false, true,  false, false},
+    {"T14", "Installed applications: id, name, flags",                        NULL, 2,  false, true,  false, false},
+    {"T12", "Cores, priorities, memory, largest block",                       NULL, 1,  false, true,  false, false},
+    {"T17", "Which game runs, by every source an NRO can ask",                NULL, 1,  false, true,  false, false},
+    {"T18", "Eight harmless supervisor calls",                                 NULL, 1,  false, true,  false, false},
+    {"T19", "/kaihen/plugin-status.txt and the plugins HEN lists",            NULL, 1,  false, true,  false, false},
+    {"T20", "HOME-button LED of the paired controllers (you watch it)",       ACTS_LED,  14, false, false, true, false},
+    {"T21", "HOME-button block: three windows, you press HOME in each",       ACTS_HOME, 32, false, false, true, false},
+    {"T22", "Direct link, this console OPENS it (T23 on the other one)",      ACTS_LINK, 240, false, false, true, true},
+    {"T23", "Direct link, this console JOINS it (T22 on the other one)",      ACTS_LINK, 240, false, false, true, true},
+    {"T13", "Applet type, focus and mode for 45 s (HOME, sleep, dock)",       NULL, 45, false, false, true, false},
 };
 const size_t PROBE_TEST_COUNT = sizeof(PROBE_TESTS) / sizeof(PROBE_TESTS[0]);
 
@@ -72,6 +77,20 @@ ProbeMask probe_mask_toggle(ProbeMask mask, size_t index)
     return mask ^ ((ProbeMask)1u << index);
 }
 
+ProbeMask probe_mask_unasked(ProbeMask mask)
+{
+    for (size_t i = 0; i < PROBE_TEST_COUNT; i++)
+        if (PROBE_TESTS[i].ask_each) mask &= ~((ProbeMask)1u << i);
+    return mask;
+}
+
+ProbeMask probe_mask_confirmed(ProbeMask mask, size_t index)
+{
+    if (index >= PROBE_TEST_COUNT) return mask;
+    if (PROBE_TESTS[index].ask_each) mask = probe_mask_unasked(mask);
+    return mask | (ProbeMask)1u << index;
+}
+
 unsigned probe_mask_count(ProbeMask mask)
 {
     unsigned n = 0;
@@ -113,7 +132,7 @@ static ProbeMask parse_tests(const char *value, bool acts)
             if (n) {
                 id[n] = '\0';
                 const size_t i = probe_test_index(id);
-                if (i < PROBE_TEST_COUNT && probe_test_acts(i) == acts) m |= (ProbeMask)1u << i;   // tests=: never one that acts; acts=: only those
+                if (i < PROBE_TEST_COUNT && probe_test_acts(i) == acts && !PROBE_TESTS[i].ask_each) m |= (ProbeMask)1u << i;   // tests=: never one that acts; acts=: only those, but for T22 and T23
                 n = 0;
             }
             if (*p == '\0') break;

@@ -119,7 +119,7 @@ void probe_view_menu(Canvas *canvas, Font *font, const char *flavor, const char 
     header(canvas, font, flavor, version, "ready", C_GREEN);
     log_card(canvas);
 
-    const int x0 = MARGIN + 22, pitch = 31;
+    const int x0 = MARGIN + 22, pitch = 28;
     int y = 106;
     for (size_t i = 0; i < PROBE_TEST_COUNT; i++) {
         const ProbeTestInfo *t = &PROBE_TESTS[i];
