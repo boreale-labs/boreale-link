@@ -174,24 +174,30 @@ static void test_file_refused(void)
     CHECK(sync_owners_parse(&o, two, strlen(two), t, 4) == SyncOwners_TooLong && o.n == 0);
 }
 
+static char g_long[32768];
+static BlJTok g_toks[2048];
+
+// `titles` titles, each its own account's (`accounts` true) or all LEA's.
+static SyncOwnersStatus parse_many(PlayLogOwners *o, int titles, bool accounts)
+{
+    char entry[96];
+    strcpy(g_long, "{\"schema\":1,\"titles\":{");
+    for (int i = 1; i <= titles; i++) {
+        if (accounts) snprintf(entry, sizeof(entry), "%s\"05%014X\":{\"account\":\"%032X\"}", i > 1 ? "," : "", (unsigned)i, (unsigned)i);
+        else snprintf(entry, sizeof(entry), "%s\"05%014X\":{\"account\":\"" UID "\"}", i > 1 ? "," : "", (unsigned)i);
+        strncat(g_long, entry, sizeof(g_long) - strlen(g_long) - 1);
+    }
+    strncat(g_long, "}}", sizeof(g_long) - strlen(g_long) - 1);
+    return sync_owners_parse(o, g_long, strlen(g_long), g_toks, 2048);
+}
+
 // More titles or accounts than kept: the first ones, the others said.
 static void test_file_full(void)
 {
-    static char text[32768];
-    static BlJTok t[2048];
     PlayLogOwners o;
-    size_t len = (size_t)snprintf(text, sizeof(text), "{\"schema\":1,\"titles\":{");
-    for (int i = 0; i < PLAYLOG_OWNED_MAX + 3; i++)
-        len += (size_t)snprintf(text + len, sizeof(text) - len, "%s\"05%014X\":{\"account\":\"" UID "\"}", i ? "," : "", i + 1);
-    snprintf(text + len, sizeof(text) - len, "}}");
-    CHECK(sync_owners_parse(&o, text, strlen(text), t, 2048) == SyncOwners_Read);
+    CHECK(parse_many(&o, PLAYLOG_OWNED_MAX + 3, false) == SyncOwners_Read);
     CHECK(o.n == PLAYLOG_OWNED_MAX && o.skipped == 3 && o.n_accounts == 1);
-
-    len = (size_t)snprintf(text, sizeof(text), "{\"schema\":1,\"titles\":{");
-    for (int i = 0; i < PLAYLOG_OWNERS_MAX + 1; i++)
-        len += (size_t)snprintf(text + len, sizeof(text) - len, "%s\"05%014X\":{\"account\":\"%032X\"}", i ? "," : "", i + 1, i + 1);
-    snprintf(text + len, sizeof(text) - len, "}}");
-    CHECK(sync_owners_parse(&o, text, strlen(text), t, 2048) == SyncOwners_Read);
+    CHECK(parse_many(&o, PLAYLOG_OWNERS_MAX + 1, true) == SyncOwners_Read);
     CHECK(o.n == PLAYLOG_OWNERS_MAX && o.n_accounts == PLAYLOG_OWNERS_MAX && o.skipped == 1);
 }
 
