@@ -1,3 +1,4 @@
 build/
 agent/out/
+probe/out/
 agent/host/out/

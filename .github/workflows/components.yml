@@ -1,0 +1,209 @@
+name: components
+
+# The two programs this repository publishes, for ci.yml and agent-release.yml,
+# so that a release is built the way a pull request was:
+# - the agent (agent/), the sysmodule that holds the console's one broker connection;
+# - the console probe (probe/), for the Switch and for the Switch 2.
+# Both compile boreale-kit's console helpers (source/core). The kit carries this
+# library as a submodule and so cannot be one of ours: it is fetched beside it,
+# at the commit agent/KIT_REF names (agent/README.md).
+#
+# Artifacts are named after the build, one per component and console, as
+# PlayGuard names its own: boreale-link-<version>-<ref>-<commit>-agent,
+# -probe-switch, -probe-switch2. <ref> is pr101, main, release (a tag) or the
+# branch of a run by hand; <commit> is a pull request's head, not its merge commit.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release to build (v1.2.0); empty for the commit of the run
+        type: string
+        default: ''
+      agent:
+        description: Build the agent
+        type: boolean
+        default: true
+      probe:
+        description: Build the probe
+        type: boolean
+        default: true
+      platforms:
+        description: The consoles the probe is built for, a JSON list
+        type: string
+        default: '["switch","switch2"]'
+    outputs:
+      label:
+        value: ${{ jobs.meta.outputs.label }}
+      version:
+        value: ${{ jobs.meta.outputs.version }}
+      sha:
+        value: ${{ jobs.meta.outputs.sha }}
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      label: ${{ steps.label.outputs.label }}
+      version: ${{ steps.label.outputs.version }}
+      build: ${{ steps.label.outputs.build }}
+      sha: ${{ steps.label.outputs.sha }}
+      kit: ${{ steps.kit.outputs.kit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.sha }}
+      - name: The version and the build
+        id: label
+        env:
+          TAG: ${{ inputs.tag }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -e
+          # The last release's version (release-please writes it), so a build is
+          # older than the release that follows it.
+          version=$(jq -r '."."' .release-please-manifest.json)
+          grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' <<< "$version" || { echo "no version in .release-please-manifest.json" >&2; exit 1; }
+          if [ -n "$TAG" ]; then
+            [ "$TAG" = "v$version" ] || { echo "tag $TAG != version $version" >&2; exit 1; }
+            HEAD_SHA=$(git rev-parse HEAD)
+            ref=release
+          elif [ -n "$PR" ]; then ref="pr$PR"
+          else ref=$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9._' '-' | tr -s '-' | cut -c1-20); fi
+          sha7=${HEAD_SHA:0:7}
+          if [ -n "$TAG" ]; then build="$version+$sha7"; else build="$version-$ref+$sha7"; fi
+          {
+            echo "version=$version"
+            echo "sha=$HEAD_SHA"
+            echo "label=$version-$ref-$sha7"
+            echo "build=$build"
+          } | tee -a "$GITHUB_OUTPUT"
+      - name: The kit's commit
+        # It comes from a file of the change under test: it must be a full SHA
+        # before it is fetched, and it is fetched by a plain git command, not by
+        # a checkout step driven by that file.
+        id: kit
+        run: |
+          set -e
+          kit=$(tr -d '[:space:]' < agent/KIT_REF)
+          grep -Eqx '[0-9a-f]{40}' <<< "$kit" || { echo "agent/KIT_REF is not a full commit SHA" >&2; exit 1; }
+          echo "kit=$kit" | tee -a "$GITHUB_OUTPUT"
+
+  agent:
+    needs: meta
+    if: inputs.agent
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    container:
+      # The image PlayGuard builds with (its build.yml), pinned by digest.
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    env:
+      LABEL: ${{ needs.meta.outputs.label }}
+      AGENT_VERSION: ${{ needs.meta.outputs.version }}
+      AGENT_BUILD: ${{ needs.meta.outputs.build }}
+      COMMIT: ${{ needs.meta.outputs.sha }}
+      KIT: ${{ needs.meta.outputs.kit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.sha }}
+          path: boreale-link
+      - name: The kit
+        run: |
+          set -e
+          git init -q boreale-kit
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT"
+          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Build the agent
+        working-directory: boreale-link/agent
+        run: |
+          set -e
+          git config --global --add safe.directory '*'
+          make AGENT_VERSION="$AGENT_VERSION" AGENT_BUILD="$AGENT_BUILD"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ./dist.sh
+          cat out/boreale-link.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boreale-link-${{ env.LABEL }}-agent
+          path: |
+            boreale-link/agent/out/boreale-link.zip
+            boreale-link/agent/out/boreale-link.nsp
+            boreale-link/agent/out/boreale-link.json
+            boreale-link/agent/out/SHA256SUMS.txt
+          if-no-files-found: error
+
+  # The same source built for the Switch (libnx) and for the Switch 2 (libounce,
+  # from ounce-devkit's [ounce] pacman repository, the way its Dockerfile
+  # installs it). The artifact is also how the maintainer gets a build for a
+  # console test.
+  probe:
+    needs: meta
+    if: inputs.probe
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: ${{ github.event_name == 'pull_request' }}
+      matrix:
+        platform: ${{ fromJSON(inputs.platforms) }}
+    container:
+      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    env:
+      LABEL: ${{ needs.meta.outputs.label }}
+      PROBE_VERSION: ${{ needs.meta.outputs.version }}
+      PROBE_BUILD: ${{ needs.meta.outputs.build }}
+      COMMIT: ${{ needs.meta.outputs.sha }}
+      KIT: ${{ needs.meta.outputs.kit }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.sha }}
+          path: boreale-link
+      - name: The kit
+        run: |
+          set -e
+          git init -q boreale-kit
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT"
+          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Fetch the devkit installer (ounce-devkit)
+        if: matrix.platform == 'switch2'
+        run: |
+          set -e
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends curl ca-certificates
+          # Its install.sh at a pinned commit, checked against its hash before it runs.
+          curl -fsSL -o install.sh https://raw.githubusercontent.com/ouncebrew/ounce-devkit/707bcc9f2ce4042bd34eff03b6d3f7eb2670aa2b/install.sh
+          echo "802206c5436ff768344680d119a3e7df2318efcc86680772a98e2f770be8b922  install.sh" | sha256sum -c -
+      - name: Install the Switch 2 devkit (ounce-devkit)
+        if: matrix.platform == 'switch2'
+        # As ounce-devkit's Dockerfile does: the compiler first, then its
+        # packages. Every dkp-pacman call is retried and falls back to the cache
+        # when pkg.devkitpro.org answers 403 to the runner.
+        uses: boreale-labs/.github/.github/actions/dkp-pacman@dd583509a0bff20065575f0233003acc6e14f2a9
+        with:
+          key: switch2
+          run: |
+            dkp-pacman -Sy --noconfirm devkitA64
+            sh install.sh
+      - name: Build the probe
+        run: |
+          set -e
+          # PLATFORM, PROBE_VERSION and PROBE_BUILD: read from the environment.
+          make -C boreale-link/probe
+          boreale-link/probe/dist.sh
+          cat boreale-link/probe/out/boreale-probe.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boreale-link-${{ env.LABEL }}-probe-${{ matrix.platform }}
+          path: |
+            boreale-link/probe/out/*.nro
+            boreale-link/probe/out/boreale-probe.json
+          if-no-files-found: error

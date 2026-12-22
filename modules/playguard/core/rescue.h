@@ -49,6 +49,12 @@ extern "C" {
 #define RESCUE_NONCE_NAME       "rescue_nonce"
 #define RESCUE_NONCE_SIZE       16
 #define RESCUE_MAC_SIZE         32   // HMAC-SHA256
+// The format of the proof: what the MAC covers and how it is keyed. An app
+// believes the proof of a module of the same number only, so a module says this
+// number in its manifest ("protocol", read from this line: keep it a plain
+// number). It goes up whenever rescue_mac_message or rescue_proof_mac changes.
+// 1 was keyed with the PIN alone.
+#define RESCUE_PROOF_FORMAT     2
 // The console's secret in the MAC's key (rescue_proof_mac): set:sys
 // GetMiiAuthorId, 16 random bytes the console made when it was set up.
 #define RESCUE_SECRET_SIZE      16
@@ -140,7 +146,7 @@ size_t rescue_nonce_format(const uint8_t nonce[RESCUE_NONCE_SIZE], char *buf, si
 // ignored. False, and *out unchanged, for anything else.
 bool rescue_nonce_parse(const char *text, size_t len, uint8_t out[RESCUE_NONCE_SIZE]);
 
-// What the MAC covers: "playguard-rescue/2\n", "nonce=<hex>\n" and the report
+// What the MAC covers: "playguard-rescue/<RESCUE_PROOF_FORMAT>\n", "nonce=<hex>\n" and the report
 // as rescue_report_format writes it. Both sides build it from the values, so
 // a report parsed back gives the same bytes. Length, or 0 when it does not fit.
 size_t rescue_mac_message(const RescueReport *r, const uint8_t nonce[RESCUE_NONCE_SIZE], char *buf, size_t size);
@@ -150,7 +156,7 @@ size_t rescue_mac_message(const RescueReport *r, const uint8_t nonce[RESCUE_NONC
 typedef void (*RescueHmac)(void *dst, const void *key, size_t key_size, const void *msg, size_t size);
 
 // The proof's MAC of `msg` (rescue_mac_message): HMAC-SHA256 keyed with
-// HMAC-SHA256(secret, "playguard-rescue-key/2\n" + the PIN's digits). Keyed
+// HMAC-SHA256(secret, "playguard-rescue-key/<RESCUE_PROOF_FORMAT>\n" + the PIN's digits). Keyed
 // with the PIN alone, a copy of the report would give the PIN back on a
 // computer in seconds (10^8 PINs at most); the console's secret is on the
 // console only (in its settings, not in the PRODINFO backups Atmosphère

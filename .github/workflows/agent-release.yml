@@ -1,88 +1,127 @@
 name: agent-release
 
-# A release of this library carries the agent: boreale-link.zip (the SD card's
-# layout, unzipped at its root), boreale-link.nsp, boreale-link.json (the manifest
-# the homebrews read: version, the bl:link protocol, the nsp's SHA-256, the kit it
-# was built with) and SHA256SUMS.txt, attached to the release. The agent is built
-# as ci.yml builds it, with the kit at the commit agent/KIT_REF names.
-# workflow_dispatch builds the assets of a tag again (a release made before this
-# workflow, a failed run).
+# A release of this library carries the agent and the console probe:
+# boreale-link.zip (the SD card's layout, unzipped at its root), boreale-link.nsp,
+# boreale-link.json (the manifest the homebrews read), boreale-probe.nro,
+# boreale-probe-switch2.nro, boreale-probe.json (the probe's manifest) and
+# SHA256SUMS.txt. They are built as ci.yml builds them (components.yml).
+#
+# release-please.yml calls it with the tag it made. The release is a pre-release
+# until its files are attached, then it is published: releases/latest never
+# names a release without its manifest.
+#
+# By hand (Run workflow): with a tag, builds and attaches the files of that
+# release again (a failed run); without one, a dry run on the chosen branch:
+# everything is built and checked, nothing is published. A tag from before
+# 0.4.0 has no probe and keeps the files it was published with.
 on:
-  release:
-    types: [ published ]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       tag:
-        description: The release to attach the agent to (v1.2.0)
-        required: true
+        description: The release to attach the files to (v1.2.0); empty for a dry run
+        required: false
+        default: ''
 
 permissions:
   contents: read
 
 jobs:
   build:
+    uses: ./.github/workflows/components.yml
+    with:
+      tag: ${{ inputs.tag }}
+
+  # The release's files, gathered and checked: what a dry run stops at.
+  files:
+    needs: build
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    container:
-      image: devkitpro/devkita64@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    timeout-minutes: 5
     env:
-      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      LABEL: ${{ needs.build.outputs.label }}
+      PROBE_VERSION: ${{ needs.build.outputs.version }}
+      COMMIT: ${{ needs.build.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.TAG }}
-          path: boreale-link
-      - name: The version and the kit
-        id: what
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: boreale-link-${{ env.LABEL }}-agent
+          path: dist
+      # Both consoles' .nro in one folder: probe/dist.sh writes the manifest anew
+      # with the two of them.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: boreale-link-${{ env.LABEL }}-probe-switch
+          path: probe/out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: boreale-link-${{ env.LABEL }}-probe-switch2
+          path: probe/out
+      - name: Gather and check
         run: |
           set -e
-          case "$TAG" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "not a release tag: $TAG" >&2; exit 1 ;; esac
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-          echo "kit=$(tr -d '[:space:]' < boreale-link/agent/KIT_REF)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          probe/dist.sh
+          cp probe/out/boreale-probe.nro probe/out/boreale-probe-switch2.nro probe/out/boreale-probe.json dist/
+          (cd dist && sha256sum boreale-link.zip boreale-link.nsp boreale-link.json \
+             boreale-probe.nro boreale-probe-switch2.nro boreale-probe.json > SHA256SUMS.txt)
+          # Each manifest names this version and files that are there, as they are.
+          for m in boreale-link boreale-probe; do
+            jq -e --arg v "$PROBE_VERSION" --arg c "$COMMIT" '.schema == 1 and .version == $v and .commit == $c' "dist/$m.json" > /dev/null
+            jq -r '.files[] | "\(.sha256)  \(.name)"' "dist/$m.json" | (cd dist && sha256sum -c -)
+          done
+          [ "$(jq '.files | length' dist/boreale-probe.json)" = 2 ]
+          {
+            echo "### The files of $LABEL"
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          repository: boreale-labs/boreale-kit
-          ref: ${{ steps.what.outputs.kit }}
-          path: boreale-kit
-          submodules: false
-      - name: Build the agent
-        working-directory: boreale-link/agent
-        env:
-          AGENT_VERSION: ${{ steps.what.outputs.version }}
-        run: |
-          set -e
-          git config --global --add safe.directory '*'
-          make AGENT_VERSION="$AGENT_VERSION"
-          SOURCE_DATE_EPOCH="$(git -C .. log -1 --format=%ct "$TAG")" ./dist.sh
-      - name: The agent
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: boreale-link-agent
-          path: |
-            boreale-link/agent/out/boreale-link.zip
-            boreale-link/agent/out/boreale-link.nsp
-            boreale-link/agent/out/boreale-link.json
-            boreale-link/agent/out/SHA256SUMS.txt
+          name: boreale-link-${{ env.LABEL }}-release
+          path: dist
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [ build, files ]
+    if: inputs.tag != ''
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write
     env:
-      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: boreale-link-agent
+          name: boreale-link-${{ needs.build.outputs.label }}-release
           path: dist
-      - name: Attach it to the release
+      - name: Attach the files to the release
         run: |
           set -e
-          ls -l dist
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            dist/boreale-link.zip dist/boreale-link.nsp dist/boreale-link.json dist/SHA256SUMS.txt
+          # --clobber: a re-run replaces its own files.
+          gh release upload "$TAG" --clobber dist/*
+      - name: Publish the release
+        run: |
+          set -e
+          if [ "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" != true ]; then
+            echo "$TAG is published already"
+            exit 0
+          fi
+          # The latest, unless a newer one came out meanwhile (an old release repaired by hand).
+          newest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
+            | { cat; echo "$TAG"; } | sort -V | tail -n 1)
+          if [ "$newest" = "$TAG" ]; then latest=true; else latest=false; fi
+          gh release edit "$TAG" --prerelease=false --latest="$latest"
+          echo "$TAG: published (latest: $latest)" >> "$GITHUB_STEP_SUMMARY"

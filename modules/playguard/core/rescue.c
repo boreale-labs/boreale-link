@@ -216,6 +216,11 @@ bool rescue_nonce_parse(const char *text, size_t len, uint8_t out[RESCUE_NONCE_S
     return from_hex(text + b, e - b, out, RESCUE_NONCE_SIZE);
 }
 
+// RESCUE_PROOF_FORMAT as text.
+#define TEXT_OF_(x) #x
+#define TEXT_OF(x) TEXT_OF_(x)
+#define PROOF_FORMAT TEXT_OF(RESCUE_PROOF_FORMAT)
+
 size_t rescue_mac_message(const RescueReport *r, const uint8_t nonce[RESCUE_NONCE_SIZE], char *buf, size_t size)
 {
     if (!buf || size == 0) return 0;
@@ -223,7 +228,7 @@ size_t rescue_mac_message(const RescueReport *r, const uint8_t nonce[RESCUE_NONC
     if (!r || !nonce) return 0;
     char hex[2 * RESCUE_NONCE_SIZE + 1];
     to_hex(nonce, RESCUE_NONCE_SIZE, hex);
-    const int head = snprintf(buf, size, "playguard-rescue/2\nnonce=%s\n", hex);
+    const int head = snprintf(buf, size, "playguard-rescue/" PROOF_FORMAT "\nnonce=%s\n", hex);
     if (head < 0 || (size_t)head >= size) {
         buf[0] = '\0';
         return 0;
@@ -252,7 +257,7 @@ bool rescue_proof_mac(RescueHmac hmac, const uint8_t secret[RESCUE_SECRET_SIZE],
     uint8_t any = 0;
     for (size_t i = 0; i < RESCUE_SECRET_SIZE; i++) any |= secret[i];
     if (!any) return false;
-    static const char label[] = "playguard-rescue-key/2\n";
+    static const char label[] = "playguard-rescue-key/" PROOF_FORMAT "\n";
     const size_t label_len = strlen(label);
     char text[sizeof(label) + 8];
     memcpy(text, label, label_len);
