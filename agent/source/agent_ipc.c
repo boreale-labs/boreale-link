@@ -11,6 +11,7 @@
 
 #include "agent_core.h"
 #include "bl_net.h"
+#include "bl_trace.h"
 #include "agent_relay.h"
 
 extern AgentShared g_shared;
@@ -49,6 +50,24 @@ static const char *cmd_name(uint32_t cmd)
     case AgentCmd_ReloadConfig: return "ReloadConfig";
     case AgentCmd_GetLog: return "GetLog";
     case AgentCmd_PushGames: return "PushGames";
+    default: return "?";
+    }
+}
+
+// The relay's commands have numbers of their own (bl_relay.h).
+static const char *relay_cmd_name(uint32_t cmd)
+{
+    switch (cmd) {
+    case BlRelayCmd_Hello: return "Hello";
+    case BlRelayCmd_Publish: return "Publish";
+    case BlRelayCmd_PopOrder: return "PopOrder";
+    case BlRelayCmd_Status: return "Status";
+    case BlRelayCmd_Close: return "Close";
+    case BlRelayCmd_Info: return "Info";
+    case BlRelayCmd_Shutdown: return "Shutdown";
+    case BlRelayCmd_Resume: return "Resume";
+    case BlRelayCmd_SetVersion: return "SetVersion";
+    case BlRelayCmd_InfoVersion: return "InfoVersion";
     default: return "?";
     }
 }
@@ -149,13 +168,15 @@ static bool handle(s32 index)
     }
     // Polling commands come every second: Verbose only. A command the agent
     // cannot take (bad input, unknown) is a Warn; the others are Debug.
-    const bool polling = cmd == AgentCmd_GetStatus || cmd == AgentCmd_GetLog || cmd == AgentCmd_PopOrder ||
-                         cmd == AgentCmd_GetRecords;
+    const bool relay = s_kind[index] == K_RELAY;
+    const bool polling = relay ? cmd == BlRelayCmd_PopOrder || cmd == BlRelayCmd_Status
+                               : cmd == AgentCmd_GetStatus || cmd == AgentCmd_GetLog || cmd == AgentCmd_PopOrder ||
+                                 cmd == AgentCmd_GetRecords;
     const BlLogLevel level = (rc == AGENT_RC_BAD_INPUT || rc == AGENT_RC_UNKNOWN_CMD) ? BL_LOG_WARN
                              : polling                                              ? BL_LOG_VERBOSE
                                                                                     : BL_LOG_DEBUG;
     ALOG(level, "ipc", "%s %s (cmd %u): in %u B + %u B buffer, out %u B + %u B buffer, rc 0x%x, %u ms",
-         s_kind[index] == K_RELAY ? "bl:link" : "pg:agent", cmd_name(cmd), (unsigned)cmd, (unsigned)c.in_len,
+         relay ? "bl:link" : "pg:agent", relay ? relay_cmd_name(cmd) : cmd_name(cmd), (unsigned)cmd, (unsigned)c.in_len,
          (unsigned)c.buf_len, (unsigned)c.out_len, (unsigned)c.buf_out_len, (unsigned)rc, (unsigned)(bl_now_ms() - t0));
 
     reply(base, rc, out, c.out_len);
@@ -168,7 +189,7 @@ static void serve(void *arg)
     Handle port;
     Result rc = smRegisterService(&port, smEncodeName(AGENT_SERVICE_NAME), false, MAX_SESSIONS);
     if (R_FAILED(rc)) {
-        ALOG(BL_LOG_ERROR, "ipc", "pg:agent could not be registered (0x%x): PlayGuard cannot reach the agent", (unsigned)rc);
+        ALOG(BL_LOG_ERROR, "ipc", "pg:agent could not be registered (0x%x)%s. PlayGuard cannot reach the agent", (unsigned)rc, bl_trace_sm_hint(rc));
         return;
     }
     ALOG(BL_LOG_DEBUG, "ipc", "pg:agent registered");
@@ -184,9 +205,9 @@ static void serve(void *arg)
         s_kind[1] = K_PORT_RELAY;
         s_slot[1] = -1;
         s_count = 2;
-        ALOG(BL_LOG_DEBUG, "ipc", "bl:link registered");
+        ALOG(BL_LOG_INFO, "ipc", "bl:link registered: the other homebrews can go through the agent");
     } else {
-        ALOG(BL_LOG_WARN, "ipc", "bl:link could not be registered (0x%x): other homebrews keep their own connection", (unsigned)rc);
+        ALOG(BL_LOG_WARN, "ipc", "bl:link could not be registered (0x%x)%s. The other homebrews keep their own connection", (unsigned)rc, bl_trace_sm_hint(rc));
     }
     Handle target = INVALID_HANDLE;
     for (;;) {

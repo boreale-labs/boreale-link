@@ -210,8 +210,24 @@ static void test_trace(void)
     bl_trace_set(NULL);
 }
 
+static void test_fail_level(void)
+{
+    // The same code again is Verbose; another code, a higher level or a success in between says it again.
+    BlTraceFail f = { 0 };
+    CHECK(bl_trace_fail_level(&f, 0x1015, BL_LOG_INFO) == BL_LOG_INFO);
+    CHECK(bl_trace_fail_level(&f, 0x1015, BL_LOG_INFO) == BL_LOG_VERBOSE);
+    CHECK(bl_trace_fail_level(&f, 0x1015, BL_LOG_WARN) == BL_LOG_WARN);
+    CHECK(bl_trace_fail_level(&f, 0x1015, BL_LOG_WARN) == BL_LOG_VERBOSE);
+    CHECK(bl_trace_fail_level(&f, 0x1015, BL_LOG_INFO) == BL_LOG_VERBOSE);
+    CHECK(bl_trace_fail_level(&f, 0x0615, BL_LOG_DEBUG) == BL_LOG_DEBUG);
+    bl_trace_fail_level(&f, 0, BL_LOG_DEBUG);
+    CHECK(bl_trace_fail_level(&f, 0x0615, BL_LOG_DEBUG) == BL_LOG_DEBUG);
+    CHECK(strstr(bl_trace_sm_hint(BL_RC_SM_NOT_ALLOWED), "service list") && !bl_trace_sm_hint(0)[0] && !bl_trace_sm_hint(0x1234)[0]);
+}
+
 int main(void)
 {
+    test_fail_level();
     test_trace();
     test_levels();
     test_format_parse();

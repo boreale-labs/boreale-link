@@ -34,6 +34,21 @@ void bl_trace_emit(BlLogLevel level, const char *module, const char *fmt, ...) _
 #define BL_TRACE(level, module, ...) \
     do { if (BL_LOG_ON(bl_trace_threshold, (level))) bl_trace_emit((level), (module), __VA_ARGS__); } while (0)
 
+// A failure that comes back at every read is said once, not at every read:
+// keep one BlTraceFail per call (all zeros), and write the line at the level
+// this gives back. It is `level` the first time a code is met, and again when
+// the level rises or after a success (rc 0); Verbose for the same code again.
+typedef struct {
+    uint32_t rc;
+    int      level;
+} BlTraceFail;
+BlLogLevel bl_trace_fail_level(BlTraceFail *f, uint32_t rc, BlLogLevel level);
+
+// What a refusal of the console's service manager (sm, module 21) means, as
+// the end of a log line (": …"); "" for any other code.
+#define BL_RC_SM_NOT_ALLOWED 0x1015u
+const char *bl_trace_sm_hint(uint32_t rc);
+
 #ifdef __cplusplus
 }
 #endif

@@ -311,3 +311,8 @@ bool agent_may_write(const AgentNroState *n, const char *firmware_now)
     if (!n->known || n->read_only || !n->firmware[0] || !firmware_now) return false;
     return !strcmp(n->firmware, firmware_now);
 }
+
+int32_t agent_utc_offset(int64_t local_days, unsigned local_second_of_day, uint64_t posix)
+{
+    return (int32_t)(local_days * 86400 + (int64_t)local_second_of_day - (int64_t)posix);
+}

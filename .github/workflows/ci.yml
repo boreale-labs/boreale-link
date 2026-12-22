@@ -268,6 +268,8 @@ jobs:
           git init -q boreale-kit
           git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$ref"
           git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: The agent's service list covers what it opens
+        run: python3 boreale-link/agent/check_services.py
       - name: Mosquitto
         run: |
           sudo apt-get update -qq

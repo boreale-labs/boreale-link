@@ -172,8 +172,20 @@ static void test_relay(void)
     CHECK(agent_dispatch(&s, 99, &c) == AGENT_RC_NO_SESSION || agent_dispatch(&s, 99, &c) == AGENT_RC_UNKNOWN_CMD);
 }
 
+static void test_utc_offset(void)
+{
+    // 2026-12-21 23:06:06 UTC is 2026-12-22 00:06:06 in Paris: one hour, not minus 23.
+    const int64_t day = 20808;   // 2026-12-21
+    const uint64_t t = (uint64_t)day * 86400 + 23 * 3600 + 6 * 60 + 6;
+    CHECK(agent_utc_offset(day + 1, 6 * 60 + 6, t) == 3600);
+    CHECK(agent_utc_offset(day, 18 * 3600 + 6 * 60 + 6, t) == -5 * 3600);       // the same day, west
+    CHECK(agent_utc_offset(day + 1, 13 * 3600 + 6 * 60 + 6, t) == 14 * 3600);   // the far east
+    CHECK(agent_utc_offset(day - 1, 14 * 3600, (uint64_t)day * 86400 + 3600) == -11 * 3600);   // the day before, west
+}
+
 int main(void)
 {
+    test_utc_offset();
     test_sizes();
     test_pg_agent();
     test_relay();

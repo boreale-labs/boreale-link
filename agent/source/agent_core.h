@@ -125,6 +125,12 @@ typedef struct {
 } AgentNroState;
 
 void agent_nro_parse(AgentNroState *n, const char *text, size_t len);
+
+// Local time minus UTC, in seconds: the local date (days since 1970-01-01) and
+// time of day of the instant `posix`. The date is needed: between the local
+// midnight and UTC's, the time of day alone is off by a whole day.
+int32_t agent_utc_offset(int64_t local_days, unsigned local_second_of_day, uint64_t posix);
+
 bool agent_may_write(const AgentNroState *n, const char *firmware_now);
 
 #ifdef __cplusplus
