@@ -34,3 +34,9 @@ test; that build only exists in CI.
   [Conventional Commits](https://www.conventionalcommits.org/) with a scope
   (`fix(json): …`): CI checks the title.
 - Fill in the PR template. Squash merge.
+
+## Releases
+
+release-please keeps the release pull request and `CHANGELOG.md`. A release that
+changes something for someone who only uses the agent also gets a short summary,
+written by hand: [`.github/release-notes/`](.github/release-notes/README.md).

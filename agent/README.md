@@ -304,6 +304,9 @@ publishes it, so `releases/latest` never names a release without its manifest. I
 that fails, run the workflow by hand with the tag. Run without a tag it is a dry
 run: everything is built and checked, nothing is published.
 
+Before publishing, it also puts the summary of the release, when there is one, above
+the list of changes: [`.github/release-notes/`](../.github/release-notes/README.md).
+
 ### The manifests
 
 Both have the same shape, `schema` 1 (a key added keeps it, a reader skips what

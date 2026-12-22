@@ -151,6 +151,8 @@ jobs:
           persist-credentials: false
       - name: The rules
         run: python3 agent/test_compat.py
+      - name: The release summaries
+        run: python3 tools/test_release_summary.py
       - name: The tables and this source
         run: python3 agent/compat.py
       - name: The tables and the releases
