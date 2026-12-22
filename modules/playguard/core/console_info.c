@@ -11,13 +11,16 @@
 
 #include "bl_trace.h"
 
-// A call to a service of the console: a failure says which call and its code (Debug).
-static bool ok_call(const char *what, Result rc)
+// A call to a service of the console: a failure says which call and its code,
+// once while it stays the same (these reads come back every few minutes). Debug,
+// but a warning when the console refuses the service: that one never heals.
+static bool ok_call(BlTraceFail *f, const char *what, Result rc)
 {
-    if (R_FAILED(rc)) BL_TRACE(BL_LOG_DEBUG, "read", "%s failed: rc 0x%x", what, (unsigned)rc);
+    const BlLogLevel level = bl_trace_fail_level(f, rc, rc == BL_RC_SM_NOT_ALLOWED ? BL_LOG_WARN : BL_LOG_DEBUG);
+    if (R_FAILED(rc)) BL_TRACE(level, "read", "%s failed: rc 0x%x%s", what, (unsigned)rc, bl_trace_sm_hint(rc));
     return R_SUCCEEDED(rc);
 }
-#define OK(call) ok_call(#call, (call))
+#define OK(call) ({ static BlTraceFail fail_; ok_call(&fail_, #call, (call)); })
 
 static void nickname_of(char out[0x80])
 {

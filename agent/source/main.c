@@ -118,7 +118,7 @@ static void wall_read(uint64_t now_ms)
     u64 posix = 0;
     LocalTime t;
     if (!time_local_now(&posix, &t)) return;
-    g_wall_offset = (s32)((s64)t.hour * 3600 + t.minute * 60 + t.second - (s64)(posix % 86400));
+    g_wall_offset = agent_utc_offset(calendar_days_from_civil(t.year, t.month, t.day), t.hour * 3600u + t.minute * 60u + t.second, posix);
     g_wall_ms = now_ms;
     g_wall_posix = posix;
 }
@@ -1808,16 +1808,19 @@ static bool checks_clock(const BlAgentConf *conf, int64_t now)
     // The server's time at the moment the clocks were read.
     const int64_t at = (int64_t)server + (int64_t)((bl_now_ms() - received) / 1000);
     const bool net_ok = R_SUCCEEDED(clocks.network_rc), user_ok = R_SUCCEEDED(clocks.user_rc);
-    ALOG(BL_LOG_DEBUG, "clock", "snapshot: time:s 0x%x, network 0x%x (module %u, desc %u), user 0x%x (module %u, desc %u), local 0x%x, accurate %d (0x%x), automatic %d (0x%x)",
+    ALOG(BL_LOG_DEBUG, "clock", "snapshot: service 0x%x, network 0x%x (module %u, desc %u), user 0x%x (module %u, desc %u), local 0x%x, accurate %d (0x%x), automatic %d (0x%x)",
          (unsigned)clocks.service_rc, (unsigned)clocks.network_rc, (unsigned)R_MODULE(clocks.network_rc), (unsigned)R_DESCRIPTION(clocks.network_rc),
          (unsigned)clocks.user_rc, (unsigned)R_MODULE(clocks.user_rc), (unsigned)R_DESCRIPTION(clocks.user_rc), (unsigned)clocks.local_rc,
          clocks.accuracy, (unsigned)clocks.accuracy_rc, clocks.automatic, (unsigned)clocks.automatic_rc);
+    // The same failure at every check is said once (the line above has it each time).
+    static BlTraceFail net_fail, user_fail;
+    const BlLogLevel net_level = bl_trace_fail_level(&net_fail, clocks.network_rc, check_warn(BL_LOG_INFO));
+    const BlLogLevel user_level = bl_trace_fail_level(&user_fail, clocks.user_rc, check_warn(BL_LOG_INFO));
     if (!net_ok)
-        ALOG(check_warn(BL_LOG_INFO), "clock", "check: the network clock cannot be read (0x%x, module %u, desc %u)%s", (unsigned)clocks.network_rc,
-             (unsigned)R_MODULE(clocks.network_rc), (unsigned)R_DESCRIPTION(clocks.network_rc), user_ok ? ": the user clock is published alone" : "");
+        ALOG(net_level, "clock", "check: the network clock cannot be read (0x%x)%s%s", (unsigned)clocks.network_rc,
+             bl_trace_sm_hint(clocks.network_rc), user_ok ? "; the user clock is published alone" : "");
     if (!user_ok)
-        ALOG(check_warn(BL_LOG_INFO), "clock", "check: the user clock cannot be read (0x%x, module %u, desc %u)", (unsigned)clocks.user_rc,
-             (unsigned)R_MODULE(clocks.user_rc), (unsigned)R_DESCRIPTION(clocks.user_rc));
+        ALOG(user_level, "clock", "check: the user clock cannot be read (0x%x)%s", (unsigned)clocks.user_rc, bl_trace_sm_hint(clocks.user_rc));
     BlLatest l;
     mutexLock(&g_lock);
     l = g_latest;

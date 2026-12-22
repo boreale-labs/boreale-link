@@ -31,3 +31,22 @@ void bl_trace_emit(BlLogLevel level, const char *module, const char *fmt, ...)
     va_end(ap);
     sink(level, module, text);
 }
+
+BlLogLevel bl_trace_fail_level(BlTraceFail *f, uint32_t rc, BlLogLevel level)
+{
+    if (rc && rc == f->rc && (int)level >= f->level) return BL_LOG_VERBOSE;
+    f->rc = rc;
+    f->level = (int)level;
+    return level;
+}
+
+const char *bl_trace_sm_hint(uint32_t rc)
+{
+    switch (rc) {
+    case 0x0615: return ": too many sessions are open on this service";
+    case 0x0815: return ": another program already offers this service";
+    case 0x0A15: return ": the console has no room for another service";
+    case BL_RC_SM_NOT_ALLOWED: return ": this program's service list does not allow it";
+    default:     return "";
+    }
+}

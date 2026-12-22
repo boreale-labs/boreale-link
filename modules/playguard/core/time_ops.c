@@ -8,7 +8,7 @@
 
 #include "bl_trace.h"
 
-// IStaticService (time:s): 0 GetStandardUserSystemClock, 1 GetStandardNetworkSystemClock,
+// IStaticService (time:s, time:u): 0 GetStandardUserSystemClock, 1 GetStandardNetworkSystemClock,
 // 3 GetTimeZoneService, 4 GetStandardLocalSystemClock,
 // 100 IsStandardUserSystemClockAutomaticCorrectionEnabled,
 // 200 IsStandardNetworkSystemClockAccuracySufficient.
@@ -44,11 +44,19 @@ static Result read_location(Service *root, char *out, size_t size)
     return rc;
 }
 
+// To read: time:s (the apps'), else time:u, which has the same commands and is
+// the only one the agent's manifest lists. Setting a clock asks for time:s.
+static Result open_to_read(Service *root)
+{
+    const Result rc = smGetService(root, "time:s");
+    return R_SUCCEEDED(rc) ? rc : smGetService(root, "time:u");
+}
+
 void time_clock_snapshot(TimeSnapshot *out)
 {
     memset(out, 0, sizeof(*out));
     Service root = {0};
-    out->service_rc = smGetService(&root, "time:s");
+    out->service_rc = open_to_read(&root);
     out->user_rc = out->network_rc = out->local_rc = out->automatic_rc =
         out->accuracy_rc = out->location_rc = out->service_rc;
     if (R_SUCCEEDED(out->service_rc)) {
@@ -74,9 +82,7 @@ Result time_network_accuracy(bool *accurate)
 {
     *accurate = false;
     Service root = {0};
-    // time:s, else time:u (the agent's): the command is the public API's.
-    Result rc = smGetService(&root, "time:s");
-    if (R_FAILED(rc)) rc = smGetService(&root, "time:u");
+    Result rc = open_to_read(&root);
     if (R_SUCCEEDED(rc)) {
         u8 b = 0;
         rc = serviceDispatchOut(&root, 200, b);
@@ -180,7 +186,7 @@ void time_clock_dump(char *buf, size_t size)
     time_clock_snapshot(&s);
     snprintf(buf, size,
         "=== System clocks (UTC POSIX seconds) ===\n"
-        "time:s open:                         rc=0x%08X\n"
+        "Clock service open:                  rc=0x%08X\n"
         "User clock:                          rc=0x%08X value=%llu\n"
         "Network clock:                       rc=0x%08X value=%llu\n"
         "Local clock:                         rc=0x%08X value=%llu\n"

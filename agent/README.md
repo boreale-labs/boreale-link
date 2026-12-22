@@ -169,21 +169,27 @@ Details: [`docs/sync-protocol.md`](https://github.com/boreale-labs/PlayGuard/blo
 
 ## Services and stacks
 
-What the agent's `boreale-link.json` lets it open, read off the code on
-2026-12-19 (nothing measured on a console). Only `sm`, `fs` and `time` stay
+What the agent's `boreale-link.json` lets it open, read off the code (nothing
+measured on a console). `sm` refuses whatever the file does not list, by exact
+name, with `0x1015`: `check_services.py` compares the file with the sources, and
+CI runs it. Only `sm`, `fs` and `time` stay
 open for the whole run; every other session is opened for one read and closed
 right after, and the sockets stay up once the first connection made them.
 
 | Service (`service_access`) | Used by | Held |
 |---|---|---|
 | `fsp-srv` | the SD card (`fsInitialize`, one session) | the whole run |
-| `time:u` | `timeInitialize`; the clock check's accuracy read (`time_network_accuracy` tries `time:s` first, which the agent does not hold, then falls back here) | the whole run |
+| `time:u` | `timeInitialize`; the clock check (`time_clock_snapshot` and `time_network_accuracy` try `time:s` first, which the apps have and the agent does not, then read the same clocks here: the agent never sets one) | the whole run |
 | `pctl:a`, `pctl:s`, `pctl:r` | the parental-control session, libnx takes the first that answers | one order, then closed |
-| `set:sys`, `set:` | firmware version at boot; model, nickname, region | one read |
+| `set:sys`, `set` | firmware version at boot, model, nickname (`set:sys`); region, language of a title (`set`) | one read |
 | `spl:` | Atmosphère's mark at boot (`splGetConfig` 65000) | boot only |
 | `psm`, `ts`, `apm`, `omm`, `nifm:u` | the console readings thread (battery, temperature, performance mode, operation mode, network) | one read each |
 | `pdm:qry` | the play log (today, the week) | one read |
 | `bsd:u`, `bsd:s`, `sfdnsres`, `ssl` | the broker, the version checks, SNTP; `ssl` per TLS connection | sockets: from the first connection; `ssl`: per connection |
+
+It offers two services (`service_host`): `pg:agent` for PlayGuard and `bl:link`
+for the other homebrews. When one cannot be registered, `agent.log` says why
+once, at start.
 
 `csrng` was listed until boreale-link's first agent commit but nothing calls
 it (libnx's `randomGet` reads the kernel's entropy, not `csrng`), so it was

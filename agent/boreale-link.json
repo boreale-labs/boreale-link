@@ -20,7 +20,7 @@
 		"pctl:r",
 		"fsp-srv",
 		"set:sys",
-		"set:",
+		"set",
 		"psm",
 		"ts",
 		"apm",
@@ -35,7 +35,8 @@
 		"nifm:u"
 	],
 	"service_host": [
-		"pg:agent"
+		"pg:agent",
+		"bl:link"
 	],
 	"kernel_capabilities": [
 		{
