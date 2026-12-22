@@ -118,7 +118,7 @@ id: Home Assistant asks before it merges anything.
 
 Each Boréale homebrew writes `sd:/config/boreale/apps/<module>.conf`
 (`bl_app`) when it starts, `<module>` being its topics' level
-(`playguard`, `playshelf`): its name, its version, where its `.nro` is and
+(`playguard`, `playshelf`, which becomes `pulka`): its name, its version, where its `.nro` is and
 its icon (paths under the SD card's root; no icon: the `.nro`'s own), and
 the GitHub repository of its releases. It writes only when something
 changed, so the SD card is not written at each start. The others list the

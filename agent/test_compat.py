@@ -22,7 +22,7 @@ DATA = {
             {"version": "1.10.0", "library": "0.9.0", "protocols": {"relay": 1, "ipc": 3}},
             {"version": "1.11.0", "library": "0.10.0", "protocols": {"relay": 1, "ipc": 4}},
         ],
-        "playshelf": [{"version": "1.0.0", "library": "0.9.0", "protocols": {"relay": 1}}],
+        "pulka": [{"version": "1.0.0", "library": "0.9.0", "protocols": {"relay": 1}}],
     },
     "integration": [{"version": "0.8.0", "documents": None}, {"version": "0.9.0", "documents": 1}, {"version": "0.12.0", "documents": 2}],
     "tried": [],
@@ -45,11 +45,21 @@ class Compat(unittest.TestCase):
         self.assertEqual(self.data["apps"]["playguard"][0]["version"], "1.11.0")
 
     def test_the_app_to_update_to(self):
-        self.assertEqual(self.apps["0.9.0"], {"playguard": "1.9.0", "playshelf": "1.0.0"})
+        self.assertEqual(self.apps["0.9.0"], {"playguard": "1.9.0", "pulka": "1.0.0", "playshelf": "1.0.0"})
         # pg:agent moved: PlayGuard must follow, PlayShelf does not use it.
-        self.assertEqual(self.apps["0.10.0"], {"playguard": "1.11.0", "playshelf": "1.0.0"})
+        self.assertEqual(self.apps["0.10.0"], {"playguard": "1.11.0", "pulka": "1.0.0", "playshelf": "1.0.0"})
         # bl:link moved: no release follows yet.
-        self.assertEqual(self.apps["0.11.0"], {"playguard": None, "playshelf": None})
+        self.assertEqual(self.apps["0.11.0"], {"playguard": None, "pulka": None, "playshelf": None})
+
+    def test_a_renamed_app_is_found_under_both_ids(self):
+        self.assertEqual(self.data["apps"]["playshelf"], self.data["apps"]["pulka"])
+        # One app, one row and one column on the page.
+        page = compat.tables(self.data, DATA["agents"][0]["protocols"])
+        self.assertEqual(page["matrix"].count("PlayShelf 1.0.0"), 1)
+        self.assertEqual(page["agents"].splitlines()[0].count("PlayShelf"), 1)
+        # The old id is written from the new one, never read back.
+        stale = {**self.data, "apps": {**self.data["apps"], "playshelf": []}}
+        self.assertEqual(compat.complete(stale)["apps"]["playshelf"], self.data["apps"]["pulka"])
 
     def test_cells(self):
         rows = self.rows()

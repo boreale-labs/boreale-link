@@ -57,8 +57,9 @@ the app that reads it:
 ```json
 {"schema": 1,
  "agents": [{"version": "0.3.0", "protocols": {"relay": 1, "ipc": 3, "documents": 1},
-             "apps": {"playguard": "1.4.0", "playshelf": null}}],
+             "apps": {"playguard": "1.4.0", "pulka": null, "playshelf": null}}],
  "apps": {"playguard": [{"version": "1.4.0", "library": "0.3.0", "protocols": {"relay": 1, "ipc": 3}}],
+          "pulka": [],
           "playshelf": []},
  "integration": [{"version": "0.10.0", "documents": 1}],
  "tried": []}
@@ -69,6 +70,11 @@ that agent, `null` when none is out yet. `library` is the release (or the commit
 this library the app was built with, `null` for an app from before the shared agent.
 `integration[].documents` is `null` for a boreale-ha from before the agent, which
 listens to other topics.
+
+PlayShelf is about to be renamed Pulka, and its module id goes from `playshelf` to
+`pulka` with it. Both keys are there and say the same, so a build finds itself under
+either id. `playshelf` is written from `pulka` and goes once the rename is done; in
+`tried`, use `pulka`.
 
 What an app does with it:
 

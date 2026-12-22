@@ -39,8 +39,12 @@ PROTOCOLS = {
 # The apps, and the protocols each one speaks to the agent.
 APPS = {
     "playguard": ("PlayGuard", ("relay", "ipc")),
-    "playshelf": ("PlayShelf", ("relay",)),
+    "pulka": ("PlayShelf", ("relay",)),   # the repository's name until it is renamed; GitHub redirects it after
 }
+# The id an app had before its rename: compat.json repeats the app's entries under it,
+# for the builds that still look themselves up there. "playshelf" goes once PlayShelf
+# is released, or installed everywhere, as Pulka; the label above changes with it.
+FORMER_IDS = {"pulka": "playshelf"}
 INTEGRATION = ("boreale-ha", "custom_components/boreale/const.py", r"^SCHEMA: Final = (\d+)")
 RESULTS = ("works", "fails")
 
@@ -68,13 +72,18 @@ def oldest(app, releases, agent_protocols):
     return min(fit, key=order) if fit else None
 
 
+def with_former_ids(by_app):
+    """`by_app`, and the same entries under the ids the renamed apps had before."""
+    return {**by_app, **{old: by_app[app] for app, old in FORMER_IDS.items()}}
+
+
 def complete(data):
     """`data` with what follows from the rest of it: newest first, "apps" of each agent."""
     apps = {app: sorted(data["apps"][app], key=lambda r: order(r["version"]), reverse=True) for app in APPS}
     agents = [{"version": a["version"], "protocols": a["protocols"],
-               "apps": {app: oldest(app, apps[app], a["protocols"]) for app in APPS}}
+               "apps": with_former_ids({app: oldest(app, apps[app], a["protocols"]) for app in APPS})}
               for a in sorted(data["agents"], key=lambda a: order(a["version"]), reverse=True)]
-    return {"schema": SCHEMA, "agents": agents, "apps": apps,
+    return {"schema": SCHEMA, "agents": agents, "apps": with_former_ids(apps),
             "integration": sorted(data["integration"], key=lambda r: order(r["version"]), reverse=True),
             "tried": data["tried"]}
 

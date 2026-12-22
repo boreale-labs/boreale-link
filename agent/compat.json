@@ -10,6 +10,7 @@
       },
       "apps": {
         "playguard": "1.4.0",
+        "pulka": null,
         "playshelf": null
       }
     },
@@ -22,6 +23,7 @@
       },
       "apps": {
         "playguard": "1.4.0",
+        "pulka": null,
         "playshelf": null
       }
     },
@@ -34,6 +36,7 @@
       },
       "apps": {
         "playguard": "1.4.0",
+        "pulka": null,
         "playshelf": null
       }
     }
@@ -69,6 +72,7 @@
         "protocols": {}
       }
     ],
+    "pulka": [],
     "playshelf": []
   },
   "integration": [
