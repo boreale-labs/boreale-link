@@ -185,6 +185,13 @@ Result pctl_set_pin(void)
     return auth_result(pctlauthRegisterPasscode());
 }
 
+static pctl_pin_screen_fn g_pin_screen;
+
+void pctl_pin_screen_watch(pctl_pin_screen_fn fn)
+{
+    g_pin_screen = fn;
+}
+
 Result pctl_ask_pin(void)
 {
     // GetPinCodeLength first: the applet must not be shown without a PIN.
@@ -196,6 +203,7 @@ Result pctl_ask_pin(void)
     pctl_ops_exit();
     if (R_FAILED(rc)) return rc;
     if (len == 0) return NXM_RC_NO_PIN;
+    if (g_pin_screen) g_pin_screen();
     return auth_result(pctlauthShowForConfiguration());
 }
 

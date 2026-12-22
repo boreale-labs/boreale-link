@@ -76,6 +76,13 @@ Result pctl_set_pin(void);
 // error otherwise. Changes
 // nothing, so read-only mode and the change check do not apply.
 Result pctl_ask_pin(void);
+// Told each time pctl_ask_pin() is about to open that screen, once the session is
+// closed and a PIN is known to be set: not called when nothing is shown. The
+// console keeps the caller's last frame behind its screen, so an app draws that
+// frame here. Runs on the thread that asked, which waits for it; it must not call
+// this layer. NULL (the default, and what the agent keeps): nobody is told.
+typedef void (*pctl_pin_screen_fn)(void);
+void pctl_pin_screen_watch(pctl_pin_screen_fn fn);
 
 // UnlockRestrictionTemporarily (1201) using the stored PIN read via GetPinCode
 // (1208), then verifies IsRestrictionTemporaryUnlocked (1006). Returns
