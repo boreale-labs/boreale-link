@@ -21,6 +21,7 @@ latest_SRC  := source/bl_kv.c source/bl_link_conf.c source/bl_latest.c tests/lat
 http_SRC    := source/bl_trace.c source/bl_net.c source/bl_http.c tests/http/test.c
 ntp_SRC     := source/bl_trace.c source/bl_ntp.c source/bl_net.c tests/ntp/test.c
 agent_conf_SRC := source/bl_kv.c source/bl_log.c source/bl_agent_conf.c tests/agent_conf/test.c
+redact_SRC  := source/bl_redact.c tests/redact/test.c
 log_SRC     := source/bl_log.c source/bl_trace.c tests/log/test.c
 rules_SRC   := source/bl_kv.c source/bl_jread.c modules/playguard/sync/sync_rules.c modules/playguard/sync/sync_breaks.c modules/playguard/sync/sync_week.c tests/rules/test.c
 breaks_SRC  := modules/playguard/sync/sync_breaks.c tests/breaks/test.c
@@ -36,7 +37,7 @@ compat_SRC  := modules/playguard/core/fw_compat.c tests/compat/test.c
 probe_SRC   := probe/source/probe_text.c probe/source/probe_menu.c probe/source/probe_view.c probe/source/probe_gfx.c probe/source/probe_font.c source/bl_kv.c tests/probe/test.c
 probe_link_SRC := probe/source/probe_link.c tests/probe_link/test.c
 rescue_SRC  := modules/playguard/core/rescue.c tests/rescue/test.c
-TESTS       := hosver console_id compat rescue probe probe_link awake agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log rules breaks apply week seen orders engine
+TESTS       := hosver console_id compat rescue probe probe_link awake agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week seen orders engine
 
 .PHONY: test clean
 test: $(addprefix $(OUT)/,$(TESTS))

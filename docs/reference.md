@@ -22,6 +22,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `source/bl_agent_conf.{h,c}` | `sd:/config/boreale/agent.conf`, the agent's own settings: `check_versions`, `check_clock` (both on by default), `ntp_server`, and the journal's `log_level`, `log_max_kb`, `log_keep_files` (`schema` 2), with setters for a settings screen. |
 | `source/bl_trace.{h,c}` | How the transport (net, TLS, MQTT, session, HTTP, NTP) and the console readers write to the caller's journal: `BL_TRACE(level, module, fmt, …)` hands one line to the sink the caller installed (`bl_trace_set`, `bl_trace_level_set`); no sink or a level over the threshold is one integer comparison, before any argument is evaluated. Host-tested (`tests/log`). `bl_trace_fail_level` says a failure that keeps coming back once, `bl_trace_sm_hint` what a refusal of the service manager means. |
 | `source/bl_log.{h,c}` | The journal's line format (`HH:MM:SS.mmm L module text`) and its reader (older lines still read), the levels and the zero-cost test before formatting, the write buffer, and the size-rotated file (`agent.log`, `.1` … `.N`). Host-tested (`tests/log`). |
+| `source/bl_redact.{h,c}` | What names the console or its network, kept out of a journal: the broker's address and the console's ids (given by the caller, the ones before too), and any IPv4, IPv6, MAC or local-network name, replaced by the marks of boreale-kit's report filter (`<broker>`, `<id>`, `<lan-ip>`, `<ip>`, `<mac>`, `<lan-host>`). Host-tested (`tests/redact`). |
 | `source/bl_http.{h,c}` | One HTTP/1.0 GET over a `BlIo` (plain or TLS): status, `Location`, `ETag`, the body in pieces. `bl_http_fetch` adds the network rules: every wait bounded (`timeout_ms`, and `total_ms` for the whole exchange), a connection that fails to open or is lost before a status line replaced `retries` times after `retry_wait_ms` (3 s), never after an answer and never handing a body twice, and `if_none_match` for a conditional request (a 304 has no body). Host-tested (`tests/http`). |
 | `source/bl_hosver.{h,c}` | `bl_hosver_sync()`: raises the firmware version that libnx gates service commands on to set:sys's when the loader gave less (an NRO on the Switch 2 is told 20.0.0 while set:sys says 23.0.1). A homebrew calls it once at startup, before its first service command; the agent and the probe do the same inline. Bit 31 (Atmosphère) is kept, never lowered. Host-tested (`tests/hosver`). |
 | `source/bl_awake.{h,c}` | The time the console slept through, seen as late rounds of a ticker thread (the agent's watchdog): a read's duration leaves it out, so a service call blocked around a sleep is not counted as a hang. A call blocked by a sleep the ticker did not see (threads kept running) is said too (`bl_awake_unseen`). Host-tested (`tests/awake`). |
@@ -190,7 +191,7 @@ log_keep_files=3         rotated files kept, agent.log.1 … .N (1-10)
 ### The agent's journal
 
 `sd:/config/boreale/agent.log` holds the agent's journal, one record per line
-(`bl_log`): `10:42:07.315 I link started (host, tls)`, the time of day to the
+(`bl_log`): `10:42:07.315 I link started (<broker>:8883, tls)`, the time of day to the
 millisecond, the level (E, W, I, D, V), a short module (`net`, `tls`, `mqtt`,
 `link`, `sync`, `ipc`, `order`, `pctl`, `pdm`, `read`, `rules`, `week`, `breaks`,
 `clock`, `check`, `sd`…) and the text. Each level has its job: Error is a
@@ -207,6 +208,13 @@ groups (every 3 s at most), the file rotates at `log_max_kb` and keeps
 when `agent.conf` changes, within 10 s. A `schema` 1 file reads with the
 defaults and is written as `schema` 2 on the next save. The last 150 lines
 (cut at 160 characters) are also what PlayGuard reads over IPC.
+
+The broker's address and the console's id are never written, at any level:
+every line goes through `bl_redact` before it reaches the card or the IPC, and
+says `<broker>` and `<id>` instead, with the marks a report sent from a
+homebrew has. The port, TLS or not, the topics, the durations and the error
+codes stay. A journal written by an older agent keeps its lines until it
+rotates out; a homebrew hides them when it sends a report.
 
 The agent's checks thread reads the release pages (`github.com/<repo>/releases/latest`
 redirects to the newest tag: no API, no rate limit) and switchbrew's
