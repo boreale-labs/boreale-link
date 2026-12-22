@@ -313,11 +313,12 @@ it does not know):
 |---|---|---|
 | `name`, `version` | `boreale-link`, the library's version | `boreale-probe`, the same version |
 | `protocol` | The `bl:link` protocol the agent speaks (`BL_RELAY_PROTOCOL`) | none: it has no contract with an app |
+| `protocols` | All of them: `relay` (the same number), `ipc` (`pg:agent`'s, for PlayGuard), `documents` (the `schema` of what it publishes); which releases that suits: [`docs/compatibility.md`](../docs/compatibility.md) | none |
 | `tid`, `sha256` | The program ID, the nsp's SHA-256 | none |
 | `kit`, `commit` | The commits of boreale-kit and of this library it was built from | the same |
 | `files` | One entry per console: `platform` (`switch`, `switch2`), `name`, `size`, `sha256` | the same, two entries in a release |
 
-`commit` and `files` came with 0.4.0. A module whose contract with its app is the
+`protocols`, `commit` and `files` came with 0.4.0. A module whose contract with its app is the
 rescue proof (PlayGuard's rescue module) puts `RESCUE_PROOF_FORMAT`
 (`modules/playguard/core/rescue.h`) in `protocol`.
 

@@ -37,6 +37,7 @@ jobs:
       agent: ${{ steps.plan.outputs.agent }}
       probe: ${{ steps.plan.outputs.probe }}
       hostagent: ${{ steps.plan.outputs.hostagent }}
+      released: ${{ steps.plan.outputs.released }}
       cc: ${{ steps.plan.outputs.cc }}
       platforms: ${{ steps.plan.outputs.platforms }}
     steps:
@@ -60,6 +61,8 @@ jobs:
               - 'agent/KIT_REF'
               - 'source/**'
               - 'modules/**'
+            compat:
+              - 'agent/*compat*'
             infra:
               - '.github/**'
               - '**/Makefile'
@@ -71,6 +74,7 @@ jobs:
           LIB: ${{ steps.filter.outputs.lib }}
           AGENT: ${{ steps.filter.outputs.agent }}
           PROBE: ${{ steps.filter.outputs.probe }}
+          COMPAT: ${{ steps.filter.outputs.compat }}
           INFRA: ${{ steps.filter.outputs.infra }}
         run: |
           set -e
@@ -87,6 +91,8 @@ jobs:
             echo "agent=$(on "$AGENT")"
             echo "probe=$(on "$PROBE")"
             echo "hostagent=$(on "$AGENT")"
+            # Not with the workflows: a release out since then is not their business.
+            case "$EVENT" in schedule|workflow_dispatch) echo "released=true" ;; *) echo "released=${COMPAT:-false}" ;; esac
             if [ "$full" = true ]; then
               echo 'cc=["gcc","clang"]'
               echo 'platforms=["switch","switch2"]'
@@ -131,6 +137,25 @@ jobs:
               -c "$f" -o "build/switch/$(basename "$f" .c).o"
           done
           ls -l build/switch
+
+  # Which releases work together (docs/compatibility.md): on every change, the
+  # tables say what this source does; nightly, on demand and when they change,
+  # they also match the tags of the agent, the apps and the integration.
+  compat:
+    needs: changes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The rules
+        run: python3 agent/test_compat.py
+      - name: The tables and this source
+        run: python3 agent/compat.py
+      - name: The tables and the releases
+        if: needs.changes.outputs.released == 'true'
+        run: python3 agent/compat.py --released
 
   # The agent and the console probe, built as a release builds them, each kept
   # as an artifact named after its build (components.yml).
@@ -186,7 +211,7 @@ jobs:
   # skipped jobs (nothing relevant in the diff) pass.
   ci-ok:
     if: always()
-    needs: [ changes, host-tests, switch, components, host-agent ]
+    needs: [ changes, host-tests, switch, compat, components, host-agent ]
     runs-on: ubuntu-26.04
     timeout-minutes: 2
     steps:

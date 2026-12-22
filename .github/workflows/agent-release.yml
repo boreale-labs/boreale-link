@@ -78,6 +78,8 @@ jobs:
             jq -r '.files[] | "\(.sha256)  \(.name)"' "dist/$m.json" | (cd dist && sha256sum -c -)
           done
           [ "$(jq '.files | length' dist/boreale-probe.json)" = 2 ]
+          jq -e '.protocols.relay == .protocol and ([.protocols.relay, .protocols.ipc, .protocols.documents] | all(type == "number"))' \
+            dist/boreale-link.json > /dev/null
           {
             echo "### The files of $LABEL"
             echo '```'

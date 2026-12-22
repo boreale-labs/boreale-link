@@ -24,7 +24,9 @@ test; that build only exists in CI.
   it, a key that changes meaning raises it. A reader skips what it does not know
   and treats a newer `schema` as absent, without rewriting it. Each reader has
   tests for absent, newer and unknown key.
-- A change to an interface says which homebrews must follow.
+- A change to an interface says which homebrews must follow. One that raises a protocol
+  (`BL_RELAY_PROTOCOL`, `AGENT_PROTOCOL`, `SYNC_SCHEMA`) runs `agent/compat.py --update`:
+  [`docs/compatibility.md`](docs/compatibility.md) then says which apps cannot take the next agent.
 
 ## Pull requests
 
