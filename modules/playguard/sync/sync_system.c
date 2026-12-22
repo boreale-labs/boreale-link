@@ -55,6 +55,9 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
     bl_json_kstr_or_null(&j, "app", s->app_version);
     bl_json_kstr_or_null(&j, "agent", s->agent_version);
     bl_json_kstr_or_null(&j, "agent_build", s->agent_build);   // added to schema 1: a reader that does not know it skips it
+    // Two versions compare only when both follow the same numbers (added to schema 1 too).
+    bl_json_kstr_or_null(&j, "agent_source", s->agent_source);
+    bl_json_kstr_or_null(&j, "agent_channel", s->agent_channel);
     bl_json_obj_end(&j);
 
     // Who the console is: where its id comes from, and the id it had before
@@ -95,6 +98,7 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
             bl_json_kstr_or_null(&j, "hekate", l->hekate);
             bl_json_kstr_or_null(&j, "syspatch", l->syspatch);
             bl_json_kstr_or_null(&j, "integration", l->integration);
+            bl_json_kstr_or_null(&j, "agent", l->agent);   // boreale-link's: compares with versions.agent of that source only
             bl_json_obj_end(&j);
         }
         if (con) {

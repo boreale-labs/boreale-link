@@ -68,7 +68,7 @@ boreale-kit's `tests/sysmodule_flow/`).
   same weekday a week later). The day after "no more play today", or when
   the usual limit was "no limit", it leaves the question to PlayGuard.
 - Checks, when `agent.conf` asks (both checks are on by default), the newest Atmosphère, hekate,
-  sys-patch, firmware and Home Assistant integration, and the console's clocks
+  sys-patch, firmware, Home Assistant integration and agent, and the console's clocks
   against a time server, from a thread of its own (every 12 h and 24 h, retried
   after a failure): `latest.conf` and the `latest` and `clock` of `system`. See
   the library's README, « What the agent checks ».
@@ -231,6 +231,10 @@ is built with the kit **beside** it (`../../boreale-kit` from this folder).
   the state, `null` when unknown, and prints it in its report. Left unset, it
   is the short commit of this library's checkout. `versions.agent` keeps
   meaning the version alone.
+
+  `AGENT_SOURCE` and `AGENT_CHANNEL` say where the build comes from (below). An
+  app that compiles the agent with its own version passes its module id:
+  `AGENT_SOURCE=playguard AGENT_CHANNEL=release`. Left unset, both are unknown.
 - **From this repository**, as the CI and a release do: check boreale-kit out at the
   commit `KIT_REF` names, next to this repository, then `make` here and
   `AGENT_VERSION=1.2.0 ./dist.sh`.
@@ -238,6 +242,47 @@ is built with the kit **beside** it (`../../boreale-kit` from this folder).
 - **On a desktop** (`agent/host/`): the same `main.c` against a made-up console,
   to test what the agent publishes with a real broker. See
   [`host/README.md`](host/README.md).
+
+## Which agent runs, and whether there is a newer one
+
+The `system` document (`<prefix>/<id>/system`, retained, `schema` 1) says it. The
+words are those of the `version.txt` boreale-kit writes beside the module
+(`source=`, `channel=`), but these come from the build itself, so they hold for
+an agent copied by hand too:
+
+```json
+{"schema": 1,
+ "versions": {"app": "1.5.0+abc1234", "agent": "0.4.0", "agent_build": "0.4.0+2bd4996",
+              "agent_source": "boreale-link", "agent_channel": "release"},
+ "latest": {"checked": 1792000000, "integration": "0.9.0", "agent": "0.5.0"}}
+```
+
+(The other keys are left out here.)
+
+| Key | Values |
+|---|---|
+| `versions.agent` | The version alone, `X.Y.Z` |
+| `versions.agent_build` | The full build: `0.4.0+2bd4996`, `0.4.0-pr101+1f0a059`, `0.4.0-main+2bd4996` |
+| `versions.agent_source` | Whose numbers `versions.agent` follows: `boreale-link` for a build of this repository, the module id of the app that compiled it otherwise (`playguard`, `playshelf`) |
+| `versions.agent_channel` | `release`, `main`, `pr`, or `commit` (any other build). A `main` or `pr` build carries the last release's version |
+| `latest.agent` | The newest release of this library, `X.Y.Z`. Read with the others every 12 h (`check_versions`); pre-releases do not count |
+
+How a reader compares, the rules boreale-kit has on the console:
+
+- **`agent_source` is `boreale-link`**: `versions.agent` compares with
+  `latest.agent`, never with `versions.app`, and only when `agent_channel` is
+  `release`. Another channel was picked on purpose: no update is offered.
+- **`agent_source` is an app's id**: the version is that app's. PlayGuard's
+  compares with `versions.app`; never with `latest.agent`.
+- **`agent_source` is `null` or absent** (an agent from before these keys, or a
+  build that does not say): it is not known whose numbers these are. A reader
+  keeps what it did before.
+- **A value a reader does not know**: nothing is compared.
+
+`latest` is absent when the checks are off or `publish_hardware` is; `latest.agent`
+is `null` until it was read, for up to 12 h after an update from an agent that did
+not look for it. The keys were added to schema 1: a reader from before skips them,
+and an agent from before leaves them out.
 
 ## Release
 
@@ -285,7 +330,8 @@ artifacts named after the build,
 component is `agent`, `probe-switch` or `probe-switch2`; each artifact holds its
 files and its manifest. The version is the last release's, so a build is older
 than the release that follows it; its full build is `0.3.0-pr101+1f0a059`
-(`0.4.0+2bd4996` for a release).
+(`0.4.0+2bd4996` for a release). The agent is built with `AGENT_SOURCE=boreale-link`
+and the channel `pr`, `main`, `release`, or `commit` for a run by hand on a branch.
 
 `KIT_REF` is the commit of boreale-kit the agent is built with: it moves in a pull
 request of its own, tested by `ci.yml`, never by a release.

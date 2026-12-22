@@ -4,8 +4,8 @@
 // serial number (only when sync.conf's publish_serial says so), the space
 // left, power, network and when it started. Built by PlayGuard and by the
 // agent from the same readers (core/console_info.h); unknown values are null.
-// The agent adds `latest` (the newest Atmosphère, hekate, firmware, sys-patch and
-// integration it saw) and `clock` (how far the clocks are from a time server)
+// The agent adds `latest` (the newest Atmosphère, hekate, firmware, sys-patch,
+// integration and agent it saw) and `clock` (how far the clocks are from a time server)
 // when its checks are on: a document without them is a console nobody checks.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #pragma once
@@ -48,6 +48,10 @@ typedef struct {
     // Last, so that an initializer that stops at agent_build keeps working.
     const char         *id_source;       // where the console id comes from ("nand", "stored"); NULL unknown
     const char         *former_id;       // the device id the console had before it was made from the NAND; NULL or "": none
+    // Where the agent's build comes from, the words of its version.txt on the SD
+    // card (boreale-kit's util/sysmodule.hpp). NULL or "": the build did not say.
+    const char         *agent_source;    // whose numbers agent_version follows: "boreale-link", or the app that built it ("playguard")
+    const char         *agent_channel;   // "release", "main", "pr" or "commit"
 } SyncSystem;
 
 size_t sync_system_build(const SyncSystem *s, char *out, size_t cap);

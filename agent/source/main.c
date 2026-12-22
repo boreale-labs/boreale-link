@@ -72,6 +72,13 @@
 #ifndef AGENT_BUILD
 #define AGENT_BUILD ""   // unknown: the documents say null
 #endif
+// Whose numbers AGENT_VERSION follows and which kind of build it is (agent/Makefile).
+#ifndef AGENT_SOURCE
+#define AGENT_SOURCE ""   // unknown: null too
+#endif
+#ifndef AGENT_CHANNEL
+#define AGENT_CHANNEL ""
+#endif
 
 #define DATA_DIR     "sdmc:/config/playguard"
 #define CONF_PATH    DATA_DIR "/sync.conf"
@@ -1183,8 +1190,9 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
 static size_t host_report(void *ctx, char *out, size_t cap)
 {
     (void)ctx;
-    int at = snprintf(out, cap, "=== Boreale Link report ===\nagent version: %s\nagent build: %s\nfirmware: %s\n\n",
-                      AGENT_VERSION, AGENT_BUILD[0] ? AGENT_BUILD : "unknown", g_firmware);
+    int at = snprintf(out, cap, "=== Boreale Link report ===\nagent version: %s\nagent build: %s\nagent source: %s, channel: %s\nfirmware: %s\n\n",
+                      AGENT_VERSION, AGENT_BUILD[0] ? AGENT_BUILD : "unknown",
+                      AGENT_SOURCE[0] ? AGENT_SOURCE : "unknown", AGENT_CHANNEL[0] ? AGENT_CHANNEL : "unknown", g_firmware);
     if (at < 0 || (size_t)at >= cap) return 0;
     const char *was = phase("a report (time, pctl)");
     time_clock_dump(out + at, cap - (size_t)at);
@@ -1424,7 +1432,8 @@ static size_t host_system(void *ctx, char *out, size_t cap)
     sync_conf_id_to_device(g_conf.former_console_id, g_emummc, former_device_id);
     SyncSystem s = { now, &si, &live, &sd, &nand, hekate, app_version, AGENT_VERSION,
                      g_conf.publish_serial && g_nro.serial[0] ? g_nro.serial : NULL, &g_conf, &health,
-                     checks ? &latest : NULL, AGENT_BUILD, bl_console_id_source_name(g_cid.source), former_device_id };
+                     checks ? &latest : NULL, AGENT_BUILD, bl_console_id_source_name(g_cid.source), former_device_id,
+                     AGENT_SOURCE, AGENT_CHANNEL };
     const size_t built = sync_system_build(&s, out, cap);
     ALOG(BL_LOG_VERBOSE, "system", "document %u B; heap used %d of %d B, uptime %u s, checks %s", (unsigned)built, (int)mi.uordblks,
          INNER_HEAP_SIZE, (unsigned)(bl_now_ms() / 1000), checks ? "on" : "off");
@@ -1784,6 +1793,7 @@ static bool checks_versions(BlTls *tls, int64_t now)
         { "CTCaer/hekate", offsetof(BlLatest, hekate) },
         { "impeeza/sys-patch", offsetof(BlLatest, syspatch) },
         { "boreale-labs/boreale-ha", offsetof(BlLatest, integration) },
+        { "boreale-labs/boreale-link", offsetof(BlLatest, agent) },
     };
     BlLatest l;
     mutexLock(&g_lock);
@@ -1806,8 +1816,8 @@ static bool checks_versions(BlTls *tls, int64_t now)
         ALOG(check_warn(BL_LOG_INFO), "check", "versions: nothing read (%u ms)%s", (unsigned)(bl_now_ms() - t0), g_check_quiet ? ", the network is not back yet?" : "");
         return false;
     }
-    ALOG(BL_LOG_DEBUG, "check", "versions: done in %u ms (sys-patch %.16s, boreale-ha %.16s, firmware %.16s)", (unsigned)(bl_now_ms() - t0),
-         l.syspatch[0] ? l.syspatch : "?", l.integration[0] ? l.integration : "?", l.firmware[0] ? l.firmware : "?");
+    ALOG(BL_LOG_DEBUG, "check", "versions: done in %u ms (sys-patch %.16s, boreale-ha %.16s, agent %.16s, firmware %.16s)", (unsigned)(bl_now_ms() - t0),
+         l.syspatch[0] ? l.syspatch : "?", l.integration[0] ? l.integration : "?", l.agent[0] ? l.agent : "?", l.firmware[0] ? l.firmware : "?");
     l.checked = now;
     mutexLock(&g_lock);
     g_latest = l;

@@ -33,11 +33,12 @@ orders_SRC  := modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_c
 engine_SRC  := source/bl_trace.c source/bl_net.c source/mqtt_packet.c source/mqtt_client.c source/bl_session.c source/bl_kv.c source/bl_link_conf.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_records.c modules/playguard/sync/sync_engine.c tests/engine/test.c
 seen_SRC    := source/bl_kv.c modules/playguard/sync/sync_seen.c tests/seen/test.c
 agent_SRC    := agent/source/agent_core.c agent/source/agent_relay.c source/bl_relay.c source/bl_app.c source/bl_kv.c source/bl_log.c source/bl_trace.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_records.c tests/agent/test.c
+system_SRC  := source/bl_json.c source/bl_jread.c source/bl_kv.c source/bl_link_conf.c source/bl_latest.c modules/playguard/core/console_info_pure.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_system.c tests/system/test.c
 compat_SRC  := modules/playguard/core/fw_compat.c tests/compat/test.c
 probe_SRC   := probe/source/probe_text.c probe/source/probe_menu.c probe/source/probe_view.c probe/source/probe_gfx.c probe/source/probe_font.c source/bl_kv.c tests/probe/test.c
 probe_link_SRC := probe/source/probe_link.c tests/probe_link/test.c
 rescue_SRC  := modules/playguard/core/rescue.c tests/rescue/test.c
-TESTS       := hosver console_id compat rescue probe probe_link awake agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week seen orders engine
+TESTS       := hosver console_id compat rescue probe probe_link awake agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week seen orders engine system
 
 .PHONY: test clean
 test: $(addprefix $(OUT)/,$(TESTS))

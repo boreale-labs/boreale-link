@@ -15,6 +15,7 @@ static void test_round_trip(void)
     CHECK(bl_latest_versions_due(&l, 1000) && bl_latest_clock_due(&l, 1000));
     snprintf(l.atmosphere, sizeof(l.atmosphere), "1.12.0");
     snprintf(l.syspatch, sizeof(l.syspatch), "1.6.3.0");
+    snprintf(l.agent, sizeof(l.agent), "0.4.0");
     snprintf(l.clock_server, sizeof(l.clock_server), "pool.ntp.org");
     l.checked = 1792000000;
     l.clock_checked = 1792000100;
@@ -29,7 +30,7 @@ static void test_round_trip(void)
     BlLatest r;
     bl_latest_parse(&r, out, n);
     CHECK(r.checked == 1792000000 && r.clock_checked == 1792000100);
-    CHECK(!strcmp(r.atmosphere, "1.12.0") && !strcmp(r.syspatch, "1.6.3.0") && !r.hekate[0]);
+    CHECK(!strcmp(r.atmosphere, "1.12.0") && !strcmp(r.syspatch, "1.6.3.0") && !strcmp(r.agent, "0.4.0") && !r.hekate[0]);
     CHECK(r.clock_network == -2 && r.clock_user == 40 && !strcmp(r.clock_server, "pool.ntp.org"));
     CHECK(r.clock_network_rc == 0x1a2b3 && r.clock_user_rc == 0);
     CHECK(bl_latest_may_write(&r));
@@ -40,7 +41,7 @@ static void test_unknown_and_newer(void)
     BlLatest l;
     const char *text = "schema=1\nhekate=6.5.4\nfuture_key=kept\nfirmware=garbage\nclock_network=abc\nclock_user=99999999999\nclock_network_rc=-1\nclock_user_rc=abc\n";
     bl_latest_parse(&l, text, strlen(text));
-    CHECK(!strcmp(l.hekate, "6.5.4") && !l.firmware[0]);   // not a version: unknown
+    CHECK(!strcmp(l.hekate, "6.5.4") && !l.firmware[0] && !l.agent[0]);   // not a version, or a file from before the key: unknown
     CHECK(l.clock_network == 0 && l.clock_user == 0);      // not a number, out of range
     CHECK(l.clock_network_rc == 0 && l.clock_user_rc == 0);   // an absent or unreadable code: the clock was read
     char out[512];

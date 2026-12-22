@@ -50,6 +50,7 @@ jobs:
       label: ${{ steps.label.outputs.label }}
       version: ${{ steps.label.outputs.version }}
       build: ${{ steps.label.outputs.build }}
+      channel: ${{ steps.label.outputs.channel }}
       sha: ${{ steps.label.outputs.sha }}
       kit: ${{ steps.kit.outputs.kit }}
     steps:
@@ -73,9 +74,11 @@ jobs:
           if [ -n "$TAG" ]; then
             [ "$TAG" = "v$version" ] || { echo "tag $TAG != version $version" >&2; exit 1; }
             HEAD_SHA=$(git rev-parse HEAD)
-            ref=release
-          elif [ -n "$PR" ]; then ref="pr$PR"
-          else ref=$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9._' '-' | tr -s '-' | cut -c1-20); fi
+            ref=release channel=release
+          elif [ -n "$PR" ]; then ref="pr$PR" channel=pr
+          else ref=$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9._' '-' | tr -s '-' | cut -c1-20)
+            if [ "$REF_NAME" = main ]; then channel=main; else channel=commit; fi
+          fi
           sha7=${HEAD_SHA:0:7}
           if [ -n "$TAG" ]; then build="$version+$sha7"; else build="$version-$ref+$sha7"; fi
           {
@@ -83,6 +86,7 @@ jobs:
             echo "sha=$HEAD_SHA"
             echo "label=$version-$ref-$sha7"
             echo "build=$build"
+            echo "channel=$channel"
           } | tee -a "$GITHUB_OUTPUT"
       - name: The kit's commit
         # It comes from a file of the change under test: it must be a full SHA
@@ -107,6 +111,8 @@ jobs:
       LABEL: ${{ needs.meta.outputs.label }}
       AGENT_VERSION: ${{ needs.meta.outputs.version }}
       AGENT_BUILD: ${{ needs.meta.outputs.build }}
+      AGENT_SOURCE: boreale-link
+      AGENT_CHANNEL: ${{ needs.meta.outputs.channel }}
       COMMIT: ${{ needs.meta.outputs.sha }}
       KIT_COMMIT: ${{ needs.meta.outputs.kit }}
     steps:
@@ -126,7 +132,7 @@ jobs:
         run: |
           set -e
           git config --global --add safe.directory '*'
-          make AGENT_VERSION="$AGENT_VERSION" AGENT_BUILD="$AGENT_BUILD"
+          make AGENT_VERSION="$AGENT_VERSION" AGENT_BUILD="$AGENT_BUILD" AGENT_SOURCE="$AGENT_SOURCE" AGENT_CHANNEL="$AGENT_CHANNEL"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ./dist.sh
           cat out/boreale-link.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -11,10 +11,13 @@ OUT     := $(TOPDIR)/out
 CC      ?= cc
 AGENT_VERSION ?= 0.0.0-host
 AGENT_BUILD   ?= $(shell git -C $(LINK) rev-parse --short=9 HEAD 2>/dev/null)
+AGENT_SOURCE  ?= boreale-link
+AGENT_CHANNEL ?= commit
 
 INC     := -I$(TOPDIR)/shim -I$(LINK)/agent/source -I$(LINK)/source -I$(PG) -I$(PG)/core -I$(PG)/sync -I$(PG)/util -I$(KIT) -I$(KIT)/core
 CFLAGS  ?= -std=gnu11 -O1 -g -Wall -Wextra -Wno-deprecated-declarations -Wno-unused-parameter
-CFLAGS  += -DNX_HOST_TEST -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$(AGENT_BUILD)\" $(INC)
+CFLAGS  += -DNX_HOST_TEST -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$(AGENT_BUILD)\" \
+           -DAGENT_SOURCE=\"$(AGENT_SOURCE)\" -DAGENT_CHANNEL=\"$(AGENT_CHANNEL)\" $(INC)
 
 # Everything the console build compiles (agent/Makefile's CFILES) except what
 # talks to a service: those have a fake in fake_console.c / host_ipc.c.

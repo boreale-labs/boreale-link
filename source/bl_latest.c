@@ -45,6 +45,7 @@ static void on_kv(void *ctx, const char *key, const char *value)
     else if (!strcmp(key, "firmware")) set_version(l->firmware, value);
     else if (!strcmp(key, "syspatch")) set_version(l->syspatch, value);
     else if (!strcmp(key, "integration")) set_version(l->integration, value);
+    else if (!strcmp(key, "agent")) set_version(l->agent, value);
     else bl_kv_keep(&l->file, key, value);
 }
 
@@ -68,10 +69,10 @@ size_t bl_latest_write(const BlLatest *l, char *out, size_t cap)
         if (*c == '\n' || *c == '\r') *c = '\0';
     int n = snprintf(out, cap,
         "# Boréale: what the console runs on, as the agent last saw it.\n"
-        "schema=%u\nchecked=%lld\natmosphere=%s\nhekate=%s\nfirmware=%s\nsyspatch=%s\nintegration=%s\n"
+        "schema=%u\nchecked=%lld\natmosphere=%s\nhekate=%s\nfirmware=%s\nsyspatch=%s\nintegration=%s\nagent=%s\n"
         "clock_checked=%lld\nclock_network=%d\nclock_user=%d\nclock_server=%s\nclock_network_rc=%u\nclock_user_rc=%u\n",
         (unsigned)BL_LATEST_SCHEMA, (long long)l->checked, l->atmosphere, l->hekate, l->firmware, l->syspatch,
-        l->integration, (long long)l->clock_checked, (int)l->clock_network, (int)l->clock_user, server,
+        l->integration, l->agent, (long long)l->clock_checked, (int)l->clock_network, (int)l->clock_user, server,
         (unsigned)l->clock_network_rc, (unsigned)l->clock_user_rc);
     if (n < 0 || (size_t)n >= cap) return 0;
     BlKvFile kept = l->file;
