@@ -37,6 +37,7 @@
 #include "bl_agent_conf.h"
 #include "bl_awake.h"
 #include "bl_log.h"
+#include "bl_redact.h"
 #include "bl_app.h"
 #include "bl_cache.h"
 #include "bl_console_id.h"
@@ -202,6 +203,8 @@ void        agent_ipc_start(void);
 // (log_flush) and rotated by size. The level (agent.conf's log_level) is read
 // before a line is formatted (ALOG, agent_core.h); the file's limits are the
 // same file's log_max_kb and log_keep_files, read again when it changes.
+// The broker's address and the console's ids never enter it, at any level: each
+// line, the library's too, goes through bl_redact (agent_logf) before it is kept.
 volatile int g_log_level = BL_LOG_INFO;
 static volatile uint32_t g_log_max_kb = BL_LOG_KB_DEFAULT, g_log_keep = BL_LOG_KEEP_DEFAULT;
 #define AGENT_LOG_PATH   "sdmc:/" BL_AGENT_LOG_FILE
@@ -210,6 +213,7 @@ static volatile uint32_t g_log_max_kb = BL_LOG_KB_DEFAULT, g_log_keep = BL_LOG_K
 #define LOG_FLUSH_MS     3000ULL
 static char     g_log_store[LOG_BUF_SIZE];
 static BlLogBuf g_log_buf;   // under g_lock
+static BlRedact g_redact;    // under g_lock
 static uint64_t g_log_flushed_at;
 
 // The local time of day from the wall clock read once a turn, to the
@@ -230,15 +234,16 @@ static bool wall_clock(unsigned *h, unsigned *m, unsigned *s, unsigned *ms)
 
 void agent_logf(BlLogLevel level, const char *module, const char *fmt, ...)
 {
-    char text[BL_LOG_LINE_MAX - 32], line[BL_LOG_LINE_MAX];
+    char text[BL_LOG_LINE_MAX - 32], clean[BL_LOG_LINE_MAX], line[BL_LOG_LINE_MAX];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(text, sizeof(text), fmt, ap);
     va_end(ap);
     unsigned h = 0, m = 0, s = 0, ms = 0;
     const bool known = wall_clock(&h, &m, &s, &ms);
-    bl_log_format(line, sizeof(line), known, h, m, s, ms, level, module, text);
     mutexLock(&g_lock);
+    bl_redact(&g_redact, text, clean, sizeof(clean));
+    bl_log_format(line, sizeof(line), known, h, m, s, ms, level, module, clean);
     agent_log(&g_shared, line);
     bl_logbuf_add(&g_log_buf, line);
     mutexUnlock(&g_lock);
@@ -249,6 +254,23 @@ void agent_logf(BlLogLevel level, const char *module, const char *fmt, ...)
 static void trace_sink(BlLogLevel level, const char *module, const char *text)
 {
     agent_logf(level, module, "%s", text);
+}
+
+// What the journal hides from now on: before the first line that could say it.
+static void log_hide(BlRedactKind kind, const char *value)
+{
+    mutexLock(&g_lock);
+    bl_redact_add(&g_redact, kind, value);
+    mutexUnlock(&g_lock);
+}
+
+// An id and, on emuMMC, the one it gives that system's device.
+static void log_hide_id(const char *id)
+{
+    char device[SYNC_ID_LEN + 1];
+    sync_conf_id_to_device(id, g_emummc, device);
+    log_hide(BlRedact_Id, id);
+    log_hide(BlRedact_Id, device);
 }
 
 // The lines waiting go to the card: at most every LOG_FLUSH_MS, or at once
@@ -524,6 +546,8 @@ static void apply_console_id(void)
     bl_console_id_resolve(before, author ? g_author : NULL, &g_cid);
     snprintf(g_conf.console_id, sizeof(g_conf.console_id), "%s", g_cid.id);
     snprintf(g_conf.former_console_id, sizeof(g_conf.former_console_id), "%s", g_cid.former);
+    log_hide_id(before);
+    log_hide_id(g_cid.id);
     ALOG(BL_LOG_VERBOSE, "id", "link.conf says '%s', the NAND says %s, set:sys %s", before, g_cid.source == BlConsoleIdSource_Nand ? g_cid.id : "(no id)",
          author ? "read" : "not read");
     switch (g_cid.source) {
@@ -555,6 +579,7 @@ static void load_conf(void)
         sync_conf_from_link(&g_conf, &g_link);
         g_conf_ok = true;
     }
+    log_hide(BlRedact_Broker, g_conf.host);
     g_conf.emummc = g_emummc;   // this system's device (sync_conf_device_id)
     apply_console_id();
     g_conf_mtime = mtime_of(CONF_PATH);

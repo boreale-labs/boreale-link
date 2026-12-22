@@ -67,7 +67,7 @@ console_name=Salon
 topic_prefix=boreale
 discovery_prefix=homeassistant
 CONF
-printf 'schema=1\ncheck_versions=0\ncheck_clock=0\nlog_level=debug\n' > "$SD/config/boreale/agent.conf"
+printf 'schema=1\ncheck_versions=0\ncheck_clock=0\nlog_level=verbose\n' > "$SD/config/boreale/agent.conf"
 printf 'schema=1\nname=PlayGuard\nversion=1.4.0\nnro=switch/PlayGuard.nro\npublish=1\n' > "$SD/config/boreale/apps/playguard.conf"
 : > "$SD/switch/PlayGuard.nro"
 # PlayGuard last ran on this firmware and let the agent write; the policy is auto.
@@ -133,6 +133,16 @@ grep -q "^console_id=$ID\$" "$SD/config/boreale/link.conf" && echo "ok   link.co
 printf 'crash\n' >&4
 wait "$AGENT2" 2>/dev/null || true
 exec 4>&-
+
+# The journal at its most detailed, over both runs: neither the broker's address nor either id.
+cat "$SD"/config/boreale/agent.log* > "$WORK/journal"
+check "the journal says the link started, the broker hidden" "$WORK/journal" " I link started \(<broker>:$PORT, tcp\)" 1
+check "the journal names topics, the id hidden" "$WORK/journal" " V mqtt publish boreale/<id>/" 1
+if grep -nEi "127\.0\.0\.1|$ID|$NEWID" "$WORK/journal" | head -n 5 | grep .; then
+    echo "FAIL the journal holds the broker's address or a console id"; FAILED=1
+else
+    echo "ok   the journal holds no address and no id"
+fi
 
 if [ "$FAILED" -ne 0 ]; then
     echo "--- agent output"; tail -n 20 "$WORK/agent.out"
