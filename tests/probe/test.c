@@ -266,6 +266,14 @@ static void test_trials_and_mask(void)
     CHECK(probe_mask_toggle(d, t0) == d);
     CHECK(!probe_mask_has(probe_mask_toggle(d, probe_test_index("T1")), probe_test_index("T1")));
     CHECK(probe_mask_toggle(d, 99) == d);
+    // The direct link: it acts, it is asked for each time, and one console holds one end of it.
+    const size_t t22 = probe_test_index("T22"), t23 = probe_test_index("T23");
+    CHECK(probe_test_acts(t22) && probe_test_acts(t23) && PROBE_TESTS[t22].ask_each && PROBE_TESTS[t23].ask_each && !PROBE_TESTS[t20].ask_each);
+    CHECK(!probe_mask_has(d, t22) && !probe_mask_has(d, t23) && !probe_mask_has(r, t22) && !probe_mask_has(r, t23));
+    const ProbeMask opens = probe_mask_confirmed(probe_mask_confirmed(d, t20), t22), joins = probe_mask_confirmed(opens, t23);
+    CHECK(probe_mask_has(opens, t22) && probe_mask_has(opens, t20) && !probe_mask_has(opens, t23));
+    CHECK(probe_mask_has(joins, t23) && probe_mask_has(joins, t20) && !probe_mask_has(joins, t22));
+    CHECK(probe_mask_unasked(joins) == probe_mask_confirmed(d, t20) && probe_mask_confirmed(d, 99) == d);
     CHECK(probe_mask_count(d) > 5 && probe_mask_seconds(d) < 30 && probe_mask_seconds(probe_mask_toggle(d, t21)) > probe_mask_seconds(d));
 }
 
@@ -293,7 +301,7 @@ static void test_conf(void)
     CHECK(probe_conf_write(&c, want, out, 10) == 0);   // does not fit
 
     // acts= is the explicit consent of a headless run: only trials that act, kept on a rewrite.
-    const char *acts = "schema=1\ntests=T1\nacts=T20, T1,T21\n";
+    const char *acts = "schema=1\ntests=T1\nacts=T20, T1,T21,T22,T23\n";   // the direct link is confirmed on the screen or not at all
     probe_conf_parse(&c, acts, strlen(acts));
     CHECK(c.acts == (((ProbeMask)1u << probe_test_index("T20")) | ((ProbeMask)1u << probe_test_index("T21"))));
     CHECK(!probe_mask_has(c.mask, probe_test_index("T20")));
@@ -502,7 +510,7 @@ static void test_view(void)
         const char *sfx = pass ? "-1080" : "";
         char name[64];
 
-        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), 0, probe_test_index("T21"), "No saved selection yet: the defaults are ticked.");
+        probe_view_menu(&c, &font, "switch2", "1.2.3", probe_mask_defaults(), 0, probe_test_index("T22"), "No saved selection yet: the defaults are ticked.");
         CHECK(px[0] != 0 && px[(h / 2) * w + w / 2] != 0);   // the page is painted
         const unsigned long menu_hash = hash_canvas(&c);
         snprintf(name, sizeof(name), "menu%s", sfx);
@@ -511,7 +519,7 @@ static void test_view(void)
         CHECK(hash_canvas(&c) != menu_hash);   // the cursor and the warning moved
 
         const unsigned long before = hash_canvas(&c);
-        probe_view_confirm(&c, &font, probe_test_index("T21"));
+        probe_view_confirm(&c, &font, probe_test_index("T22"));   // the longest warning
         CHECK(hash_canvas(&c) != before);
         snprintf(name, sizeof(name), "confirm%s", sfx);
         save_ppm(&c, name);

@@ -6,10 +6,11 @@ short report on the SD card. It opens on a list of the trials, each with a box
 to tick, shows the results as they come in and ends on a summary. It is a
 development tool: no app installs it on its own.
 
-It is **read only**, with one exception: T20 and T21 (below) light the HOME
-button of the paired controllers and block HOME for a few seconds, and always
-undo it. They are never ticked by default, and the screen asks before it ticks
-one. Otherwise it opens and closes service sessions and calls read commands
+It is **read only**, except for the four trials marked `acts`. T20 and T21 light
+the HOME button of the paired controllers and block HOME for a few seconds. T22
+and T23 take the console off its Wi-Fi for a few minutes, to measure a direct
+wireless link with a second console. Each one always undoes what it did, is never
+ticked by default, and the screen asks before it ticks one. Otherwise it opens and closes service sessions and calls read commands
 that PlayGuard already makes; it sends no PIN and no NAND write, and logs no
 serial number, account name or PIN.
 
@@ -36,7 +37,7 @@ adapted under its MIT licence (`probe/THIRD_PARTY_NOTICES.md`).
 | L | the last report, read on the console (Up / Down scroll, B back) | | |
 | R | about: version, author, licence, source, what it writes, credits (Up / Down scroll, B back) | | |
 | + | run | | quit |
-| B or - | quit | skip the trial that is waiting for you (T13, T20, T21) | quit |
+| B or - | quit | skip the trial that is waiting for you (T13, T20 to T23) | quit |
 
 A grey box always runs (T0 writes the log's first lines), an orange `acts` tag
 is a trial that acts on the console and `needs you` one that waits for you to
@@ -52,7 +53,8 @@ back), `ui=auto|on|off`, and any key it does not know is written back. A newer
 `schema` is read for nothing and never written over. **Without a screen**
 (`ui=off`, or a Switch 2 start that froze, below) it runs the saved reads and,
 only when the file says `acts=T20,T21`, the trials that act: writing that line
-is the consent.
+is the consent. T22 and T23 are not read from that line: they are confirmed on the
+screen, for one run at a time, or they do not run.
 
 **The screen has not been run by this probe on a console yet**, on neither build:
 it is a linear RGBA framebuffer in the way Civ-Autoloader's Switch 2 updater sets
@@ -90,7 +92,46 @@ the trial ends and the next one starts.
 | T19 | `/kaihen/plugin-status.txt` line by line (running, not listed, not started), the plugins HEN publishes, the folders in `/kaihen/plugins` | the SD, `henGetPlugin*` |
 | T20 | The HOME-button LED of each paired controller: a finite pulse (must stop alone), an endless pulse with a 4 s timeout (the timeout must stop it), then an "off" pattern whatever happened | `hidsysSetNotificationLedPattern`, `…WithTimeout` |
 | T21 | Does `appletBeginBlockingHomeButton` make HOME ignored? Three 10 s windows: the block, the short-and-long form, and a control without a block; verdict `BLOCKED`, `NOT-BLOCKED`, `UNKNOWN` or `REFUSED` | `appletBeginBlockingHomeButton*`, focus changes |
+| T22, T23 | Can two consoles link directly, and how fast: open or join a local wireless network, 256 MiB each way over TCP, on the default channel then on 5 GHz; the return of the Wi-Fi | `ldn*`, `nifmGetInternetConnectionStatus`, `pctl` 1035 and 1018 |
 | T14 | The first installed applications: id, NACP name and flags | `ns:am2`, `nsGetApplicationControlData` |
+
+### Running T22 and T23 (direct link between two consoles)
+
+Two consoles, each with the probe of its own build. One **opens** a wireless network of
+its own (T22), the other **joins** it (T23), through the service games use for local
+play (`ldn`), with no router in between. Firmware 20.0.0 or later on both, or below 20.0.0 on both.
+
+1. Put the consoles side by side, out of airplane mode, and start the probe on both;
+   on a Switch 1, **from the album**, not over a game.
+2. Tick T22 on one and T23 on the other. The screen says what the trial does; A
+   ticks it for this run only.
+3. Press + on both, within two minutes of each other, and leave HOME and the power
+   button alone. B stops the trial and closes the link.
+4. Two rounds follow: the channel the system picks, then 5 GHz (channel 36). Each
+   one moves 256 MiB to the joining console, then 256 MiB back; a transfer is cut
+   after two minutes and its rate still counts. Count three to ten minutes in all.
+
+The verdict reads `ch 6 5.1/4.8, ch 36 22.0/21.5 MB/s` (made-up figures): for each channel,
+to the joining console / to the opening one, in megabytes (10^6 bytes) per
+second as the receiving side timed them. `-` is a transfer that did not finish,
+`NO-LINK` two consoles that never met, `NO-LDN` a console that refused the
+service. The log has the result code of every call.
+
+- **The Wi-Fi.** The console leaves its own network while the link is up: no
+  internet, no FTP, no Home Assistant. Whatever happened (an error, B, the program
+  closed from the Home menu), the trial closes the link, waits for the network
+  to come back, asks the system for it after 30 seconds, and logs how long it took.
+  If the program is killed, the system should close the link with it (not
+  checked yet): should the Wi-Fi stay away, restart the console.
+- **Parental controls.** The trial does not start when they restrict
+  communication with others, nor when they cannot be read. It asks for no PIN and
+  has no way around.
+- **What is sent** is a test pattern, checked on arrival and never written. The
+  passphrase `ldn` asks for is in the source, so it protects nothing: do not take
+  this link for a private one.
+- **The log** holds no network name, address, passphrase, user name or title id.
+
+Neither trial has been run on a console yet.
 
 ### Running T17 and T19
 
@@ -151,7 +192,7 @@ which kaiHEN build (the report has them), and which trial it stopped in.
 The detail is the log:
 
 `sdmc:/config/boreale/probe/probe-<switch1|switch2>.log`, one line per call, a
-time in milliseconds and a level letter in front (`E` error, `W` warning, `I` info, `D` debug, `V` verbose; T17 to T21 use all five), written and flushed line by line: a freeze or a
+time in milliseconds and a level letter in front (`E` error, `W` warning, `I` info, `D` debug, `V` verbose; T17 to T23 use all five), written and flushed line by line: a freeze or a
 reboot leaves the log up to the call that caused it (the last `begin Tn` with no
 `end Tn`). The run before is kept as `….previous.log`. Result codes are given
 as the raw value and as the number the system shows (`0x00000E15 (2021-0007)`).
@@ -179,4 +220,5 @@ those of a pull request and of `main` as artifacts
 [the agent's README](../agent/README.md#release) for the names and the manifest.
 On a pull request the Switch 2 build needs the `ci-full` label. The pure part (the line writer, the result
 code names, the verdict) is `source/probe_text.c`, tested on the host
-(`tests/probe`).
+(`tests/probe`), and so is the
+transfer of T22 and T23, `source/probe_link.c` (`tests/probe_link`, both ends over the loopback).

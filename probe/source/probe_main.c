@@ -7,7 +7,9 @@
 // (libounce, __SWITCH2__), see probe/README.md.
 //
 // The two HOME-button trials T20 and T21 drive the LED and block HOME for a few
-// seconds, then undo it: they are the only calls that are not pure reads.
+// seconds, then undo it. T22 and T23 (probe_ldn.c) take the console off its Wi-Fi
+// to measure a direct link with a second console, then give it back. Nothing else
+// is more than a read.
 //
 // Every line is written to the SD as it is made, so a freeze or a reboot
 // leaves the log up to the call that did it: the last "begin" has no "end".
@@ -27,6 +29,7 @@
 #include "core/nacp.h"
 #include "core/pctl_ops.h"
 #include "probe_gfx.h"
+#include "probe_ldn.h"
 #include "probe_menu.h"
 #include "probe_text.h"
 #include "probe_view.h"
@@ -376,7 +379,7 @@ static void result(const char *fmt, ...)
     probe_run_result(&s_run, s_run.current, "%s", buf);
 }
 
-// B on the pad ends the wait of a trial that waits for a person (T13, T20, T21).
+// B on the pad ends the wait of a trial that waits for a person (T13, T20 to T23).
 static bool skip_requested(void)
 {
     if (s_have_pad && !s_skip) {
@@ -1219,6 +1222,40 @@ static void t21_home_block(void)
     t_end("T21");
 }
 
+// ---- T22, T23: the direct link between two consoles (probe_ldn.c; study plans/playshelf/etude-liaison-directe-2026-12-22) ----
+
+static bool link_alive(void)
+{
+    if (!appletMainLoop()) s_closing = true;   // said once: kept
+    return !s_closing && !skip_requested();
+}
+
+static bool link_closing(void)
+{
+    if (!appletMainLoop()) s_closing = true;
+    return s_closing;
+}
+
+static void direct_link(ProbeLdnRole role, const char *id, const char *what)
+{
+    t_begin(id, what);
+    const ProbeLdnHost host = {&s_log, now_ms, link_alive, link_closing};
+    char verdict[PROBE_RESULT_MAX] = "";
+    probe_ldn_run(role, &host, verdict, sizeof(verdict));
+    result("%s", verdict);
+    t_end(id);
+}
+
+static void t22_link_open(void)
+{
+    direct_link(ProbeLdnRole_Open, "T22", "direct link (ldn), opening side");
+}
+
+static void t23_link_join(void)
+{
+    direct_link(ProbeLdnRole_Join, "T23", "direct link (ldn), joining side");
+}
+
 // ---- the screen: the list, the confirmation, the run ----
 
 typedef void (*TestFn)(void);
@@ -1226,7 +1263,8 @@ typedef void (*TestFn)(void);
 // The order of PROBE_TESTS (probe_menu.c).
 static const TestFn TEST_FNS[] = {
     t0_context, t1_services, t2_pctl_reads, t4_play_timer, t3_play_log, t14_applications, t12_resources,
-    t17_running_application, t18_syscalls, t19_plugin_status, t20_led, t21_home_block, t13_applet,
+    t17_running_application, t18_syscalls, t19_plugin_status, t20_led, t21_home_block, t22_link_open, t23_link_join,
+    t13_applet,
 };
 
 static void run_selected(ProbeMask mask)
@@ -1274,7 +1312,7 @@ static void run_selected(ProbeMask mask)
     probe_log(&s_log, "done lines=%u cut=%u errors=%u warnings=%u", s_log.lines, s_log.cut, s_log.by_level[ProbeLevel_Error],
               s_log.by_level[ProbeLevel_Warning]);
     static char report[6144];
-    static char svc[2600];
+    static char svc[3000];
     svc[0] = '\0';
     if (s_run.status[probe_test_index("T1")] != ProbeRun_Off)
         probe_services_table(svc, sizeof(svc), s_services, PROBE_SERVICE_COUNT < 64 ? PROBE_SERVICE_COUNT : 64);
@@ -1381,7 +1419,7 @@ static ProbeMask menu(const char *notice, ProbeMask start)
             if (probe_test_acts(s_view.cursor) && !probe_mask_has(s_view.mask, s_view.cursor)) {
                 s_view.scene = Scene_Confirm;   // a trial that acts is ticked only after this
                 present(false);
-                if (wait_key() == PKey_A) s_view.mask |= (ProbeMask)1u << s_view.cursor;
+                if (wait_key() == PKey_A) s_view.mask = probe_mask_confirmed(s_view.mask, s_view.cursor);
             } else {
                 s_view.mask = probe_mask_toggle(s_view.mask, s_view.cursor);
             }
@@ -1420,7 +1458,7 @@ int main(void)
     static char fell_notice[200];
     const char *notice = NULL;
     if (fell < PROBE_TEST_COUNT) {
-        start = probe_state_resume(&s_state) ? probe_state_resume(&s_state) : start;
+        start = probe_mask_unasked(probe_state_resume(&s_state)) ? probe_mask_unasked(probe_state_resume(&s_state)) : start;
         if (fell_step[0])
             snprintf(fell_notice, sizeof(fell_notice), "The last run stopped in %s at %s: skipped now. The rest is ticked.",
                      PROBE_TESTS[fell].id, fell_step);
@@ -1464,7 +1502,7 @@ int main(void)
             run_selected(mask);
             if (s_closing) break;
             notice = "The previous log was kept as probe-" PROBE_FLAVOR ".previous.log.";
-            start  = mask;
+            start  = probe_mask_unasked(mask);   // the direct link is confirmed for each run
             if (wait_key() != PKey_A) break;   // A: back to the list; + or B: quit
         }
     } else {

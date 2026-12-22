@@ -125,7 +125,7 @@ const char *const PROBE_SERVICE_NAMES[] = {
     "pdm:qry", "pdm:ntfy",
     "ns:am2",  "ns:ec",   "acc:u0", "acc:u1",
     "time:u",  "time:s",  "time:a",
-    "nifm:u",  "nifm:s",  "nifm:a", "bsd:u",  "bsd:s",  "ssl",    "sfdnsres",
+    "nifm:u",  "nifm:s",  "nifm:a", "bsd:u",  "bsd:s",  "ssl",    "sfdnsres", "ldn:u", "ldn:s",
     "spl:",    "pm:info", "pm:dmnt", "caps:a", "avm",    "es",
     "hid",     "hid:sys", "fsp-srv", "lr",     "ldr:ro",
 };
@@ -158,6 +158,7 @@ static const ServiceUse SERVICE_USE[] = {
     {"sfdnsres", "agent: network link (DNS)"},
     {"ssl", "agent: network link (TLS)"},
     {"nifm:u", "agent: network link"},
+    {"ldn:u", "the direct link between two consoles (T22, T23)"},
     {"fsp-srv", "agent: the SD card and the logs"},
     {"ldr:ro", "kaiHEN: its session (T0)"},
 };
@@ -369,7 +370,7 @@ size_t probe_about_text(char *out, size_t cap, const char *flavor, const char *v
         "What it does\n"
         "It asks the console what PlayGuard, PlayShelf and the agent need\n"
         "(services, firmware, kaiHEN, parental controls) and writes the answers\n"
-        "to the SD card. It only reads, except the two trials marked \"acts\",\n"
+        "to the SD card. It only reads, except the trials marked \"acts\",\n"
         "which stay unticked until you confirm them.\n"
         "\n"
         "Files it writes (SD card, /config/boreale/probe/)\n"
