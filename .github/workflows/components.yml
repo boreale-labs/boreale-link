@@ -108,7 +108,7 @@ jobs:
       AGENT_VERSION: ${{ needs.meta.outputs.version }}
       AGENT_BUILD: ${{ needs.meta.outputs.build }}
       COMMIT: ${{ needs.meta.outputs.sha }}
-      KIT: ${{ needs.meta.outputs.kit }}
+      KIT_COMMIT: ${{ needs.meta.outputs.kit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,7 +119,7 @@ jobs:
         run: |
           set -e
           git init -q boreale-kit
-          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT"
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT_COMMIT"
           git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: Build the agent
         working-directory: boreale-link/agent
@@ -159,7 +159,7 @@ jobs:
       PROBE_VERSION: ${{ needs.meta.outputs.version }}
       PROBE_BUILD: ${{ needs.meta.outputs.build }}
       COMMIT: ${{ needs.meta.outputs.sha }}
-      KIT: ${{ needs.meta.outputs.kit }}
+      KIT_COMMIT: ${{ needs.meta.outputs.kit }}
       PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,7 +171,7 @@ jobs:
         run: |
           set -e
           git init -q boreale-kit
-          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT"
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT_COMMIT"
           git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: Fetch the devkit installer (ounce-devkit)
         if: matrix.platform == 'switch2'
@@ -196,6 +196,7 @@ jobs:
       - name: Build the probe
         run: |
           set -e
+          # (KIT, the kit's folder for the Makefile, is left to its default.)
           # PLATFORM, PROBE_VERSION and PROBE_BUILD: read from the environment.
           make -C boreale-link/probe
           boreale-link/probe/dist.sh
