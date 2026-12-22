@@ -14,7 +14,7 @@
 # dev suffix, a commit (the app passes its own; "1.4.0-dev.5+a1b2c3d"). Without
 # it, the commit of this library's checkout, "" when there is none (an archive).
 # AGENT_SOURCE: whose numbers AGENT_VERSION follows: boreale-link for a build of
-# this repository, the app's module id (playguard, playshelf) for one an app
+# this repository, the app's module id (playguard, playshelf, pulka) for one an app
 # compiles with its own version. AGENT_CHANNEL: release, main, pr or commit. Both
 # are the words of version.txt (boreale-kit), published in the system document;
 # left out, they are unknown (null) and nobody compares the version.

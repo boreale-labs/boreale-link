@@ -9,7 +9,7 @@
 
 static void test_modules(void)
 {
-    CHECK(bl_relay_module_ok("playshelf") && bl_relay_module_ok("play_guard-2"));
+    CHECK(bl_relay_module_ok("playshelf") && bl_relay_module_ok("pulka") && bl_relay_module_ok("play_guard-2"));
     CHECK(!bl_relay_module_ok("") && !bl_relay_module_ok(NULL) && !bl_relay_module_ok("Play") && !bl_relay_module_ok("a/b"));
     // The console's own levels belong to the agent.
     CHECK(!bl_relay_module_ok("availability") && !bl_relay_module_ok("capabilities") && !bl_relay_module_ok("system"));

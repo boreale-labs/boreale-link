@@ -113,6 +113,15 @@ sleep 1
 say "relay publish playshelf state retained {\"schema\":1,\"paused\":true}"
 check "back online after Resume" "$WORK/topics" "^$BASE/playshelf/state [01] \{\"schema\":1,\"paused\":true\}"
 
+# PlayShelf becomes Pulka: the agent needs no change to carry its new module, and a
+# console being updated can show both for a moment.
+say "relay open pulka 1.3.0"
+check "the renamed module is accepted" "$WORK/agent.out" '^OK open pulka'
+say 'relay publish pulka state retained {"schema":1,"paused":false}'
+check "its state is relayed under its own name" "$WORK/topics" "^$BASE/pulka/state [01] \{\"schema\":1,\"paused\":false\}"
+mosquitto_pub -p "$PORT" -t "$BASE/pulka/pause/set" -m '{"minutes":5}'
+check "an order for it reaches it" "$WORK/agent.out" '^ORDER pulka pause/set \{"minutes":5\}'
+
 : > "$WORK/topics.mark"
 say "crash"
 wait "$AGENT" 2>/dev/null || true

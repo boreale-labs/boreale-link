@@ -263,7 +263,7 @@ an agent copied by hand too:
 |---|---|
 | `versions.agent` | The version alone, `X.Y.Z` |
 | `versions.agent_build` | The full build: `0.4.0+2bd4996`, `0.4.0-pr101+1f0a059`, `0.4.0-main+2bd4996` |
-| `versions.agent_source` | Whose numbers `versions.agent` follows: `boreale-link` for a build of this repository, the module id of the app that compiled it otherwise (`playguard`, `playshelf`) |
+| `versions.agent_source` | Whose numbers `versions.agent` follows: `boreale-link` for a build of this repository, the module id of the app that compiled it otherwise (`playguard`, `playshelf`, which becomes `pulka`) |
 | `versions.agent_channel` | `release`, `main`, `pr`, or `commit` (any other build). A `main` or `pr` build carries the last release's version |
 | `latest.agent` | The newest release of this library, `X.Y.Z`. Read with the others every 12 h (`check_versions`); pre-releases do not count |
 
