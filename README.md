@@ -2,47 +2,41 @@
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset=".github/readme/banner-light.webp">
-  <img src=".github/readme/banner-dark.webp" alt="boreale-link: your homebrew, on your home network" width="100%">
+  <img src=".github/readme/banner-dark.webp" alt="boreale-link: MQTT and TLS for Switch homebrew" width="760">
 </picture>
-
-### boreale-link — The shared link for Boréale homebrews.
-
-What a Switch homebrew needs to talk to your home, over your own network.
-
-[![latest release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fboreale-labs%2Fboreale-link%2Fmain%2F.release-please-manifest.json&query=%24%5B%27.%27%5D&prefix=v&label=release&color=blue)](https://github.com/boreale-labs/boreale-link/releases/latest)
-[![license: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
-
-[**Use&nbsp;it**](#use-it-in-your-homebrew) ·
-[**Reference**](docs/reference.md) ·
-[**The&nbsp;agent**](agent/README.md) ·
-[**Releases**](https://github.com/boreale-labs/boreale-link/releases)
 
 </div>
 
-## From the console to the living room
+# boreale-link
+
+A C library that connects a Nintendo Switch homebrew to an MQTT broker: MQTT 5.0 / 3.1.1 client, broker session, TLS through the console's `ssl` service, JSON writer and `key=value` reader. No allocation and no thread of its own, so the same code runs in an app and in a sysmodule with a static heap.
+
+It does not define what goes over the link. The documents, the orders and the Home Assistant discovery belong to the homebrew, such as [PlayGuard](https://github.com/boreale-labs/PlayGuard), which it was extracted from.
+
+[![latest release](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fboreale-labs%2Fboreale-link%2Fmain%2F.release-please-manifest.json&query=%24%5B%27.%27%5D&prefix=v&label=release&color=blue)](https://github.com/boreale-labs/boreale-link/releases/latest)
+[![CI](https://github.com/boreale-labs/boreale-link/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/boreale-labs/boreale-link/actions/workflows/ci.yml?query=branch%3Amain)
+[![license: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
+
+[Reference](docs/reference.md) · [Agent](agent/README.md) · [Compatibility](docs/compatibility.md) · [Releases](https://github.com/boreale-labs/boreale-link/releases)
 
 ```mermaid
 flowchart LR
-  app["Your homebrew"] --> link["boreale-link"]
-  agent["The agent, when no app is open"] --> link
-  link <-- "MQTT, TLS" --> broker["Your MQTT broker"]
-  broker <--> home["Home Assistant, or anything else"]
+  app["The homebrew"] --> link["boreale-link"]
+  agent["The agent sysmodule (app closed)"] --> link
+  link <-- "MQTT, TLS" --> broker["MQTT broker"]
+  broker <--> home["Home Assistant or any MQTT client"]
 ```
 
-[PlayGuard](https://github.com/boreale-labs/PlayGuard) uses it to show the time left in [Home Assistant](https://ha.boreale.dev/?utm_source=github&utm_medium=readme), and to take fifteen more minutes from there. Nothing goes through a cloud: the console talks to your own broker, and only that.
+## Features
 
-## What it does for you
+- **MQTT 5.0 and 3.1.1** over any byte stream, with a last will and a fallback from 5.0 to 3.1.1.
+- **TLS** through the Switch's `ssl` service, with an optional private certificate authority.
+- **Session**: `online` / `offline` availability, growing pauses between attempts, recovery after a sleep longer than the keep-alive.
+- **JSON and `key=value`**: a writer into a fixed buffer, a reader without allocation, files that keep the keys a version does not know.
+- **Shared files** in `config/boreale/`: broker settings, look, registry of installed homebrews, update check, notifications, icon cache.
+- **Agent**: the optional sysmodule that keeps the link up while the app is closed, built from [`agent/`](agent/README.md).
 
-- **It speaks MQTT 5.0 and 3.1.1.** A small client over any byte stream, with a last will, and a fallback from one version to the other.
-- **It keeps the link private.** TLS through the Switch's own `ssl` service, with an optional certificate authority of yours.
-- **It holds.** `online` and `offline` told to the broker, growing pauses between attempts, a console that slept past the keep-alive.
-- **It fits in a sysmodule.** Written in C, no allocation, no thread of its own: the same code runs in an app and beside a static heap.
-- **It lets homebrews share.** The broker's settings, the look, the installed homebrews, the update check and the bell, in `config/boreale/`.
-- **It brings the agent.** The background sysmodule that keeps the link up while the app is closed, built from [`agent/`](agent/README.md).
-
-It knows nothing of any homebrew in particular: the documents, the orders and the Home Assistant discovery belong to the one that uses it.
-
-## Use it in your homebrew
+## Use it
 
 Add it as a submodule (`library/boreale-link` by convention), compile
 `source/*.c` with the homebrew's own toolchain and flags, and put `source/`
@@ -61,6 +55,12 @@ if (bl_session_check(&s)) bl_session_poll(&s, wait_ms);
 The library is compiled by the homebrew that uses it; the `Makefile` here only
 runs the tests.
 
+## Tests
+
+```sh
+make test   # host tests, with the address and undefined-behaviour sanitizers
+```
+
 ## Documentation
 
 [`docs/reference.md`](docs/reference.md) lists every module and file, the
@@ -71,16 +71,10 @@ agent, the apps and the Home Assistant integration work together.
 
 ## Contributing
 
-[![CI](https://github.com/boreale-labs/boreale-link/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/boreale-labs/boreale-link/actions/workflows/ci.yml?query=branch%3Amain)
-
 [`CONTRIBUTING.md`](CONTRIBUTING.md) has the build, the tests and the rules for
 pull requests; [`SECURITY.md`](SECURITY.md) says how to report a vulnerability
 privately. Releases are cut by release-please, see the [changelog](CHANGELOG.md).
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
-
-```sh
-make test   # the host tests, with the address and undefined-behaviour sanitizers
-```
 
 ## How it's made
 
