@@ -43,6 +43,8 @@ bool pt_configured(const u16 c[PT_U16_COUNT])
     return pt_any_bedtime(c);
 }
 
+bool pt_warns_only(const u16 c[PT_U16_COUNT]) { return pt_configured(c) && !pt_suspends(c); }
+
 bool pt_set_suspends(u16 c[PT_U16_COUNT], bool suspends)
 {
     if (!pt_configured(c)) return false;

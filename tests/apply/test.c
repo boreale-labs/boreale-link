@@ -69,6 +69,7 @@ static void test_kinds(void)
     CHECK(sync_intent_on_console(SyncIntent_BreakInterval) && !sync_intent_harmless(SyncIntent_BreakPause));
     CHECK(!strcmp(sync_reason_name(SyncReason_BreaksOff), "breaks_off"));
     CHECK(!strcmp(sync_reason_name(SyncReason_NoRules), "no_rules"));
+    CHECK(!strcmp(sync_reason_name(SyncReason_AlarmNeeded), "alarm_needed"));
 }
 
 int main(void)

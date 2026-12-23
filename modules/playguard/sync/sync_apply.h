@@ -91,6 +91,7 @@ typedef enum {
     SyncReason_Expired,              // a retained one-shot order (extra time, a press) older than the delay: ignored, cleared on the broker
     SyncReason_ClockUnknown,         // a stamped retained one-shot order, and the console's clock is not set: its age cannot be judged, refused
     SyncReason_ClockBehind,          // a stamped retained one-shot order stamped later than the console's clock (beyond the tolerance): refused
+    SyncReason_AlarmNeeded,          // the console only warns when the time is up: with its alarm off, nothing would say so
 } SyncReason;
 
 // Bytes of `payload` (not NUL-terminated) for `entity`. On success *out is

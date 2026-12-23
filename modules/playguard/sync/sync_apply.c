@@ -418,6 +418,7 @@ const char *sync_reason_name(SyncReason r)
         case SyncReason_Expired: return "expired";
         case SyncReason_ClockUnknown: return "clock_unknown";
         case SyncReason_ClockBehind: return "clock_behind";
+        case SyncReason_AlarmNeeded: return "alarm_needed";
     }
     return "unknown";
 }

@@ -62,6 +62,9 @@ bool pt_daily(const u16 c[PT_U16_COUNT]);
 // A limit or a bedtime is on, on some day: the play timer has something to
 // do, and restrictionMode a meaning.
 bool pt_configured(const u16 c[PT_U16_COUNT]);
+// Something is configured and restrictionMode is ALARM: the "time's up" alarm
+// is then all that says the time is up, and must stay on (1953).
+bool pt_warns_only(const u16 c[PT_U16_COUNT]);
 // Sets restrictionMode (byte 1), nothing else; refused (false, the block
 // unchanged) while nothing is configured: the "off" block is all zeros, and
 // the next limit gives it the observed header (FORCED_TERMINATION).

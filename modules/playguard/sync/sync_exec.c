@@ -405,6 +405,16 @@ static void exec_alarm(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome
         done(out, 0, false);
         return;
     }
+    // Off, and the console only warns when the time is up: nothing would say
+    // so. Whether it does is in the block: not read, not turned off either.
+    if (disabled && !pt.valid) {
+        refuse(out, SyncReason_PctlError, pt.config_rc ? pt.config_rc : NXM_RC_STATE_UNKNOWN);
+        return;
+    }
+    if (disabled && pt_warns_only(pt.block)) {
+        refuse(out, SyncReason_AlarmNeeded, 0);
+        return;
+    }
     Write w;
     memset(&w, 0, sizeof(w));
     w.kind = W_ALARM;
