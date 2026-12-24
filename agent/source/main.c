@@ -1029,7 +1029,7 @@ static size_t own_state(char *out, size_t cap)
     static SyncBreaksView breaks_view;
     memset(&breaks_view, 0, sizeof(breaks_view));
     if (g_rules.valid) {
-        breaks_view.enabled = g_rules.breaks.enabled;
+        breaks_view.enabled = g_rules.active && g_rules.breaks.enabled;
         breaks_view.interval_min = g_rules.breaks.interval_min;
         breaks_view.pause_min = g_rules.breaks.pause_min;
         uint64_t next = 0;
@@ -1039,9 +1039,9 @@ static size_t own_state(char *out, size_t cap)
     // The weekly budget, as rules.json says it and the last reading worked it out.
     static SyncWeekView week_view;
     week_view = g_week_view;
-    week_view.enabled = g_rules.valid && g_rules.week_budget_min;
+    week_view.enabled = g_rules.valid && g_rules.active && g_rules.week_budget_min;
     week_view.budget_min = g_rules.week_budget_min;
-    if (!week_view.enabled || !g_rules.active) week_view.week_known = false;
+    if (!week_view.enabled) week_view.week_known = false;
     if (g_rules.valid) s.week = &week_view;
     s.activity_ok = g_activity_ok;
     s.activity_s = g_activity_s;
@@ -1076,10 +1076,12 @@ static size_t own_state(char *out, size_t cap)
     static char profiles[16][SYNC_PROFILE_MAX];
     s.n_profiles = host_profiles(NULL, profiles, 16);
     s.profiles = profiles;
-    // The profile in effect: the saved one whose seven limits are the timer's.
+    // The profile in effect: the saved one whose seven limits are the timer's,
+    // or the week the parent set while the rules hold the timer below it.
+    const uint16_t *set = g_rules.valid && g_rules.active && !g_records.console_lock ? g_rules.nominal : pt.day_min;
     for (size_t i = 0; i < s.n_profiles && pt.fw_supported && pt.valid && !s.profile_now; i++) {
         uint16_t days[7];
-        if (profile_days(NULL, profiles[i], days) && !memcmp(days, pt.day_min, sizeof(days))) s.profile_now = profiles[i];
+        if (profile_days(NULL, profiles[i], days) && !memcmp(days, set, sizeof(days))) s.profile_now = profiles[i];
     }
     // What changed since the last snapshot (a game started, a few minutes
     // left, games blocked): events, published after this state.
@@ -1182,11 +1184,15 @@ static bool save_records_first(void *ctx, const SyncRecords *r)
     return n && write_file(AGENT_STATE, out, n);
 }
 
-// Carries `in` out on the console, as an order from the broker would be.
-// `timer_writes`: the limit writes are allowed (sync.conf's remote_timer_writes
-// for an order; the local rules are the parent's own setting, so always).
-static void exec_with(const SyncIntent *in, bool timer_writes, SyncOutcome *out)
+static bool take_days(void *ctx, uint16_t days[7], uint8_t mask);
+static void days_done(void *ctx, bool written);
+
+// Carries `in` out on the console. `order`: from the broker, so under
+// sync.conf's remote_timer_writes, and the limits it gives are the parent's
+// (take_days); else the local rules' own write, always allowed.
+static void exec_with(const SyncIntent *in, bool order, SyncOutcome *out)
 {
+    const bool timer_writes = !order || g_conf.remote_timer_writes;
     char today[11];
     int weekday = -1;
     today_text(today, &weekday);
@@ -1198,6 +1204,8 @@ static void exec_with(const SyncIntent *in, bool timer_writes, SyncOutcome *out)
     ctx.rec = &g_records;
     ctx.profile_days = profile_days;
     ctx.save_records = save_records_first;
+    ctx.take_days = order ? take_days : NULL;
+    ctx.days_done = order ? days_done : NULL;
     core_set_read_only(!may_write());
     const char *was = phase("an order (pctl)");
     const uint64_t t0 = bl_now_ms();
@@ -1223,7 +1231,8 @@ static void exec_order(const SyncIntent *in, const char *entity, const char *pay
         exec_week_budget(in, out);
         return;
     }
-    exec_with(in, g_conf.remote_timer_writes, out);
+    exec_with(in, true, out);
+    if (out->applied && out->change == SyncChange_Limits) g_rules_at = 0;   // the rules look at the new week at once
     if (out->applied && out->changed) append_event(entity, payload, out);
 }
 
@@ -2054,6 +2063,7 @@ static uint64_t       g_ledger_saved_at;
 // (an agent that restarts loses what the play log, counted too, gives back).
 #define LEDGER_SAVE_EVERY_MS (5 * 60 * 1000ULL)
 
+static char g_state_text[512];   // rules_state.txt (g_text may hold rules.json meanwhile)
 static void rules_state_save(void)
 {
     char out[256];
@@ -2072,11 +2082,48 @@ static void ledger_save(uint64_t now)
     ALOG(BL_LOG_DEBUG, "week", "ledger saved (%u B)", (unsigned)n);
 }
 
+// The agent's record (rules_state.txt), read once, and again after PlayGuard,
+// which adds the days it lowered itself.
+static void rules_state_load(void)
+{
+    if (g_rules_state_read) return;
+    const size_t m = read_file(RULES_STATE, g_state_text, sizeof(g_state_text));
+    sync_rules_state_parse(&g_rules_state, m ? g_state_text : "", m);
+    g_rules_state_read = true;
+}
+
 static bool rules_owns_any(void)
 {
     for (int d = 0; d < 7; d++)
         if (g_rules_state.written[d] != SYNC_RULES_NONE) return true;
     return false;
+}
+
+// rules.json (its text in g_text) after an order turned a rule on or off, from
+// `text` (the order's own key already set) into `out`: the file is on as long
+// as a rule needs it, as PlayGuard keeps it. Turned on, it takes the week the
+// parent has now (the file's is from the last time it was on); a day the agent
+// has not put back yet keeps the file's.
+static bool rules_switch(const SyncRules *was, bool on, const char *text, size_t len, char *out, size_t cap, size_t *n,
+                         SyncReason *why)
+{
+    uint16_t week[7];
+    memcpy(week, was->nominal, sizeof(week));
+    *why = SyncReason_Busy;
+    if (on && !was->active) {
+        static PtState pt;
+        pctl_play_timer_query(&pt);
+        if (!pt.fw_supported || !pt.valid) {
+            *why = pt.fw_supported ? SyncReason_PctlError : SyncReason_Unsupported;
+            return false;
+        }
+        rules_state_load();
+        sync_exec_parent_week(&pt, &g_records, week);
+        for (int d = 0; d < 7; d++)
+            if (g_rules_state.written[d] != SYNC_RULES_NONE && week[d] == g_rules_state.written[d]) week[d] = was->nominal[d];
+        ALOG(BL_LOG_INFO, "rules", "turned on by an order: the console's week taken as the parent's");
+    }
+    return sync_rules_set_week(text, len, week, on, out, cap, n);
 }
 
 // An order for the pauses (break_interval, break_pause): rules.json's `breaks`
@@ -2123,14 +2170,16 @@ static void exec_breaks(const SyncIntent *in, SyncOutcome *out)
     }
     static char text[SYNC_RULES_FILE_MAX];
     size_t len = 0;
-    if (!sync_rules_set_breaks(g_text, n, &b, text, sizeof(text), &len)) {
-        out->reason = SyncReason_Busy;
+    static char own[SYNC_RULES_FILE_MAX];
+    size_t own_len = 0;
+    out->reason = SyncReason_Busy;
+    if (!sync_rules_set_breaks(g_text, n, &b, own, sizeof(own), &own_len) ||
+        !rules_switch(&r, b.enabled || r.week_budget_min, own, own_len, text, sizeof(text), &len, &out->reason))
         return;
-    }
     out->applied = true;
     out->reason = SyncReason_None;
     out->source = "remote_breaks";
-    const bool same = b.enabled == r.breaks.enabled && (!b.enabled || (b.interval_min == r.breaks.interval_min &&
+    const bool same = b.enabled == r.breaks.enabled && (r.active || !b.enabled) && (!b.enabled || (b.interval_min == r.breaks.interval_min &&
                                                                        b.pause_min == r.breaks.pause_min));
     if (same) return;
     if (!write_file(RULES_JSON, text, len)) {
@@ -2148,7 +2197,7 @@ static void exec_breaks(const SyncIntent *in, SyncOutcome *out)
 }
 
 // An order for the weekly budget (week_budget): rules.json's `week_budget_min`
-// is rewritten, every other key as it was (PlayGuard's week stays its own).
+// is rewritten, and the rules turned on or off with it (rules_switch).
 static void exec_week_budget(const SyncIntent *in, SyncOutcome *out)
 {
     out->applied = false;
@@ -2165,15 +2214,17 @@ static void exec_week_budget(const SyncIntent *in, SyncOutcome *out)
     }
     static char text[SYNC_RULES_FILE_MAX];
     size_t len = 0;
-    if (!sync_rules_set_week_budget(g_text, n, in->minutes, text, sizeof(text), &len)) {
-        out->reason = SyncReason_Busy;
+    static char own[SYNC_RULES_FILE_MAX];
+    size_t own_len = 0;
+    out->reason = SyncReason_Busy;
+    if (!sync_rules_set_week_budget(g_text, n, in->minutes, own, sizeof(own), &own_len) ||
+        !rules_switch(&r, in->minutes || r.breaks.enabled, own, own_len, text, sizeof(text), &len, &out->reason))
         return;
-    }
     out->applied = true;
     out->reason = SyncReason_None;
     out->source = "remote_week_budget";
     ALOG(BL_LOG_DEBUG, "week", "order: budget %d min (was %d)", (int)in->minutes, (int)r.week_budget_min);
-    if (in->minutes == r.week_budget_min) return;
+    if (in->minutes == r.week_budget_min && (r.active || !in->minutes)) return;
     if (!write_file(RULES_JSON, text, len)) {
         out->applied = false;
         out->reason = SyncReason_Busy;
@@ -2188,16 +2239,138 @@ static void exec_week_budget(const SyncIntent *in, SyncOutcome *out)
     ALOG(BL_LOG_INFO, "week", "budget %s (%d min)", in->minutes ? "set" : "off", (int)in->minutes);
 }
 
+// What the rules (g_rules) see now: the day, the play time, and for the weekly
+// budget the ledger and the play log. `date` (its text) lives as long as `in`.
+static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample, char date[11], SyncRulesInput *in)
+{
+    const bool console_ok = pt->fw_supported && pt->valid;
+    memset(in, 0, sizeof(*in));
+    today_text(date, &in->weekday);
+    in->date = date;
+    in->spent_ok = R_SUCCEEDED(sample->session_rc) && R_SUCCEEDED(sample->spent_rc);
+    in->spent_s = (uint32_t)(sample->spent_ns / 1000000000ULL);
+    // Extra time given today stays on top of the rules (it is put back at midnight).
+    if (date[0] && in->weekday >= 0 && g_records.extra_weekday == in->weekday && !strcmp(g_records.extra_date, date) &&
+        g_records.extra_base != PT_DAY_NOLIMIT && g_records.extra_value > g_records.extra_base)
+        in->extra_min = (uint16_t)(g_records.extra_value - g_records.extra_base);
+    // The weekly budget: what was played, by the ledger and by the play log.
+    const bool budget = g_rules.active && g_rules.week_budget_min;
+    if (budget) {
+        if (!g_ledger_read) {
+            const size_t m = read_file(WEEK_LEDGER, g_text, sizeof(g_text));
+            sync_week_ledger_parse(&g_ledger, m ? g_text : "", m);
+            g_ledger_read = true;
+        }
+        if (in->spent_ok && date[0]) {
+            const SyncWeekNote note = sync_week_ledger_note(&g_ledger, date, in->spent_s);
+            if (note != SyncWeekNote_Same) {
+                g_ledger_dirty = true;
+                ALOG(note == SyncWeekNote_NewDate ? BL_LOG_INFO : BL_LOG_DEBUG, "week", "ledger %s: %s, %u s spent",
+                     note == SyncWeekNote_NewDate ? "new day" : "updated", date, (unsigned)in->spent_s);
+            }
+            if (g_ledger_dirty && (note == SyncWeekNote_NewDate || !g_ledger_saved_at ||
+                                   now - g_ledger_saved_at >= LEDGER_SAVE_EVERY_MS))
+                ledger_save(now);
+        }
+        read_activity(now, false);
+        // A read from before midnight counts today as yesterday: read again.
+        if (g_activity_ok && in->weekday >= 0 && g_day_wday[0] != in->weekday) read_activity(now, true);
+        in->ledger = &g_ledger;
+        in->journal_ok = g_activity_ok && date[0] && (in->weekday < 0 || g_day_wday[0] == in->weekday);
+        for (int k = 0; k < SYNC_WEEK_JOURNAL_DAYS; k++) {
+            uint32_t s = 0;
+            for (size_t i = 0; i < g_n_totals; i++) s += g_totals[i].day_s[k];
+            in->journal_s[k] = s;
+        }
+        in->console = console_ok ? pt->day_min : NULL;
+    }
+    // The pauses need the console only warning at the limit, with its alarm on
+    // (1458): else it would stop the game at each pause, or say nothing. The
+    // user clock, which keeps going while the console sleeps, tells a pause.
+    in->breaks_ok = console_ok && pt->alarm_only && pt->alarm_disabled_valid && !pt->alarm_disabled;
+    if (in->breaks_ok) {
+        u64 posix = 0;
+        LocalTime lt;
+        if (time_local_now(&posix, &lt)) in->at_s = posix;
+    }
+}
+
+// ---- the limits an order gives, while the rules are on (sync_exec's take_days) ----
+
+static char      g_taken_text[SYNC_RULES_FILE_MAX];   // rules.json before them, to put back
+static size_t    g_taken_len;                          // 0: the file was not rewritten
+static uint8_t   g_taken_mask;
+static uint16_t  g_taken_held[7];
+
+// The week the parent set takes the days, and the console gets what the rules
+// leave of them now, as the next reading would work it out.
+static bool take_days(void *ctx, uint16_t days[7], uint8_t mask)
+{
+    (void)ctx;
+    g_taken_len = 0;
+    g_taken_mask = mask;
+    memcpy(g_taken_held, days, sizeof(g_taken_held));
+    if (!RULES_JSON[0]) return true;
+    rules_state_load();
+    const size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
+    sync_rules_parse(&g_rules, g_text, n);
+    if (!g_rules.valid || !g_rules.active) return true;   // no rule holds the console: as given
+    const SyncRules was = g_rules;
+    sync_rules_take_days(&g_rules, days, mask);
+    if (memcmp(was.nominal, g_rules.nominal, sizeof(was.nominal))) {
+        static char text[SYNC_RULES_FILE_MAX];
+        size_t len = 0;
+        if (n > sizeof(g_taken_text) || !sync_rules_set_week(g_text, n, g_rules.nominal, true, text, sizeof(text), &len)) {
+            g_rules = was;
+            return false;
+        }
+        memcpy(g_taken_text, g_text, n);
+        if (!write_file(RULES_JSON, text, len)) {
+            ALOG(BL_LOG_WARN, "rules", "the week an order gives could not be saved: refused");
+            g_rules = was;
+            return false;
+        }
+        g_taken_len = n;
+    }
+    static PtState pt;
+    static PtSample sample;
+    pctl_play_timer_query(&pt);
+    pctl_play_timer_sample(&sample);
+    char date[11];
+    SyncRulesInput in;
+    rules_input(bl_now_ms(), &pt, &sample, date, &in);
+    in.console = NULL;                  // a new limit: nothing on the console to spare a write for
+    SyncBreaksState breaks = g_breaks;  // only looked at: the next reading moves it
+    uint16_t effective[7];
+    sync_rules_effective(&g_rules, &in, &breaks, effective);
+    for (int d = 0; d < 7; d++)
+        if ((mask & (1u << d)) && effective[d] < days[d]) days[d] = effective[d];
+    memcpy(g_taken_held, days, sizeof(g_taken_held));
+    ALOG(BL_LOG_DEBUG, "rules", "order's days (mask 0x%x) kept as the parent's week, held at %d,%d,%d,%d,%d,%d,%d", (unsigned)mask,
+         (int)days[0], (int)days[1], (int)days[2], (int)days[3], (int)days[4], (int)days[5], (int)days[6]);
+    return true;
+}
+
+static void days_done(void *ctx, bool written)
+{
+    (void)ctx;
+    if (written) {
+        sync_rules_held(&g_rules_state, &g_rules, g_taken_held, g_taken_mask);
+        if (g_rules.valid) rules_state_save();
+        sync_engine_state_changed(&g_engine);   // the profile in effect, even with the limits as they were
+    } else if (g_taken_len) {
+        ALOG(BL_LOG_WARN, "rules", "the console kept its limits: the parent's week put back");
+        if (!write_file(RULES_JSON, g_taken_text, g_taken_len)) ALOG(BL_LOG_ERROR, "rules", "rules.json not put back");
+        sync_rules_parse(&g_rules, g_taken_text, g_taken_len);
+    }
+}
+
 static void rules_tick(uint64_t now, bool app_session)
 {
     if (!g_module_on || g_stopped || app_session || !RULES_JSON[0]) return;
     if (g_rules_at && now - g_rules_at < SYNC_RULES_EVERY_MS) return;
     g_rules_at = now ? now : 1;
-    if (!g_rules_state_read) {
-        const size_t m = read_file(RULES_STATE, g_text, sizeof(g_text));
-        sync_rules_state_parse(&g_rules_state, m ? g_text : "", m);
-        g_rules_state_read = true;
-    }
+    rules_state_load();
     const size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
     sync_rules_parse(&g_rules, g_text, n);
     // Nothing to apply, nothing of the agent's to put back: no read of the console.
@@ -2223,55 +2396,7 @@ static void rules_tick(uint64_t now, bool app_session)
 
     char date[11];
     SyncRulesInput in;
-    memset(&in, 0, sizeof(in));
-    today_text(date, &in.weekday);
-    in.date = date;
-    in.spent_ok = R_SUCCEEDED(sample.session_rc) && R_SUCCEEDED(sample.spent_rc);
-    in.spent_s = (uint32_t)(sample.spent_ns / 1000000000ULL);
-    // Extra time given today stays on top of the rules (it is put back at midnight).
-    if (date[0] && in.weekday >= 0 && g_records.extra_weekday == in.weekday && !strcmp(g_records.extra_date, date) &&
-        g_records.extra_base != PT_DAY_NOLIMIT && g_records.extra_value > g_records.extra_base)
-        in.extra_min = (uint16_t)(g_records.extra_value - g_records.extra_base);
-    // The weekly budget: what was played, by the ledger and by the play log.
-    const bool budget = g_rules.active && g_rules.week_budget_min;
-    if (budget) {
-        if (!g_ledger_read) {
-            const size_t m = read_file(WEEK_LEDGER, g_text, sizeof(g_text));
-            sync_week_ledger_parse(&g_ledger, m ? g_text : "", m);
-            g_ledger_read = true;
-        }
-        if (in.spent_ok && date[0]) {
-            const SyncWeekNote note = sync_week_ledger_note(&g_ledger, date, in.spent_s);
-            if (note != SyncWeekNote_Same) {
-                g_ledger_dirty = true;
-                ALOG(note == SyncWeekNote_NewDate ? BL_LOG_INFO : BL_LOG_DEBUG, "week", "ledger %s: %s, %u s spent",
-                     note == SyncWeekNote_NewDate ? "new day" : "updated", date, (unsigned)in.spent_s);
-            }
-            if (g_ledger_dirty && (note == SyncWeekNote_NewDate || !g_ledger_saved_at ||
-                                   now - g_ledger_saved_at >= LEDGER_SAVE_EVERY_MS))
-                ledger_save(now);
-        }
-        read_activity(now, false);
-        // A read from before midnight counts today as yesterday: read again.
-        if (g_activity_ok && in.weekday >= 0 && g_day_wday[0] != in.weekday) read_activity(now, true);
-        in.ledger = &g_ledger;
-        in.journal_ok = g_activity_ok && date[0] && (in.weekday < 0 || g_day_wday[0] == in.weekday);
-        for (int k = 0; k < SYNC_WEEK_JOURNAL_DAYS; k++) {
-            uint32_t s = 0;
-            for (size_t i = 0; i < g_n_totals; i++) s += g_totals[i].day_s[k];
-            in.journal_s[k] = s;
-        }
-        in.console = console_ok ? pt.day_min : NULL;
-    }
-    // The pauses need the console only warning at the limit, with its alarm on
-    // (1458): else it would stop the game at each pause, or say nothing. The
-    // user clock, which keeps going while the console sleeps, tells a pause.
-    in.breaks_ok = console_ok && pt.alarm_only && pt.alarm_disabled_valid && !pt.alarm_disabled;
-    if (in.breaks_ok) {
-        u64 posix = 0;
-        LocalTime lt;
-        if (time_local_now(&posix, &lt)) in.at_s = posix;
-    }
+    rules_input(now, &pt, &sample, date, &in);
     uint16_t effective[7];
     sync_rules_effective(&g_rules, &in, &g_breaks, effective);
     {   // What the state tells of the week: played and left, once the budget is worked out.
@@ -2314,6 +2439,7 @@ static void rules_tick(uint64_t now, bool app_session)
     sync_rules_plan(&g_rules, &g_rules_state, pt.day_min, console_ok, effective, &plan);
     ALOG(BL_LOG_VERBOSE, "rules", "plan: %s (mask 0x%x), effective %d,%d,%d,%d,%d,%d,%d", plan.write ? "write" : "no write", (unsigned)plan.mask,
          (int)effective[0], (int)effective[1], (int)effective[2], (int)effective[3], (int)effective[4], (int)effective[5], (int)effective[6]);
+    if (g_records.console_lock) sync_rules_plan_locked(&plan, pt.day_min);
     if (!plan.write) return;
     ALOG(BL_LOG_DEBUG, "rules", "writing: %s", plan.why);
 
@@ -2326,12 +2452,13 @@ static void rules_tick(uint64_t now, bool app_session)
         if (plan.mask & (1u << d)) intent.days[d] = plan.days[d];
     SyncOutcome out;
     sync_outcome_init(&out);
-    exec_with(&intent, true, &out);
+    exec_with(&intent, false, &out);
     if (out.applied) {
         g_rules_last[0] = '\0';
         if (!out.changed) return;
         sync_rules_wrote(&g_rules_state, &g_rules, &plan);
         rules_state_save();
+        sync_engine_state_changed(&g_engine);   // Home Assistant shows it now, not at the next poll
         ALOG(BL_LOG_INFO, "rules", "%s", plan.why);
     } else if (strcmp(g_rules_last, sync_reason_name(out.reason))) {
         snprintf(g_rules_last, sizeof(g_rules_last), "%s", sync_reason_name(out.reason));
@@ -2470,6 +2597,8 @@ static void hand_over(void)
             ALOG(BL_LOG_INFO, "ipc", "PlayGuard opened (%s)", app_version);
             seen_note(true);
         } else {
+            g_rules_state_read = false;   // PlayGuard may have added the days it lowered
+            g_rules_at = 0;
             mutexLock(&g_lock);
             n_waiting = agent_take_closed(&g_shared, waiting, AGENT_ORDERS_MAX);
             mutexUnlock(&g_lock);

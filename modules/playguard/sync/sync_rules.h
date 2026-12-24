@@ -81,13 +81,22 @@ void sync_rules_parse(SyncRules *r, const char *text, size_t len);
 // file sync_rules_parse reads as valid is rewritten; false (nothing written to
 // `out`) for any other, or when `cap` is too small. The pauses are the one
 // part of rules.json the agent writes (an order from Home Assistant), with the
-// weekly budget below; the nominal week is PlayGuard's.
+// weekly budget and the week below.
 bool sync_rules_set_breaks(const char *text, size_t len, const SyncBreaks *b, char *out, size_t cap, size_t *n);
 
 // The same for `week_budget_min` (0: the key removed; above SYNC_WEEK_BUDGET_MAX:
 // false). The budget is PlayGuard's setting, which Home Assistant's number
 // *Weekly limit* also sets; `week_first_day` and the nominal week stay as written.
 bool sync_rules_set_week_budget(const char *text, size_t len, uint16_t budget_min, char *out, size_t cap, size_t *n);
+
+// The same for the week the parent set (`nominal`, Sunday first,
+// SYNC_RULES_NOLIMIT for none) and whether the rules apply (`active`): for a
+// limit given while they do (an order from Home Assistant), which else would
+// be lowered back to the old week, and for a rule turned on or off by one.
+bool sync_rules_set_week(const char *text, size_t len, const uint16_t nominal[7], bool active, char *out, size_t cap,
+                         size_t *n);
+// `r`'s week takes the days of `mask` (bit 0 = Sunday); 24 h or more is no limit.
+void sync_rules_take_days(SyncRules *r, const uint16_t days[7], uint8_t mask);
 
 // What the agent last wrote, per day, SYNC_RULES_NOLIMIT-free: a day it has
 // not written is SYNC_RULES_NONE.
@@ -152,9 +161,15 @@ typedef struct {
 // not touch `state`: sync_rules_wrote() after a write that succeeded.
 void sync_rules_plan(const SyncRules *r, const SyncRulesState *state, const uint16_t console[7], bool console_ok,
                      const uint16_t effective[7], SyncRulesPlan *out);
+// The console lock (every limit at 0) is not the rules' to lift, even on a
+// day whose 0 was the agent's own: a plan may then only lower.
+void sync_rules_plan_locked(SyncRulesPlan *p, const uint16_t console[7]);
 // The write went through: the days it wrote are the agent's own; a day put
 // back to the nominal week is no longer.
 void sync_rules_wrote(SyncRulesState *s, const SyncRules *r, const SyncRulesPlan *p);
+// The parent's days of `mask` were written as `held`: below what they gave,
+// the rules' doing, so raised again when these allow it; else the parent's own.
+void sync_rules_held(SyncRulesState *s, const SyncRules *r, const uint16_t held[7], uint8_t mask);
 
 #ifdef __cplusplus
 }

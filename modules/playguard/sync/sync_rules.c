@@ -222,9 +222,9 @@ void sync_rules_plan(const SyncRules *r, const SyncRulesState *state, const uint
     out->write = out->mask != 0;
 }
 
-// Every member of rules.json but `skip`, as it was written (a newer
+// Every member of rules.json but `skip` (and `skip2` when not NULL), as it was written (a newer
 // version's too), into out[0..cap); *at is the text so far, "{" included.
-static bool copy_but(const char *text, size_t len, const char *skip, char *out, size_t cap, size_t *at)
+static bool copy_but(const char *text, size_t len, const char *skip, const char *skip2, char *out, size_t cap, size_t *at)
 {
     BlJTok t[64];
     const int count = bl_jread_parse(text, len, t, 64);
@@ -234,7 +234,7 @@ static bool copy_but(const char *text, size_t len, const char *skip, char *out, 
     for (int i = 1, k = 0; k < t[0].size; k++) {
         const int key = i;
         i = bl_jread_skip(t, count, i + 1);
-        if (bl_jread_eq(text, &t[key], skip)) continue;
+        if (bl_jread_eq(text, &t[key], skip) || (skip2 && bl_jread_eq(text, &t[key], skip2))) continue;
         if (n > 1) out[n++] = ',';
         const size_t m = bl_jread_member(text, t, count, key, out + n, cap - n);
         if (!m) return false;
@@ -267,7 +267,7 @@ bool sync_rules_set_breaks(const char *text, size_t len, const SyncBreaks *b, ch
     sync_rules_parse(&r, text, len);
     if (!r.valid) return false;
     size_t at = 0;
-    if (!copy_but(text, len, "breaks", out, cap, &at)) return false;
+    if (!copy_but(text, len, "breaks", NULL, out, cap, &at)) return false;
     char member[48];
     const bool set = b && sync_breaks_valid(b);
     if (set) snprintf(member, sizeof(member), "\"breaks\":{\"interval\":%d,\"pause\":%d}", b->interval_min, b->pause_min);
@@ -280,10 +280,45 @@ bool sync_rules_set_week_budget(const char *text, size_t len, uint16_t budget_mi
     sync_rules_parse(&r, text, len);
     if (!r.valid || budget_min > SYNC_WEEK_BUDGET_MAX) return false;
     size_t at = 0;
-    if (!copy_but(text, len, "week_budget_min", out, cap, &at)) return false;
+    if (!copy_but(text, len, "week_budget_min", NULL, out, cap, &at)) return false;
     char member[32];
     if (budget_min) snprintf(member, sizeof(member), "\"week_budget_min\":%u", (unsigned)budget_min);
     return finish(out, cap, at, budget_min ? member : NULL, n);
+}
+
+bool sync_rules_set_week(const char *text, size_t len, const uint16_t nominal[7], bool active, char *out, size_t cap,
+                         size_t *n)
+{
+    SyncRules r;
+    sync_rules_parse(&r, text, len);
+    if (!r.valid) return false;
+    size_t at = 0;
+    if (!copy_but(text, len, "nominal", "active", out, cap, &at)) return false;
+    unsigned w[7];
+    for (int d = 0; d < 7; d++) w[d] = nominal[d] < SYNC_RULES_WIRE_NOLIMIT ? nominal[d] : SYNC_RULES_WIRE_NOLIMIT;
+    char member[96];
+    snprintf(member, sizeof(member), "\"active\":%s,\"nominal\":[%u,%u,%u,%u,%u,%u,%u]", active ? "true" : "false", w[0], w[1],
+             w[2], w[3], w[4], w[5], w[6]);
+    return finish(out, cap, at, member, n);
+}
+
+void sync_rules_take_days(SyncRules *r, const uint16_t days[7], uint8_t mask)
+{
+    for (int d = 0; d < 7; d++)
+        if (mask & (1u << d)) r->nominal[d] = days[d] < SYNC_RULES_WIRE_NOLIMIT ? days[d] : SYNC_RULES_NOLIMIT;
+}
+
+void sync_rules_plan_locked(SyncRulesPlan *p, const uint16_t console[7])
+{
+    for (int d = 0; d < 7; d++)
+        if ((p->mask & (1u << d)) && p->days[d] > console[d]) p->mask &= (uint8_t)~(1u << d);
+    p->write = p->mask != 0;
+}
+
+void sync_rules_held(SyncRulesState *s, const SyncRules *r, const uint16_t held[7], uint8_t mask)
+{
+    for (int d = 0; d < 7; d++)
+        if (mask & (1u << d)) s->written[d] = r->active && held[d] < r->nominal[d] ? held[d] : SYNC_RULES_NONE;
 }
 
 void sync_rules_wrote(SyncRulesState *s, const SyncRules *r, const SyncRulesPlan *p)
