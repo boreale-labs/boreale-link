@@ -38,6 +38,11 @@ uint64_t bl_awake_unseen(const BlAwake *a, uint64_t blocked_ms, uint64_t total_a
     return unseen >= min_ms ? unseen : 0;
 }
 
+uint64_t bl_awake_unexplained(const BlAwake *a, uint64_t blocked_ms, uint64_t total_at_start, uint32_t min_ms)
+{
+    return bl_awake_unseen(a, blocked_ms, total_at_start, min_ms) ? 0 : bl_awake_span(a, 0, blocked_ms, total_at_start);
+}
+
 bool bl_awake_recent(const BlAwake *a, uint64_t now_ms, uint32_t grace_ms)
 {
     const uint64_t woke = a->woke_ms;

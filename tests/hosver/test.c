@@ -15,5 +15,5 @@ int main(void)
     CHECK(bl_hosver_choose(V(19, 0, 1), V(19, 0, 2)) == V(19, 0, 2));
     CHECK(bl_hosver_choose(V(20, 0, 0), V(23, 0, 1) | AMS) == V(23, 0, 1));      // sys's own bit 31 is not taken
     CHECK(bl_hosver_sync() == 0);                                                 // host build: nothing to read
-    CHECK_DONE("bl_hosver ok");
+    return CHECK_DONE("bl_hosver ok");
 }

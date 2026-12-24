@@ -98,6 +98,24 @@ static void test_unseen_sleep(void)
     CHECK(bl_awake_unseen(&a, 100000, bl_awake_total(&a), 30000) == 100000);   // a call begun after the sleep
 }
 
+static void test_unexplained(void)
+{
+    BlAwake a;
+    bl_awake_init(&a);
+    CHECK(bl_awake_unexplained(&a, 10015, 0, 30000) == 10015);    // awake and late: all of it
+    CHECK(bl_awake_unexplained(&a, 29999, 0, 30000) == 29999);
+    CHECK(bl_awake_unexplained(&a, 30000, 0, 30000) == 0);        // a sleep the ticker did not see
+    CHECK(bl_awake_unexplained(&a, 424618, 0, 30000) == 0);
+    // A night the ticker saw: only the awake part is left.
+    bl_awake_tick(&a, 1000, 5000, 10000);
+    bl_awake_tick(&a, 1000 + 5400000, 5000, 10000);               // 5 395 000 ms slept
+    CHECK(bl_awake_unexplained(&a, 5403000, 0, 30000) == 8000);
+    CHECK(bl_awake_unexplained(&a, 5407000, 0, 30000) == 12000);  // 12 s awake: still slow, sleep or not
+    CHECK(bl_awake_unexplained(&a, 5395000, 0, 30000) == 0);
+    CHECK(bl_awake_unexplained(&a, 5600000, 0, 30000) == 0);      // seen for a part, unseen for the rest
+    CHECK(bl_awake_unexplained(&a, 12000, bl_awake_total(&a), 30000) == 12000);   // a call begun after the sleep
+}
+
 int main(void)
 {
     test_awake_rounds();
@@ -107,5 +125,6 @@ int main(void)
     test_recent_wake();
     test_last_gap();
     test_unseen_sleep();
-    CHECK_DONE("bl_awake");
+    test_unexplained();
+    return CHECK_DONE("bl_awake");
 }

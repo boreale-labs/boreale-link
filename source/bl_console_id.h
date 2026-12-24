@@ -59,6 +59,10 @@ bool bl_console_id_derive(const uint8_t author[BL_CONSOLE_AUTHOR_SIZE], char out
 // stored one that differs.
 void bl_console_id_resolve(const char *stored, const uint8_t *author, BlConsoleId *out);
 
+// Whether two answers say the same thing (source, id, former id): a reload that
+// changes nothing is not worth telling again.
+bool bl_console_id_same(const BlConsoleId *a, const BlConsoleId *b);
+
 const char *bl_console_id_source_name(BlConsoleIdSource s);   // "none", "stored", "nand"
 
 #ifdef __cplusplus

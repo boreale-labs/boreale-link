@@ -284,5 +284,5 @@ int main(void)
     test_clock_set_back();
     test_play_log_larger_than_ledger();
     test_no_budget_no_date_other_first_day();
-    CHECK_DONE("sync_week");
+    return CHECK_DONE("sync_week");
 }

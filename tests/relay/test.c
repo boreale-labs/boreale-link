@@ -169,5 +169,5 @@ int main(void)
     test_codec();
     test_wire_sizes();
     test_no_agent();
-    CHECK_DONE("relay: ok");
+    return CHECK_DONE("relay: ok");
 }

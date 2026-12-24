@@ -111,6 +111,11 @@ void bl_console_id_resolve(const char *stored, const uint8_t *author, BlConsoleI
     }
 }
 
+bool bl_console_id_same(const BlConsoleId *a, const BlConsoleId *b)
+{
+    return a->source == b->source && !strcmp(a->id, b->id) && !strcmp(a->former, b->former);
+}
+
 const char *bl_console_id_source_name(BlConsoleIdSource s)
 {
     return s == BlConsoleIdSource_Nand ? "nand" : s == BlConsoleIdSource_Stored ? "stored" : "none";

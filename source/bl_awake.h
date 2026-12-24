@@ -48,6 +48,12 @@ uint64_t bl_awake_last_gap(const BlAwake *a);
 // ledger sees nothing. Returns the time blocked that the ledger did not see,
 // when it is at least `min_ms`, else 0.
 uint64_t bl_awake_unseen(const BlAwake *a, uint64_t blocked_ms, uint64_t total_at_start, uint32_t min_ms);
+
+// What is left of that call once every sleep is out, the ones the ledger saw
+// and the ones it did not (bl_awake_unseen, same `min_ms`): 0 when a sleep
+// explains it, else the time the service itself was late.
+uint64_t bl_awake_unexplained(const BlAwake *a, uint64_t blocked_ms, uint64_t total_at_start, uint32_t min_ms);
+
 // True when a sleep ended less than `grace_ms` before `now_ms` (seen by the
 // ticker, so up to one round late).
 bool bl_awake_recent(const BlAwake *a, uint64_t now_ms, uint32_t grace_ms);

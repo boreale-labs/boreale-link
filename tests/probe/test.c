@@ -711,5 +711,5 @@ int main(void)
     test_report_files();
     test_services_table();
     test_about_text();
-    CHECK_DONE("probe");
+    return CHECK_DONE("probe");
 }

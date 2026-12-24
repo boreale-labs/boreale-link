@@ -29,5 +29,5 @@ int main(void)
     CHECK(sys_compat_for(SysPlatform_Unknown, V(21, 0, 0)) == SysCompat_NotAtmosphere);
     CHECK(sys_compat_for((SysPlatform)99, V(21, 0, 0)) == SysCompat_NotAtmosphere);
 
-    CHECK_DONE("compat");
+    return CHECK_DONE("compat");
 }
