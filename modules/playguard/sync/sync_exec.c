@@ -212,8 +212,34 @@ static void exec_limits(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcom
     const bool had_lock = next.console_lock || next.console_lock_prev_ok;
     next.console_lock = false;
     next.console_lock_prev_ok = false;
-    write_limits(ctx, out, &pt, days, had_lock ? &next : NULL);
+    // A limit the parent gives a day replaces the extra time it had: else the
+    // next day would take the new limit for it and put the old one back.
+    const bool had_extra = ctx->take_days && next.extra_weekday >= 0 && next.extra_weekday < 7 &&
+                           (mask & (1u << next.extra_weekday));
+    if (had_extra) {
+        next.extra_weekday = -1;
+        next.extra_date[0] = '\0';
+    }
+    if (ctx->take_days && !ctx->take_days(ctx->ctx, days, mask)) {
+        out->change = SyncChange_Limits;
+        done(out, NXM_RC_NOT_SAVED, false);
+        return;
+    }
+    write_limits(ctx, out, &pt, days, had_lock || had_extra ? &next : NULL);
+    if (ctx->take_days && ctx->days_done) ctx->days_done(ctx->ctx, out->applied);
     if (had_lock && out->applied && out->changed) out->console_lock_after = 0;
+    if (had_extra && out->applied && !out->changed) {   // nothing to write, the record goes all the same
+        ctx->rec->extra_weekday = -1;
+        ctx->rec->extra_date[0] = '\0';
+        out->records_changed = true;
+    }
+}
+
+void sync_exec_parent_week(const PtState *pt, const SyncRecords *r, uint16_t out[7])
+{
+    memcpy(out, r->console_lock && r->console_lock_prev_ok ? r->console_lock_prev : pt->day_min, 7 * sizeof(out[0]));
+    const int wd = r->extra_weekday;
+    if (wd >= 0 && wd < 7 && out[wd] == r->extra_value) out[wd] = r->extra_base;
 }
 
 static void exec_console_lock(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out)

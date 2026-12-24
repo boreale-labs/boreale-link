@@ -53,6 +53,19 @@ typedef struct {
     // `rec` after (it is updated either way).
     bool (*save_records)(void *ctx, const SyncRecords *rec);
     void *ctx;
+    // The limits a parent gives (a day, the week, today, a profile, no limit
+    // at all), handed over before the console changes: while the local rules
+    // are on (rules.json), the agent holds the console at or below the week
+    // kept there, so a limit written to the console alone is undone within a
+    // minute. The host keeps the days of `mask` (bit 0 = Sunday) of `days` as
+    // the week the parent set, and lowers them in place to what the rules
+    // leave of them: never above what was given. False: they could not be
+    // saved, the order is refused (NXM_RC_NOT_SAVED), nothing written.
+    // days_done() follows every take_days() that returned true: `written`
+    // false when the console kept its limits, for the host to put its week
+    // back. NULL (both): a write that is no parent's (the rules' own).
+    bool (*take_days)(void *ctx, uint16_t days[7], uint8_t mask);
+    void (*days_done)(void *ctx, bool written);
 } SyncExecCtx;
 
 typedef enum {
@@ -90,6 +103,11 @@ void sync_outcome_init(SyncOutcome *o);
 // Carries out a console intent (sync_intent_on_console). The caller has
 // already checked the policy; this checks remote_timer_writes again.
 void sync_exec(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out);
+
+// The week the parent set, as far as the console tells: its limits, or the
+// ones the console lock replaced, without the extra time (or "no more play")
+// still on its weekday. What rules.json starts from when a rule is turned on.
+void sync_exec_parent_week(const PtState *pt, const SyncRecords *r, uint16_t out[7]);
 
 // Extra time or no more play added on an earlier day is still on its
 // weekday: puts the usual limit back (as PlayGuard does the next day). Does

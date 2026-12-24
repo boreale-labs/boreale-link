@@ -571,6 +571,83 @@ static void test_set_week_budget(void)
     CHECK(!sync_rules_set_week_budget(FILE_, sizeof(FILE_) - 1, 300, out, 40, &n));
 }
 
+// A limit given while the rules are on (an order from Home Assistant): the week
+// the parent set takes it, so the next reading leaves it, and a day the rules
+// hold below it comes back up when they allow it.
+static void test_order_kept_by_the_rules(void)
+{
+    static const char FILE_[] = "{\"schema\":1,\"active\":true,\"nominal\":[60,60,60,60,60,60,60],\"week_budget_min\":90,\"later\":[1,{\"a\":2}]}";
+    SyncRules r = parse(FILE_);
+    uint16_t given[7] = { 60, 120, 1440, NL, 60, 60, 60 };
+    sync_rules_take_days(&r, given, 0x0E);
+    CHECK(r.nominal[0] == 60 && r.nominal[1] == 120 && r.nominal[2] == NL && r.nominal[3] == NL && r.nominal[4] == 60);
+    char out[SYNC_RULES_FILE_MAX];
+    size_t n = 0;
+    CHECK(sync_rules_set_week(FILE_, sizeof(FILE_) - 1, r.nominal, true, out, sizeof(out), &n) && n == strlen(out));
+    CHECK(strstr(out, "\"nominal\":[60,120,1440,1440,60,60,60]") && strstr(out, "\"later\":[1,{\"a\":2}]"));
+    SyncRules back;
+    sync_rules_parse(&back, out, n);
+    CHECK(back.valid && back.active && back.week_budget_min == 90 && !memcmp(back.nominal, r.nominal, sizeof(r.nominal)));
+    // Without the days, the reading lowers the 120 back to 60: what the order lost.
+    const SyncRulesInput in = input(1, true, 0, "2026-11-30", false, 0);   // Monday
+    uint16_t eff[7];
+    SyncRulesState s;
+    sync_rules_state_clear(&s);
+    uint16_t console[7] = { 60, 120, 60, 60, 60, 60, 60 };
+    const SyncRules old = parse(FILE_);
+    sync_rules_effective(&old, &in, NULL, eff);
+    CHECK(plan(&old, &s, console, true, eff).days[1] == 60);
+    // With them, the budget's 90 minutes are what is held, and nothing is left to write.
+    sync_rules_effective(&back, &in, NULL, eff);
+    CHECK(eff[1] == 90);
+    memcpy(console, eff, sizeof(console));
+    sync_rules_held(&s, &back, eff, 0x0E);
+    CHECK(s.written[1] == 90 && s.written[2] == 90 && s.written[0] == NO);
+    CHECK(!plan(&back, &s, console, true, eff).write);
+    // The budget goes up: the day comes back to what the order gave.
+    back.week_budget_min = 3000;
+    sync_rules_effective(&back, &in, NULL, eff);
+    const SyncRulesPlan p = plan(&back, &s, console, true, eff);
+    CHECK((p.mask & 2) && p.days[1] == 120);
+    // Given lower: the parent's own, whatever the agent had written there before.
+    given[1] = 90;
+    sync_rules_take_days(&back, given, 0x02);
+    sync_rules_held(&s, &back, given, 0x02);
+    CHECK(back.nominal[1] == 90 && s.written[1] == NO && s.written[2] == 90);
+    // Rules off: the days are the parent's.
+    back.active = false;
+    sync_rules_held(&s, &back, console, 0x7F);
+    for (int d = 0; d < 7; d++) CHECK(s.written[d] == NO);
+    // Turned off and on in the file; an unreadable or newer one, or a small buffer, gives nothing.
+    CHECK(sync_rules_set_week(FILE_, sizeof(FILE_) - 1, r.nominal, false, out, sizeof(out), &n));
+    sync_rules_parse(&back, out, n);
+    CHECK(back.valid && !back.active);
+    static const char NEWER[] = "{\"schema\":2,\"nominal\":[60,60,60,60,60,60,60]}";
+    CHECK(!sync_rules_set_week(NEWER, sizeof(NEWER) - 1, r.nominal, true, out, sizeof(out), &n));
+    CHECK(!sync_rules_set_week("", 0, r.nominal, true, out, sizeof(out), &n));
+    CHECK(!sync_rules_set_week(FILE_, sizeof(FILE_) - 1, r.nominal, true, out, 60, &n));
+}
+
+// The console lock's zeros on days the agent itself had brought to 0 (the
+// budget spent): a new week, or a bigger budget, does not lift them.
+static void test_console_lock_not_lifted(void)
+{
+    const SyncRules r = parse("{\"schema\":1,\"nominal\":[60,60,60,60,60,60,60]}");
+    SyncRulesState s;
+    sync_rules_state_clear(&s);
+    s.written[0] = s.written[6] = 0;
+    const uint16_t locked[7] = { 0 };
+    SyncRulesPlan p = plan(&r, &s, locked, true, r.nominal);
+    CHECK(p.write && p.mask == 0x41);   // without the lock: raised again
+    sync_rules_plan_locked(&p, locked);
+    CHECK(!p.write && !p.mask);
+    // A limit above the rules is still lowered.
+    const uint16_t above[7] = { 0, 90, 0, 0, 0, 0, 0 };
+    p = plan(&r, &s, above, true, r.nominal);
+    sync_rules_plan_locked(&p, above);
+    CHECK(p.write && p.mask == 0x02 && p.days[1] == 60);
+}
+
 // The week the state tells: what was played and what is left, only with a budget that applies.
 static void test_week_view(void)
 {
@@ -616,6 +693,8 @@ int main(void)
     test_budget_without_date_or_clock();
     test_set_breaks();
     test_set_week_budget();
+    test_order_kept_by_the_rules();
+    test_console_lock_not_lifted();
     test_week_view();
     return CHECK_DONE("rules: assertions passed");
 }
