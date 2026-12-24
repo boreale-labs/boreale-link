@@ -70,6 +70,24 @@ static void test_resolve(void)
           !strcmp(bl_console_id_source_name(BlConsoleIdSource_None), "none"));
 }
 
+// What decides whether the id is worth a line again after a reload.
+static void test_same(void)
+{
+    BlConsoleId a, b;
+    bl_console_id_resolve("deadbeef", AUTHOR_A, &a);
+    bl_console_id_resolve("deadbeef", AUTHOR_A, &b);
+    CHECK(bl_console_id_same(&a, &b));                      // a reload, nothing changed
+    bl_console_id_resolve("cafecafe", AUTHOR_A, &b);
+    CHECK(!bl_console_id_same(&a, &b));                     // another former id
+    bl_console_id_resolve(a.id, AUTHOR_A, &b);
+    CHECK(!bl_console_id_same(&a, &b));                     // link.conf agrees now: no former id
+    bl_console_id_resolve(b.id, NULL, &a);
+    CHECK(!strcmp(a.id, b.id) && !bl_console_id_same(&a, &b));   // the same id from another source
+    const BlConsoleId none = { 0 };
+    bl_console_id_resolve("", NULL, &a);
+    CHECK(bl_console_id_same(&a, &none));
+}
+
 // The former id is published as a device id: an emuMMC's has its first digit flipped.
 static void test_former_device_id(void)
 {
@@ -98,6 +116,7 @@ int main(void)
     test_derive();
     test_unusable();
     test_resolve();
+    test_same();
     test_former_device_id();
-    CHECK_DONE("console_id");
+    return CHECK_DONE("console_id");
 }

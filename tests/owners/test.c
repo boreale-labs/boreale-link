@@ -210,5 +210,5 @@ int main(void)
     test_file();
     test_file_refused();
     test_file_full();
-    CHECK_DONE("owners: file and time OK");
+    return CHECK_DONE("owners: file and time OK");
 }

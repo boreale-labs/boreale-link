@@ -266,5 +266,5 @@ int main(void)
     test_transfer(ProbeLinkDir_ToOpener, 1ULL << 40, 300, ProbeLinkEnd_TimeLimit);
     test_failures();
     test_words();
-    CHECK_DONE("probe_link");
+    return CHECK_DONE("probe_link");
 }

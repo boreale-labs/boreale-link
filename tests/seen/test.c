@@ -64,5 +64,5 @@ int main(void)
     test_absent_and_round_trip();
     test_newer_schema_is_never_written_over();
     test_unknown_key_and_bad_values();
-    CHECK_DONE("sync_seen");
+    return CHECK_DONE("sync_seen");
 }

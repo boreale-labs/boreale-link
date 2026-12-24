@@ -189,5 +189,5 @@ int main(void)
     test_sizes();
     test_pg_agent();
     test_relay();
-    CHECK_DONE("agent: ok");
+    return CHECK_DONE("agent: ok");
 }

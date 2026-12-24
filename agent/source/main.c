@@ -547,9 +547,12 @@ static bool read_author(void)
 
 // g_conf.console_id is link.conf's (what the app drew at random); replace it
 // by the NAND's and keep the old one as the former id. link.conf itself is not
-// touched: this runs at every start and gives the same answer.
+// touched: this runs at every start and every reload and gives the same
+// answer, told at its level once per start (or when it changes), then in Debug.
 static void apply_console_id(void)
 {
+    static bool told;
+    const BlConsoleId last = g_cid;
     const char *stored = g_conf.console_id;
     char before[SYNC_ID_LEN + 1];
     snprintf(before, sizeof(before), "%s", stored);
@@ -561,18 +564,20 @@ static void apply_console_id(void)
     log_hide_id(g_cid.id);
     ALOG(BL_LOG_VERBOSE, "id", "link.conf says '%s', the NAND says %s, set:sys %s", before, g_cid.source == BlConsoleIdSource_Nand ? g_cid.id : "(no id)",
          author ? "read" : "not read");
+    const bool again = told && bl_console_id_same(&last, &g_cid);
+    told = true;
     switch (g_cid.source) {
     case BlConsoleIdSource_Nand:
         if (g_cid.former[0])
-            ALOG(BL_LOG_INFO, "id", "console id %s made from the NAND; it was %s: published as the former id", g_cid.id, g_cid.former);
+            ALOG(again ? BL_LOG_DEBUG : BL_LOG_INFO, "id", "console id %s made from the NAND; it was %s: published as the former id", g_cid.id, g_cid.former);
         else
             ALOG(BL_LOG_DEBUG, "id", "console id %s, made from the NAND%s", g_cid.id, before[0] ? " (link.conf agrees)" : " (link.conf holds none)");
         break;
     case BlConsoleIdSource_Stored:
-        ALOG(BL_LOG_WARN, "id", "console id %s kept from link.conf: the NAND's could not be used (a reinstall will draw a new one)", g_cid.id);
+        ALOG(again ? BL_LOG_DEBUG : BL_LOG_WARN, "id", "console id %s kept from link.conf: the NAND's could not be used (a reinstall will draw a new one)", g_cid.id);
         break;
     default:
-        ALOG(BL_LOG_ERROR, "id", "no console id: link.conf holds none and the NAND's could not be read");
+        ALOG(again ? BL_LOG_DEBUG : BL_LOG_ERROR, "id", "no console id: link.conf holds none and the NAND's could not be read");
         break;
     }
 }
@@ -1408,8 +1413,8 @@ static void readings_slow(const char *what, uint32_t ms)
 {
     char took[16];
     snprintf(took, sizeof(took), "%lu", (unsigned long)ms);
-    // Right after a wake the services answer late: Info. The watchdog's file keeps
-    // the very long ones either way, and a read still stuck is named by the watchdog.
+    // `ms` is without the time asleep. Right after a wake the services answer late:
+    // Info. The watchdog's file keeps the very long ones either way, and a read still stuck is named by the watchdog.
     ALOG(warn_unless_woke(), "read", "a read of %s took %s ms%s", what, took, just_woke() ? " (just after the console woke)" : "");
     if (ms >= 10000) {
         char line[AGENT_LOG_LINE];

@@ -208,7 +208,10 @@ static void omm_collect(void)
                  (unsigned)ms, (unsigned)seen, (unsigned)unseen, (unsigned)OMM_UNSEEN_SLEEP_MS);
         if (unseen) BL_TRACE(BL_LOG_INFO, "read", "the console slept for about %u s: the call to omm was blocked that long while the threads ran on",
                              (unsigned)(unseen / 1000));
-        if (g_slow && ms >= g_slow_ms) g_slow("omm (operation mode)", (uint32_t)ms);
+        // Only what no sleep explains is a slow read (and goes to the watchdog's file).
+        const u64 late = g_awake ? bl_awake_unexplained(g_awake, ms, g_omm_slept_at, OMM_UNSEEN_SLEEP_MS) : ms;
+        if (g_slow && late >= g_slow_ms) g_slow("omm (operation mode)", (uint32_t)late);
+        else BL_TRACE(BL_LOG_DEBUG, "read", "omm: %u ms left without the sleep, not told as a slow read", (unsigned)late);
     } else {
         BL_TRACE(ms >= 250 ? BL_LOG_DEBUG : BL_LOG_VERBOSE, "read", "omm (operation mode): %u ms, answer %d", (unsigned)ms, g_omm_answer);
     }

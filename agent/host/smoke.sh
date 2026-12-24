@@ -155,6 +155,12 @@ check "the console is now under its NAND id" "$WORK/topics" "^boreale/$NEWID/ava
 check "the homebrew's time is its account's, the console's total unchanged" "$WORK/topics" "^boreale/$NEWID/playguard/activity [01] .*\"total_s\":2400,.*\"homebrew_s\":600,.*\"per_account\":\[\{\"uid\":\"$OWNER\",\"s\":600,\"min\":10\}\]"
 check "the system document names the NAND as the id's source" "$WORK/topics" "^boreale/$NEWID/system [01] .*\"identity\":\{\"id_source\":\"nand\",\"former_id\":\"$ID\"\}"
 check "the system document tells the agent's newest release" "$WORK/topics" "^boreale/$NEWID/system [01] .*\"latest\":\{[^}]*\"agent\":\"0\.4\.0\"\}" 90
+# PlayGuard opening and closing reloads the settings: the former id is told once in Info, then in Debug.
+printf 'pg open 1.4.0\n' >&4
+printf 'pg close\n' >&4
+LOG="$SD/config/boreale/agent.log"
+check "a reload tells the former id in Debug" "$LOG" ' D id .*published as the former id'
+[ "$(grep -c ' I id .*published as the former id' "$LOG")" = 1 ] && echo "ok   and in Info once per start" || { echo "FAIL the former id in Info, once per start"; FAILED=1; }
 grep -q "^console_id=$ID\$" "$SD/config/boreale/link.conf" && echo "ok   link.conf is left as it was" || { echo "FAIL link.conf was rewritten"; FAILED=1; }
 printf 'crash\n' >&4
 wait "$AGENT2" 2>/dev/null || true
