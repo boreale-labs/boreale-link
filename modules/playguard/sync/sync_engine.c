@@ -204,7 +204,13 @@ void sync_engine_stop(SyncEngine *e)
     BL_TRACE(BL_LOG_DEBUG, "sync", "engine stopped");
     bl_session_stop(&e->session);
     e->discovery_published = false;
-    mirror(e);
+    session_lost(e);
+}
+
+void sync_engine_restart(SyncEngine *e, const SyncConf *conf, BlIo io)
+{
+    bl_session_set_io(&e->session, io);
+    sync_engine_reconfigure(e, conf);
 }
 
 void sync_engine_reconfigure(SyncEngine *e, const SyncConf *conf)
@@ -277,6 +283,55 @@ static void remember_done(SyncEngine *e, const SyncQueued *q)
     d->hash = hash(q->entity, q->payload);
     d->ts = q->ts;
     d->connection = e->session.status.connects;
+    e->done_changes++;
+}
+
+static void forget_done(SyncEngine *e, SyncDone *d)
+{
+    memset(d, 0, sizeof(*d));
+    e->done_changes++;
+}
+
+size_t sync_engine_done_write(const SyncEngine *e, const BlKvFile *f, char *out, size_t cap)
+{
+    if (!bl_kv_may_rewrite(f, SYNC_DONE_SCHEMA)) return 0;
+    int n = snprintf(out, cap, "schema=%u\n", SYNC_DONE_SCHEMA);
+    for (size_t i = 0; i < SYNC_QUEUE_MAX && n > 0 && (size_t)n < cap; i++) {
+        const SyncDone *d = &e->done[i];
+        if (d->entity[0]) n += snprintf(out + n, cap - (size_t)n, "done=%s %08x %lld\n", d->entity, (unsigned)d->hash, (long long)d->ts);
+    }
+    return n <= 0 || (size_t)n >= cap ? 0 : bl_kv_write_kept(f, out, cap, (size_t)n);
+}
+
+typedef struct {
+    SyncEngine *e;
+    BlKvFile   *f;
+    size_t      n;
+} DoneRead;
+
+static void on_done(void *ctx, const char *key, const char *value)
+{
+    DoneRead *r = (DoneRead *)ctx;
+    if (strcmp(key, "done")) {
+        bl_kv_keep(r->f, key, value);
+        return;
+    }
+    SyncDone d;
+    unsigned h = 0;
+    long long ts = 0;
+    memset(&d, 0, sizeof(d));
+    if (r->n >= SYNC_QUEUE_MAX || sscanf(value, "%39s %8x %lld", d.entity, &h, &ts) != 3) return;
+    d.hash = h;
+    d.ts = ts;
+    r->e->done[r->n++] = d;
+}
+
+void sync_engine_done_parse(SyncEngine *e, BlKvFile *f, const char *text, size_t len)
+{
+    memset(e->done, 0, sizeof(e->done));
+    DoneRead r = { e, f, 0 };
+    bl_kv_read(f, text, len, on_done, &r);
+    if (f->schema != SYNC_DONE_SCHEMA) memset(e->done, 0, sizeof(e->done));
 }
 
 static void on_message(void *user, const MqttPublish *msg)
@@ -348,7 +403,7 @@ static void on_message(void *user, const MqttPublish *msg)
             if (e->queue[i].id && !e->queue[i].in_flight && !strcmp(e->queue[i].entity, entity))
                 memset(&e->queue[i], 0, sizeof(e->queue[i]));
         SyncDone *d = find_done(e, entity);
-        if (d) memset(d, 0, sizeof(*d));
+        if (d) forget_done(e, d);
         BL_TRACE(BL_LOG_VERBOSE, "sync", "order %.40s cleared on the broker", entity);
         return;
     }
@@ -397,7 +452,7 @@ static void on_message(void *user, const MqttPublish *msg)
         done->back = true;
         return;
     }
-    if (done) memset(done, 0, sizeof(*done));
+    if (done) forget_done(e, done);
 
     // The newest order for an entity replaces one still waiting in the queue.
     SyncQueued *slot = NULL;
@@ -602,7 +657,7 @@ static void settle_done(SyncEngine *e)
             d->connection = e->session.status.connects;
             clear_order(e, d->entity);
         } else if (all_back && d->connection != e->session.status.connects) {
-            memset(d, 0, sizeof(*d));
+            forget_done(e, d);
         }
     }
 }

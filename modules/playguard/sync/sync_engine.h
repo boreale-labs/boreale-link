@@ -15,6 +15,7 @@
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #pragma once
 
+#include "bl_kv.h"
 #include "bl_session.h"
 #include "sync_apply.h"
 #include "sync_conf.h"
@@ -160,6 +161,7 @@ typedef struct {
     // again, not carried out again.
     SyncDone    done[SYNC_QUEUE_MAX];
     size_t      next_done;       // the slot given up when none is free
+    uint32_t    done_changes;    // counts the changes of `done`, for the host to save it
     uint64_t    connected_ms;
 
     // What the console did on its own (sync_watch), published after the state.
@@ -234,6 +236,21 @@ void sync_engine_notices(SyncEngine *e, const SyncNotice *n, size_t count);
 // "offline", DISCONNECT, closed. sync_engine_step() reconnects later unless
 // the settings turn the link off.
 void sync_engine_stop(SyncEngine *e);
+// An engine stopped before starts again, with these settings and this stream:
+// unlike sync_engine_init(), the orders the host still holds keep their ids,
+// and those done are not forgotten.
+void sync_engine_restart(SyncEngine *e, const SyncConf *conf, BlIo io);
+
+// The orders done that the broker may still hold, for the host to keep over a
+// restart of the console (else one whose clearing was lost is carried out
+// again): `schema=1`, then one `done=<entity> <hash> <stamp>` line each. Read
+// after sync_engine_init(), written when `done_changes` moved. `f` carries the
+// file's schema and unknown lines from the read to the write, which gives 0
+// for a newer file: it is left as it is. SYNC_DONE_TEXT_MAX holds it all.
+#define SYNC_DONE_SCHEMA   1u
+#define SYNC_DONE_TEXT_MAX 1536
+void   sync_engine_done_parse(SyncEngine *e, BlKvFile *f, const char *text, size_t len);
+size_t sync_engine_done_write(const SyncEngine *e, const BlKvFile *f, char *out, size_t cap);
 bool sync_engine_online(const SyncEngine *e);
 const SyncStatus *sync_engine_status(const SyncEngine *e);
 size_t sync_engine_pending(const SyncEngine *e);

@@ -172,7 +172,7 @@ names it), it reads `nro_state.txt`, `names.txt` and `icons.txt` and writes
 `agent_icons.txt` (the icons it published itself),
 `agent_state.txt` (what it changed: extra time, console lock, a relock
 pending), `app_seen.txt` (when PlayGuard last opened and closed, published as `console.app_launched` and
-`console.app_closed` in the state document; `schema` 1), `agent_events.log` (the orders it carried out, imported into
+`console.app_closed` in the state document; `schema` 1), `orders_done.txt` (the orders done that the broker may still hold, so that a console restarted meanwhile does not carry one out twice; `schema` 1), `agent_events.log` (the orders it carried out, imported into
 PlayGuard's history) and `agent_watchdog.log` (where its loop stopped, when
 it stopped; PlayGuard's report shows the last lines; the time the console slept is not counted in a read's duration); a report asked for from
 Home Assistant goes to

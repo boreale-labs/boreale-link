@@ -86,6 +86,9 @@ void bl_session_init(BlSession *s, const BlSessionConf *conf, BlIo io, const BlS
 // when `forget_version`.
 void bl_session_configure(BlSession *s, const BlSessionConf *conf, bool forget_version);
 
+// Another stream (TLS or not) for a session stopped before.
+void bl_session_set_io(BlSession *s, BlIo io);
+
 // The console slept past the broker's patience: the connection is closed at
 // once, without a word (the broker has said "offline" for it already), and
 // true returned. Every call that writes asks first.
