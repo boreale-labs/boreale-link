@@ -76,14 +76,16 @@ static void on_record(void *ctx, const char *key, const char *value)
 }
 
 typedef struct {
-    SyncRecords *r;
-    BlKvFile    *file;
+    SyncRecords     *r;
+    SyncRecordsFile *of;
 } FileCtx;
 
 static void on_file_record(void *ctx, const char *key, const char *value)
 {
     FileCtx *c = (FileCtx *)ctx;
-    if (!take_record(c->r, key, value)) bl_kv_keep(c->file, key, value);
+    if (take_record(c->r, key, value)) return;
+    if (!strcmp(key, "nro_save")) bl_parse_uint(value, 0, UINT32_MAX, &c->of->nro_save);
+    else bl_kv_keep(&c->of->file, key, value);
 }
 
 void sync_records_parse(SyncRecords *r, const char *text, size_t len)
@@ -100,7 +102,8 @@ void sync_records_file_parse(SyncRecordsFile *f, SyncRecords *r, const char *tex
 {
     sync_records_clear(r);
     bl_kv_file_init(&f->file, f->kept, sizeof(f->kept));
-    FileCtx c = { r, &f->file };
+    f->nro_save = 0;
+    FileCtx c = { r, f };
     bl_kv_read(&f->file, text, len, on_file_record, &c);
     if (!bl_kv_may_rewrite(&f->file, SYNC_RECORDS_SCHEMA)) sync_records_clear(r);
     if (r->extra_weekday >= 0 && strlen(r->extra_date) != 10) r->extra_weekday = -1;
@@ -109,10 +112,28 @@ void sync_records_file_parse(SyncRecordsFile *f, SyncRecords *r, const char *tex
 size_t sync_records_file_write(const SyncRecordsFile *f, const SyncRecords *r, char *out, size_t cap)
 {
     if (!bl_kv_may_rewrite(&f->file, SYNC_RECORDS_SCHEMA)) return 0;
-    const int n = snprintf(out, cap, "schema=%u\n", SYNC_RECORDS_SCHEMA);
+    const int n = f->nro_save ? snprintf(out, cap, "schema=%u\nnro_save=%u\n", SYNC_RECORDS_SCHEMA, (unsigned)f->nro_save)
+                              : snprintf(out, cap, "schema=%u\n", SYNC_RECORDS_SCHEMA);
     if (n <= 0 || (size_t)n >= cap) return 0;
     const size_t m = sync_records_write(r, out + n, cap - (size_t)n);
     return m ? bl_kv_write_kept(&f->file, out, cap, (size_t)n + m) : 0;
+}
+
+static void on_save(void *ctx, const char *key, const char *value)
+{
+    if (!strcmp(key, "save")) bl_parse_uint(value, 0, UINT32_MAX, (uint32_t *)ctx);
+}
+
+uint32_t sync_records_save(const char *text, size_t len)
+{
+    uint32_t save = 0;
+    bl_kv_each(text, len, on_save, &save);
+    return save;
+}
+
+bool sync_records_agent_newer(uint32_t save, uint32_t nro_save, bool by_time)
+{
+    return save && nro_save ? save == nro_save : by_time;
 }
 
 

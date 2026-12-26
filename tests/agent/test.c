@@ -221,6 +221,31 @@ static void test_leaving_ends(void)
     CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Resume, &c) == 0 && !agent_relay_leaving(&r, 600001));
 }
 
+// Whose records are the last, with the clock right or set back.
+static void test_whose_records(void)
+{
+    static SyncRecordsFile f;
+    static AgentNroState nro;
+    SyncRecords r;
+    char out[768];
+    static const char NRO[] = "extra_weekday=-1\nread_only=0\nfirmware=23.0.1\nsave=7\n";
+    agent_nro_parse(&nro, NRO, sizeof(NRO) - 1);
+    CHECK(nro.known && nro.save == 7);
+    // The agent read that one, then changed the records: its own, whatever the time.
+    sync_records_file_parse(&f, &r, "later=x\n", 8);
+    CHECK(f.nro_save == 0);
+    f.nro_save = nro.save;
+    const size_t n = sync_records_file_write(&f, &r, out, sizeof(out));
+    CHECK(n && strstr(out, "nro_save=7\n") && strstr(out, "later=x\n"));
+    sync_records_file_parse(&f, &r, out, n);
+    CHECK(f.nro_save == 7 && sync_records_file_write(&f, &r, out, sizeof(out)) == n);
+    CHECK(sync_records_agent_newer(nro.save, f.nro_save, false) && sync_records_agent_newer(nro.save, f.nro_save, true));
+    // PlayGuard saved since.
+    CHECK(!sync_records_agent_newer(8, f.nro_save, true));
+    // A file without the number: the times, as before.
+    CHECK(sync_records_agent_newer(0, 7, true) && !sync_records_agent_newer(7, 0, false));
+}
+
 // agent_state.txt: its schema, a newer one left as it is, unknown keys kept.
 static void test_records_file(void)
 {
@@ -322,6 +347,7 @@ int main(void)
     test_relay();
     test_leaving_ends();
     test_records_file();
+    test_whose_records();
     test_unsent();
     return CHECK_DONE("agent: ok");
 }

@@ -683,7 +683,8 @@ static void save_records(void)
     mutexUnlock(&g_lock);
 }
 
-// PlayGuard's records when it saved after the agent last did, else the agent's.
+// PlayGuard's records when it saved after the agent last did, else the agent's
+// (sync_records_agent_newer).
 static void load_records(void)
 {
     const size_t n = read_file(NRO_STATE, g_text, sizeof(g_text));
@@ -692,7 +693,9 @@ static void load_records(void)
     // Read in any case: its schema and the keys it does not know are kept.
     const size_t m = read_file(AGENT_STATE, g_text, sizeof(g_text));
     sync_records_file_parse(&g_records_file, &g_records, m ? g_text : "", m);
-    if (g_nro.known && g_nro_mtime >= mtime_of(AGENT_STATE)) {
+    const bool own = !g_nro.known || (m && sync_records_agent_newer(g_nro.save, g_records_file.nro_save, g_nro_mtime < mtime_of(AGENT_STATE)));
+    if (g_nro.known) g_records_file.nro_save = g_nro.save;
+    if (!own) {
         g_records = g_nro.records;
         ALOG(BL_LOG_DEBUG, "records", "taken from PlayGuard's nro_state.txt (%u B)", (unsigned)n);
     } else {
@@ -2582,6 +2585,7 @@ static void reload(bool force)
         g_nro_mtime = mtime_of(NRO_STATE);
         if (g_nro.known) {
             g_records = g_nro.records;
+            g_records_file.nro_save = g_nro.save;
             save_records();
         }
     }

@@ -308,6 +308,7 @@ void agent_nro_parse(AgentNroState *n, const char *text, size_t len)
     // older PlayGuard) never allows a write.
     n->read_only = true;
     sync_records_parse(&n->records, text, len);
+    n->save = sync_records_save(text, len);
     NroCtx ctx = { n, false };
     bl_kv_each(text, len, nro_kv, &ctx);
     if (!ctx.saw_read_only) n->read_only = true;   // the switch must be in the file to allow anything

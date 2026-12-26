@@ -45,9 +45,18 @@ void   sync_records_parse(SyncRecords *r, const char *text, size_t len);   // no
 typedef struct {
     BlKvFile file;
     char     kept[256];
+    uint32_t nro_save;   // PlayGuard's save they follow (sync_records_agent_newer), 0 unknown
 } SyncRecordsFile;
 void   sync_records_file_parse(SyncRecordsFile *f, SyncRecords *r, const char *text, size_t len);
 size_t sync_records_file_write(const SyncRecordsFile *f, const SyncRecords *r, char *out, size_t cap);   // 0: a newer file, left as it is
+
+// Whose records are the last ones, the agent's or PlayGuard's. Not told by the
+// files' times, which a console clock set back turns round: PlayGuard numbers
+// each save of nro_state.txt (`save`), and agent_state.txt says which one the
+// agent had read (`nro_save`). The same: the agent changed them since. Another:
+// PlayGuard saved after it. 0 on a side (an older version): `by_time`.
+uint32_t sync_records_save(const char *text, size_t len);   // nro_state.txt's `save`, 0 none
+bool     sync_records_agent_newer(uint32_t save, uint32_t nro_save, bool by_time);
 
 typedef struct {
     bool         remote_timer_writes;
