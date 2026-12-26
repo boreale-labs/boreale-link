@@ -29,6 +29,11 @@ void bl_session_configure(BlSession *s, const BlSessionConf *conf, bool forget_v
     if (forget_version) s->proto_ok = 0;   // another broker, or another version asked: try 5.0 again
 }
 
+void bl_session_set_io(BlSession *s, BlIo io)
+{
+    s->mqtt.io = io;
+}
+
 bool bl_session_online(const BlSession *s)
 {
     return s->mqtt.connected;

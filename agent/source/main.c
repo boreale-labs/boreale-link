@@ -95,7 +95,7 @@ static char g_system_dir[64];
 static char NRO_STATE[96], AGENT_STATE[96], AGENT_EVENTS[96], NAMES[96], INTEGRATION[96], AGENT_WATCHDOG[96];
 static char ICONS[96], AGENT_ICONS[96], TITLES[96];
 static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
-static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96];   // the local rules: PlayGuard's, and the agent's record
+static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];   // the local rules: PlayGuard's, and the agent's record
 static bool g_emummc;
 
 #define ACTIVITY_EVERY_MS (5 * 60 * 1000ULL)
@@ -474,6 +474,7 @@ static void system_paths(void)
     snprintf(RULES_STATE, sizeof(RULES_STATE), "%s/sync/rules_state.txt", g_system_dir);
     snprintf(WEEK_LEDGER, sizeof(WEEK_LEDGER), "%s/sync/week_ledger.txt", g_system_dir);
     snprintf(APP_SEEN, sizeof(APP_SEEN), "%s/sync/app_seen.txt", g_system_dir);
+    snprintf(ORDERS_DONE, sizeof(ORDERS_DONE), "%s/sync/orders_done.txt", g_system_dir);
 }
 
 // ---- the agent's state ----
@@ -488,6 +489,7 @@ static char          g_firmware[16];
 static char          g_today[11];
 static SyncEngine    g_engine;
 static bool          g_engine_on;
+static bool          g_engine_made;   // g_engine was initialised: it starts again with the orders it had
 static BlTcp         g_tcp;
 static BlTls         g_tls;
 static bool          g_sockets;
@@ -1637,13 +1639,43 @@ static bool sockets_up(void)
     return g_sockets;
 }
 
+// The orders done whose clearing the broker has not confirmed
+// (orders_done.txt): a console restarted in between must not carry one out
+// twice. Two small writes for an order; none otherwise.
+static BlKvFile g_done_file;
+static char     g_done_kept[128];
+static uint32_t g_done_saved;
+
+static void orders_done_load(void)
+{
+    const size_t n = read_file(ORDERS_DONE, g_text, sizeof(g_text));
+    bl_kv_file_init(&g_done_file, g_done_kept, sizeof(g_done_kept));
+    sync_engine_done_parse(&g_engine, &g_done_file, n ? g_text : "", n);
+    g_done_saved = g_engine.done_changes;
+}
+
+static void orders_done_save(void)
+{
+    if (!g_engine_made || g_engine.done_changes == g_done_saved) return;
+    g_done_saved = g_engine.done_changes;
+    const size_t n = sync_engine_done_write(&g_engine, &g_done_file, g_text, SYNC_DONE_TEXT_MAX);
+    const bool saved = n && write_file(ORDERS_DONE, g_text, n);
+    ALOG(BL_LOG_VERBOSE, "order", "orders done %s (%u B)", saved ? "saved" : "NOT saved", (unsigned)n);
+}
+
 static void engine_start(void)
 {
     g_tcp.fd = -1;
     memset(&g_tls, 0, sizeof(g_tls));
     g_tls.tcp.fd = -1;
     const BlIo io = g_conf.tls ? bl_tls_io(&g_tls, g_conf.ca_file) : bl_tcp_io(&g_tcp);
-    sync_engine_init(&g_engine, &g_conf, io, &HOST, bl_now_ms, "agent", AGENT_VERSION);
+    if (g_engine_made) {
+        sync_engine_restart(&g_engine, &g_conf, io);
+    } else {
+        sync_engine_init(&g_engine, &g_conf, io, &HOST, bl_now_ms, "agent", AGENT_VERSION);
+        g_engine_made = true;
+        orders_done_load();
+    }
     sync_engine_set_module(&g_engine, g_module_on);
     g_engine_on = true;
     mutexLock(&g_lock);
@@ -3038,6 +3070,7 @@ int main(int argc, char **argv)
         rules_tick(now, session);
         phase(PHASE_LINK);
         const int sleep_ms = sync_engine_step(&g_engine, 500);
+        orders_done_save();
         phase(PHASE_ICON);
         if (g_module_on) publish_playing_icon();
         publish_status();

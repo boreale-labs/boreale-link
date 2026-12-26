@@ -8,6 +8,7 @@
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include "check.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../session/fake_broker.h"
@@ -444,6 +445,94 @@ static void test_lost_while_told(void)
     CHECK(host.orders == 1 && cleared(SET("limit_mon")) && cleared(SET("limit_tue")));
 }
 
+// What the host keeps of the orders done, over a restart of the console.
+static char   kept_text[SYNC_DONE_TEXT_MAX];
+static char   kept_lines[64];
+
+static size_t save_done(const char *was)
+{
+    BlKvFile f;
+    bl_kv_file_init(&f, kept_lines, sizeof(kept_lines));
+    SyncEngine *e = calloc(1, sizeof(*e));
+    sync_engine_done_parse(e, &f, was, strlen(was));
+    free(e);
+    return sync_engine_done_write(&eng, &f, kept_text, sizeof(kept_text));
+}
+
+// The console restarts before the broker took the clearing: only cleared.
+static void test_done_before_a_restart(void)
+{
+    setup(T0 + 60, 30);
+    start();
+    turns(6);
+    host.loses_wifi = true;
+    const uint32_t before = eng.done_changes;
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
+    retained_order(SET("add_bonus_time_30"), "PRESS");
+    turns(6);
+    CHECK(host.orders == 2 && eng.done_changes != before);
+    CHECK(save_done("schema=1\nlater=7\n") > 0 && strstr(kept_text, "later=7\n") && strstr(kept_text, "done=add_bonus_time ") &&
+          strstr(kept_text, "done=add_bonus_time_30 "));
+
+    broker_drop(true);
+    start();   // another process
+    BlKvFile f;
+    bl_kv_file_init(&f, kept_lines, sizeof(kept_lines));
+    sync_engine_done_parse(&eng, &f, kept_text, strlen(kept_text));
+    reconnect();
+    CHECK(host.orders == 2);
+    CHECK(cleared(SET("add_bonus_time")) && cleared(SET("add_bonus_time_30")));
+    // The broker confirmed: nothing is kept, the same press is a new one.
+    turns(4);
+    CHECK(save_done("") > 0 && !strstr(kept_text, "done="));
+
+    // A newer file, an unreadable line, no file.
+    CHECK(save_done("schema=2\ndone=add_bonus_time 1 1\n") == 0);
+    static const char odd[] = "schema=1\ndone=\ndone=x\ndone=limit_mon 0000abcd 12\n";
+    sync_engine_done_parse(&eng, &f, odd, sizeof(odd) - 1);
+    CHECK(!strcmp(eng.done[0].entity, "limit_mon") && eng.done[0].hash == 0xabcd && eng.done[0].ts == 12 && !eng.done[1].entity[0]);
+    sync_engine_done_parse(&eng, &f, "", 0);
+    CHECK(!eng.done[0].entity[0]);
+
+    // The longest there can be fits.
+    for (int i = 0; i < SYNC_QUEUE_MAX; i++) {
+        memset(eng.done[i].entity, 'a', sizeof(eng.done[i].entity) - 1);
+        eng.done[i].hash = UINT32_MAX;
+        eng.done[i].ts = INT64_MIN;
+    }
+    CHECK(save_done("") > 0);
+}
+
+// The link stopped and started again with another stream (TLS turned on, the
+// agent asked to leave): the order PlayGuard still holds keeps its id, the
+// next one does not take it.
+static void test_restarted_engine(void)
+{
+    setup(T0 + 60, 30);
+    start();
+    turns(6);
+    host.later = true;
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
+    turns(6);
+    const uint32_t first = host.id;
+    CHECK(host.orders == 1);
+    sync_engine_stop(&eng);
+    conf.tls = !conf.tls;
+    const BlIo io = { NULL, io_open, io_write, io_read, io_close };
+    sync_engine_restart(&eng, &conf, io);
+    turns(8);
+    CHECK(sync_engine_online(&eng) && host.orders == 1);
+    retained_order(SET("console_lock"), "ON");
+    turns(6);
+    CHECK(host.orders == 2 && host.id != first);
+    SyncOutcome out;
+    sync_outcome_init(&out);
+    out.applied = true;
+    sync_engine_order_done(&eng, first, &out);
+    turns(2);
+    CHECK(cleared(SET("add_bonus_time")) && !cleared(SET("console_lock")));
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -456,5 +545,7 @@ int main(void)
     test_clear_lost();
     test_done_offline();
     test_lost_while_told();
+    test_done_before_a_restart();
+    test_restarted_engine();
     return CHECK_DONE("engine: order expiry assertions passed");
 }
