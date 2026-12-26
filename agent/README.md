@@ -299,16 +299,15 @@ and an agent from before leaves them out.
 
 ## Release
 
-A release of this library (a `vX.Y.Z` tag) carries the agent and, from 0.4.0 on,
-the [console probe](../probe/README.md):
+A release of this library (a `vX.Y.Z` tag) carries the agent. The console probe,
+once built here, has its own repository,
+[boreale-probe](https://github.com/boreale-labs/boreale-probe).
 
 | Asset | What it is |
 |---|---|
 | `boreale-link.zip` | The SD card's layout (`atmosphere/contents/4200000000504741/`: `exefs.nsp`, `flags/boot2.flag`, `toolbox.json`, `LICENSE.txt`), to unzip at its root; reproducible |
 | `boreale-link.nsp` | The exefs alone |
 | `boreale-link.json` | The agent's manifest, which the homebrews read |
-| `boreale-probe.nro`, `boreale-probe-switch2.nro` | The probe, for the Switch and for the Switch 2 |
-| `boreale-probe.json` | The probe's manifest |
 | `SHA256SUMS.txt` | The sums of all of the above |
 
 release-please makes the release a **pre-release**;
@@ -320,19 +319,19 @@ run: everything is built and checked, nothing is published.
 Before publishing, it also puts the summary of the release, when there is one, above
 the list of changes: [`.github/release-notes/`](../.github/release-notes/README.md).
 
-### The manifests
+### The manifest
 
-Both have the same shape, `schema` 1 (a key added keeps it, a reader skips what
-it does not know):
+`boreale-link.json`, `schema` 1 (a key added keeps it, a reader skips what it
+does not know):
 
-| Key | `boreale-link.json` | `boreale-probe.json` |
-|---|---|---|
-| `name`, `version` | `boreale-link`, the library's version | `boreale-probe`, the same version |
-| `protocol` | The `bl:link` protocol the agent speaks (`BL_RELAY_PROTOCOL`) | none: it has no contract with an app |
-| `protocols` | All of them: `relay` (the same number), `ipc` (`pg:agent`'s, for PlayGuard), `documents` (the `schema` of what it publishes); which releases that suits: [`docs/compatibility.md`](../docs/compatibility.md) | none |
-| `tid`, `sha256` | The program ID, the nsp's SHA-256 | none |
-| `kit`, `commit` | The commits of boreale-kit and of this library it was built from | the same |
-| `files` | One entry per console: `platform` (`switch`, `switch2`), `name`, `size`, `sha256` | the same, two entries in a release |
+| Key | What it holds |
+|---|---|
+| `name`, `version` | `boreale-link`, the library's version |
+| `protocol` | The `bl:link` protocol the agent speaks (`BL_RELAY_PROTOCOL`) |
+| `protocols` | All of them: `relay` (the same number), `ipc` (`pg:agent`'s, for PlayGuard), `documents` (the `schema` of what it publishes); which releases that suits: [`docs/compatibility.md`](../docs/compatibility.md) |
+| `tid`, `sha256` | The program ID, the nsp's SHA-256 |
+| `kit`, `commit` | The commits of boreale-kit and of this library it was built from |
+| `files` | One entry per console: `platform`, `name`, `size`, `sha256` |
 
 `protocols`, `commit` and `files` came with 0.4.0. A module whose contract with its app is the
 rescue proof (PlayGuard's rescue module) puts `RESCUE_PROOF_FORMAT`
@@ -340,12 +339,11 @@ rescue proof (PlayGuard's rescue module) puts `RESCUE_PROOF_FORMAT`
 
 ### Builds of a pull request or of main
 
-`ci.yml` builds both the way a release does (`components.yml`) and keeps them as
-artifacts named after the build,
-`boreale-link-<version>-<ref>-<commit>-<component>`:
-`boreale-link-0.3.0-pr101-1f0a059-agent`, `…-main-2bd4996-probe-switch`. The
-component is `agent`, `probe-switch` or `probe-switch2`; each artifact holds its
-files and its manifest. The version is the last release's, so a build is older
+`ci.yml` builds the agent the way a release does (`components.yml`) and keeps it
+as an artifact named after the build,
+`boreale-link-<version>-<ref>-<commit>-agent`:
+`boreale-link-0.3.0-pr101-1f0a059-agent`. The artifact holds its files and its
+manifest. The version is the last release's, so a build is older
 than the release that follows it; its full build is `0.3.0-pr101+1f0a059`
 (`0.4.0+2bd4996` for a release). The agent is built with `AGENT_SOURCE=boreale-link`
 and the channel `pr`, `main`, `release`, or `commit` for a run by hand on a branch.

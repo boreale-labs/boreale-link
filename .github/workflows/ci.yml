@@ -5,7 +5,7 @@ name: ci
 #
 # Shape (workbench docs/ci.md): `changes` reads the diff and picks the jobs,
 # `ci-ok` is the one required check. A pull request runs one pilot per family
-# (gcc; the Switch probe); the full matrix runs on pushes to main, nightly, on
+# (gcc); the full matrix runs on pushes to main, nightly, on
 # demand, with the `ci-full` label and when .github/ or a Makefile changes.
 on:
   push:
@@ -35,11 +35,9 @@ jobs:
       host: ${{ steps.plan.outputs.host }}
       switch: ${{ steps.plan.outputs.switch }}
       agent: ${{ steps.plan.outputs.agent }}
-      probe: ${{ steps.plan.outputs.probe }}
       hostagent: ${{ steps.plan.outputs.hostagent }}
       released: ${{ steps.plan.outputs.released }}
       cc: ${{ steps.plan.outputs.cc }}
-      platforms: ${{ steps.plan.outputs.platforms }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@0e4a8c6effa4802afeda77dc8d303f8176d7dfad # v3.0.4
@@ -56,11 +54,6 @@ jobs:
               - 'agent/**'
               - 'source/**'
               - 'modules/**'
-            probe:
-              - 'probe/**'
-              - 'agent/KIT_REF'
-              - 'source/**'
-              - 'modules/**'
             compat:
               - 'agent/*compat*'
             infra:
@@ -73,7 +66,6 @@ jobs:
           FULL_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'ci-full') }}
           LIB: ${{ steps.filter.outputs.lib }}
           AGENT: ${{ steps.filter.outputs.agent }}
-          PROBE: ${{ steps.filter.outputs.probe }}
           COMPAT: ${{ steps.filter.outputs.compat }}
           INFRA: ${{ steps.filter.outputs.infra }}
         run: |
@@ -89,16 +81,13 @@ jobs:
             echo "host=$(on "$LIB")"
             echo "switch=$(on "$LIB")"
             echo "agent=$(on "$AGENT")"
-            echo "probe=$(on "$PROBE")"
             echo "hostagent=$(on "$AGENT")"
             # Not with the workflows: a release out since then is not their business.
             case "$EVENT" in schedule|workflow_dispatch) echo "released=true" ;; *) echo "released=${COMPAT:-false}" ;; esac
             if [ "$full" = true ]; then
               echo 'cc=["gcc","clang"]'
-              echo 'platforms=["switch","switch2"]'
             else
               echo 'cc=["gcc"]'
-              echo 'platforms=["switch"]'
             fi
           } >> "$GITHUB_OUTPUT"
 
@@ -159,16 +148,12 @@ jobs:
         if: needs.changes.outputs.released == 'true'
         run: python3 agent/compat.py --released
 
-  # The agent and the console probe, built as a release builds them, each kept
+  # The agent, built as a release builds it, kept
   # as an artifact named after its build (components.yml).
   components:
     needs: changes
-    if: needs.changes.outputs.agent == 'true' || needs.changes.outputs.probe == 'true'
+    if: needs.changes.outputs.agent == 'true'
     uses: ./.github/workflows/components.yml
-    with:
-      agent: ${{ needs.changes.outputs.agent == 'true' }}
-      probe: ${{ needs.changes.outputs.probe == 'true' }}
-      platforms: ${{ needs.changes.outputs.platforms }}
 
   # The agent's own main.c on a desktop (agent/host/): a made-up console, a real
   # Mosquitto, and what the agent publishes checked on the broker. Home

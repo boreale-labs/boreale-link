@@ -3,7 +3,7 @@ name: release-please
 # On every push to main, release-please keeps a "chore(main): release X.Y.Z"
 # pull request up to date (CHANGELOG.md) from the conventional commits.
 # Merging that PR creates the vX.Y.Z tag and the GitHub release, as a
-# pre-release; agent-release.yml then attaches the agent and the probe to it and
+# pre-release; agent-release.yml then attaches the agent to it and
 # publishes it. The homebrews take this library as a submodule pinned on such a tag.
 #
 # By hand on another branch, or with "dry-run", it only writes in the run's
