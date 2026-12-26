@@ -321,6 +321,14 @@ static size_t read_file(const char *path, char *out, size_t cap)
     const uint64_t t0 = bl_now_ms();
     FILE *f = fopen(path, "rb");
     if (!f) {
+        // Being replaced (FAT: no rename over a file), or a power cut then: the
+        // whole new text is in "<path>.tmp", or by now in the file.
+        char tmp[160];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+        f = fopen(tmp, "rb");
+        if (!f) f = fopen(path, "rb");
+    }
+    if (!f) {
         ALOG(BL_LOG_VERBOSE, "sd", "read %s: absent (errno %d)", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, errno);
         return 0;
     }
@@ -2673,6 +2681,17 @@ static void new_day(uint64_t now_ms, bool app_session)
     put_extra_back(now_ms, today, weekday, changed);
 }
 
+// A document PlayGuard pushed, in g_doc: taken again when the connection is
+// lost on it (not when the broker does not take it, which would never end).
+static void publish_doc(const char *sub, AgentDocInfo *info, size_t n)
+{
+    if (sync_engine_publish(&g_engine, sub, g_doc, n, true) == 0 || sync_engine_online(&g_engine)) return;
+    mutexLock(&g_lock);
+    agent_doc_unsent(info);
+    mutexUnlock(&g_lock);
+    ALOG(BL_LOG_DEBUG, "ipc", "%s not sent: kept for the next connection", sub);
+}
+
 static void hand_over(void)
 {
     // Results PlayGuard sent, its requests, and what it pushed.
@@ -2757,17 +2776,17 @@ static void hand_over(void)
     n = agent_take_doc(g_shared.names, &g_shared.names_info, g_doc, sizeof(g_doc));
     mutexUnlock(&g_lock);
     if (n) ALOG(BL_LOG_DEBUG, "ipc", "names pushed by PlayGuard: %u B%s", (unsigned)n, g_conf.publish_activity ? "" : " (not published)");
-    if (n && g_conf.publish_activity) sync_engine_publish(&g_engine, "names", g_doc, n, true);
+    if (n && g_conf.publish_activity) publish_doc("names", &g_shared.names_info, n);
     mutexLock(&g_lock);
     n = agent_take_doc(g_shared.week, &g_shared.week_info, g_doc, sizeof(g_doc));
     mutexUnlock(&g_lock);
     if (n) ALOG(BL_LOG_DEBUG, "ipc", "week pushed by PlayGuard: %u B%s", (unsigned)n, g_conf.publish_activity ? "" : " (not published)");
-    if (n && g_conf.publish_activity) sync_engine_publish(&g_engine, "week", g_doc, n, true);
+    if (n && g_conf.publish_activity) publish_doc("week", &g_shared.week_info, n);
     mutexLock(&g_lock);
     n = agent_take_doc(g_shared.games, &g_shared.games_info, g_doc, sizeof(g_doc));
     mutexUnlock(&g_lock);
     if (n) ALOG(BL_LOG_DEBUG, "ipc", "games pushed by PlayGuard: %u B%s", (unsigned)n, g_conf.publish_games ? "" : " (not published)");
-    if (n && g_conf.publish_games) sync_engine_publish(&g_engine, "games", g_doc, n, true);
+    if (n && g_conf.publish_games) publish_doc("games", &g_shared.games_info, n);
     for (int i = 0; i < AGENT_FINALS; i++) {
         char sub[32] = "";
         n = 0;
@@ -2783,7 +2802,13 @@ static void hand_over(void)
         // An empty document clears the day (PlayGuard drops the old ones, and
         // every one when play time is no longer published).
         if (sub[0]) ALOG(BL_LOG_DEBUG, "ipc", "%s pushed by PlayGuard: %u B%s", sub, (unsigned)n, n ? "" : " (clears the day)");
-        if (sub[0] && (g_conf.publish_activity || !n)) sync_engine_publish(&g_engine, sub, g_doc, n, true);
+        if (sub[0] && (g_conf.publish_activity || !n) && sync_engine_publish(&g_engine, sub, g_doc, n, true) != 0 &&
+            !sync_engine_online(&g_engine)) {
+            mutexLock(&g_lock);
+            // Unless another day took its place meanwhile.
+            if (!strcmp(f->date, sub + sizeof("activity/") - 1)) f->fresh = true;
+            mutexUnlock(&g_lock);
+        }
     }
 }
 
@@ -2821,7 +2846,13 @@ static void relay_pump(void)
         mutexUnlock(&g_lock);
         if (!got) break;
         ALOG(BL_LOG_DEBUG, "relay", "publish for %.60s: %u B%s", topic, (unsigned)len, retained ? ", retained" : "");
-        sync_engine_publish_relay(&g_engine, topic, g_doc, len, retained);
+        if (sync_engine_publish_relay(&g_engine, topic, g_doc, len, retained) == 0 || sync_engine_online(&g_engine)) continue;
+        // The connection was lost on it: it goes out once back.
+        mutexLock(&g_lock);
+        const bool kept = agent_relay_put_back(&g_relay, topic, g_doc, len, retained);
+        mutexUnlock(&g_lock);
+        ALOG(BL_LOG_DEBUG, "relay", "%.60s not sent: %s", topic, kept ? "kept for the next connection" : "a newer one waits");
+        break;
     }
 }
 

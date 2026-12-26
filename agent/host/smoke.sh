@@ -220,7 +220,7 @@ S3="^boreale/$ID3/playguard/state [01] "
 mkdir -p "$SD3/config/boreale/apps" "$SD3/switch" "$SD3/config/playguard/nand/sysmmc/sync"
 cp "$SD/config/boreale/apps/playguard.conf" "$SD3/config/boreale/apps/"
 : > "$SD3/switch/PlayGuard.nro"
-sed "s/^console_id=.*/console_id=$ID3/" "$SD/config/boreale/link.conf" > "$SD3/config/boreale/link.conf"
+sed "s/^console_id=.*/console_id=$ID3/" "$SD/config/boreale/link.conf" > "$SD3/config/boreale/link.conf.tmp"   # a power cut while it was replaced
 printf 'schema=1\ncheck_versions=0\ncheck_clock=0\n' > "$SD3/config/boreale/agent.conf"
 cp "$SD/config/playguard/sync.conf" "$SD3/config/playguard/"
 cp "$SD/config/playguard/nand/sysmmc/sync/nro_state.txt" "$SD3/config/playguard/nand/sysmmc/sync/"
@@ -231,7 +231,7 @@ exec 5<>"$WORK/in3"
 "$BIN" "$WORK/console3" "$WORK/console3.init" < "$WORK/in3" > "$WORK/agent3.out" 2>&1 &
 PIDS+=($!)
 order3() { mosquitto_pub -p "$PORT" -t "boreale/$ID3/playguard/$1/set" -m "$2"; }
-check "an agent with a weekly limit starts" "$WORK/topics" "$S3.*\"budget_min\":1000,\"played_min\":10"
+check "an agent with a weekly limit starts, its settings left in a .tmp" "$WORK/topics" "$S3.*\"budget_min\":1000,\"played_min\":10"
 order3 limit_uniform 120
 check "a limit ordered under a weekly limit is applied" "$WORK/topics" "$S3.*\"uniform_min\":120"
 check "and kept as the parent's week, unknown keys with it" "$RULES" '"later":7.*"nominal":\[120,120,120,120,120,120,120\]'

@@ -260,6 +260,11 @@ size_t agent_take_doc(const char *doc, AgentDocInfo *info, char *out, size_t cap
     return info->len;
 }
 
+void agent_doc_unsent(AgentDocInfo *info)
+{
+    info->fresh = true;   // its text is still there, or a newer one
+}
+
 void agent_log(AgentShared *s, const char *line)
 {
     snprintf(s->log[s->log_next], AGENT_LOG_LINE, "%s", line);

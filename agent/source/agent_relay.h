@@ -78,6 +78,9 @@ void agent_relay_closed(AgentRelay *r, int slot);
 // none is waiting or a buffer is too small (the publication is kept).
 bool agent_relay_take_publish(AgentRelay *r, char *topic, size_t topic_cap, void *payload, size_t payload_cap,
                               size_t *payload_len, bool *retained);
+// One taken that the connection was lost on: waits again. False: the session
+// is gone or full, or a newer one waits on that topic.
+bool agent_relay_put_back(AgentRelay *r, const char *topic, const void *payload, size_t len, bool retained);
 // An order the broker brought on `<module>/<sub>` (below the base): handed to
 // the session of that module. False: no such session, or refused (full).
 bool agent_relay_deliver(AgentRelay *r, const char *rel_topic, const void *payload, size_t len, bool retained);
