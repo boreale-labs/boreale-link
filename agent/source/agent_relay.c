@@ -249,6 +249,28 @@ bool agent_relay_take_publish(AgentRelay *r, char *topic, size_t topic_cap, void
     return false;
 }
 
+bool agent_relay_put_back(AgentRelay *r, const char *topic, const void *payload, size_t len, bool retained)
+{
+    char module[BL_APP_MODULE_MAX];
+    const char *sub = NULL;
+    if (!bl_relay_split(topic, module, sizeof(module), &sub)) return false;
+    AgentRelaySession *s = find_module(r, module);
+    if (!s || len > sizeof(s->out[0].payload) || strlen(sub) >= sizeof(s->out[0].sub)) return false;
+    AgentRelayOut *slot = NULL;
+    for (int i = 0; i < AGENT_RELAY_OUTBOX; i++) {
+        if (!s->out[i].used) slot = slot ? slot : &s->out[i];
+        else if (!strcmp(s->out[i].sub, sub)) return false;   // a newer one waits
+    }
+    if (!slot) return false;
+    slot->used = true;
+    slot->retained = retained;
+    slot->sub_len = (uint16_t)strlen(sub);
+    memcpy(slot->sub, sub, strlen(sub) + 1);
+    memcpy(slot->payload, payload, len);
+    slot->len = len;
+    return true;
+}
+
 bool agent_relay_deliver(AgentRelay *r, const char *rel_topic, const void *payload, size_t len, bool retained)
 {
     char module[BL_APP_MODULE_MAX];

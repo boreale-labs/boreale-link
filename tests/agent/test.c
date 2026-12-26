@@ -221,6 +221,65 @@ static void test_leaving_ends(void)
     CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Resume, &c) == 0 && !agent_relay_leaving(&r, 600001));
 }
 
+static uint32_t relay_publish(AgentRelay *r, int *slot, const char *sub, const char *payload)
+{
+    char b[128];
+    b[0] = 1;   // retained
+    const size_t n = strlen(sub);
+    memcpy(b + 1, sub, n + 1);
+    memcpy(b + 2 + n, payload, strlen(payload));
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf = b;
+    c.buf_len = 2 + n + strlen(payload);
+    return agent_relay_dispatch(r, slot, BlRelayCmd_Publish, &c);
+}
+
+// The connection lost on a publication: it goes out after, unless a newer one
+// waits on its topic.
+static void test_unsent(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    static const BlRelayHello HELLO = { BL_RELAY_PROTOCOL, "pulka", "1.0.0", { 0 } };
+    BlRelayHelloReply rep;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &HELLO;
+    c.in_len = sizeof(HELLO);
+    c.out = &rep;
+    c.out_cap = sizeof(rep);
+    int slot = -1;
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Hello, &c) == 0 && slot >= 0);
+    char topic[BL_APP_MODULE_MAX + BL_RELAY_SUB_MAX];
+    static char out[BL_RELAY_PAYLOAD_MAX];
+    size_t n = 0;
+    bool retained = false;
+    CHECK(relay_publish(&r, &slot, "state", "one") == 0);
+    CHECK(agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    CHECK(agent_relay_put_back(&r, topic, out, n, retained));
+    n = 0;
+    CHECK(agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    CHECK(!strcmp(topic, "pulka/state") && n == 3 && !memcmp(out, "one", 3) && retained);
+    CHECK(relay_publish(&r, &slot, "state", "two") == 0);
+    CHECK(!agent_relay_put_back(&r, topic, out, n, retained));
+    CHECK(agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained) && !memcmp(out, "two", 3));
+    CHECK(!agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    agent_relay_closed(&r, slot);
+    CHECK(!agent_relay_put_back(&r, "pulka/state", "x", 1, true));
+
+    // PlayGuard's documents.
+    static AgentShared s;
+    agent_shared_init(&s, "test");
+    memcpy(s.names, "{}", 3);
+    s.names_info.len = 2;
+    s.names_info.fresh = true;
+    CHECK(agent_take_doc(s.names, &s.names_info, out, sizeof(out)) == 2);
+    CHECK(agent_take_doc(s.names, &s.names_info, out, sizeof(out)) == 0);
+    agent_doc_unsent(&s.names_info);
+    CHECK(agent_take_doc(s.names, &s.names_info, out, sizeof(out)) == 2);
+}
+
 static void test_utc_offset(void)
 {
     // 2026-12-21 23:06:06 UTC is 2026-12-22 00:06:06 in Paris: one hour, not minus 23.
@@ -240,5 +299,6 @@ int main(void)
     test_pushed_documents();
     test_relay();
     test_leaving_ends();
+    test_unsent();
     return CHECK_DONE("agent: ok");
 }
