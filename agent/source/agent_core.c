@@ -215,8 +215,10 @@ size_t agent_session_closed(AgentShared *s)
     s->app_session = false;
     s->app_foreground = false;
     s->session_changed = true;
-    // What it pushed is PlayGuard's view: the agent reads the console again.
-    s->state_info.fresh = s->activity_info.fresh = false;
+    // What it pushed is PlayGuard's view: the agent reads the console again, and
+    // the next session starts without it.
+    memset(&s->state_info, 0, sizeof(s->state_info));
+    memset(&s->activity_info, 0, sizeof(s->activity_info));
     return n;
 }
 
