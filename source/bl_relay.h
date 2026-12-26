@@ -30,6 +30,7 @@ extern "C" {
 #define BL_RELAY_SUB_MAX     96     // a topic below the module's level, with its NUL
 #define BL_RELAY_PAYLOAD_MAX 4096   // one document (the session's receive buffer is as large)
 #define BL_RELAY_ORDER_MAX   256    // one order's payload: orders are short
+#define BL_RELAY_LEAVE_MS    120000 // Shutdown without Resume nor an end of the process: the manager is gone, the agent comes back
 #define BL_RELAY_QUEUE       8      // orders kept for a session before the oldest ones wait at the broker
 
 typedef enum {
@@ -41,7 +42,7 @@ typedef enum {
     // Control: asked of the agent itself, on a session that said no Hello (an agent
     // from before them answers AGENT_RC_UNKNOWN_CMD: it is too old).
     BlRelayCmd_Info     = 5,   // out: the agent's protocol and version, whether it is online or leaving
-    BlRelayCmd_Shutdown = 6,   // leave the broker ("offline" said) and stay away: a manager is about to stop or replace it
+    BlRelayCmd_Shutdown = 6,   // leave the broker ("offline" said) and stay away: a manager is about to stop or replace it (BL_RELAY_LEAVE_MS at most)
     BlRelayCmd_Resume   = 7,   // come back: the update did not happen, or is done (a restart comes back by itself)
     BlRelayCmd_SetVersion  = 8,   // in buffer: the homebrew's whole version (after Hello, whose copy may be cut)
     BlRelayCmd_InfoVersion = 9,   // control. out buffer: the agent's whole version, NUL-terminated

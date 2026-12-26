@@ -201,6 +201,26 @@ static void test_relay(void)
     CHECK(agent_dispatch(&s, 99, &c) == AGENT_RC_NO_SESSION || agent_dispatch(&s, 99, &c) == AGENT_RC_UNKNOWN_CMD);
 }
 
+// A manager that asked the agent to leave and never came back (it crashed, the
+// console slept): the agent returns by itself, the rules with it.
+static void test_leaving_ends(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    int slot = -1;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    CHECK(!agent_relay_leaving(&r, 1000));
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Shutdown, &c) == 0);
+    CHECK(agent_relay_leaving(&r, 1000) && agent_relay_leaving(&r, 1000 + BL_RELAY_LEAVE_MS - 1));
+    CHECK(!agent_relay_leaving(&r, 1000 + BL_RELAY_LEAVE_MS) && !agent_relay_leaving(&r, 1001 + BL_RELAY_LEAVE_MS));
+    // Asked again: the whole time again; Resume ends it at once.
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Shutdown, &c) == 0 && agent_relay_leaving(&r, 500000));
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Shutdown, &c) == 0 && agent_relay_leaving(&r, 600000));
+    CHECK(agent_relay_leaving(&r, 500000 + BL_RELAY_LEAVE_MS));
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Resume, &c) == 0 && !agent_relay_leaving(&r, 600001));
+}
+
 static void test_utc_offset(void)
 {
     // 2026-12-21 23:06:06 UTC is 2026-12-22 00:06:06 in Paris: one hour, not minus 23.
@@ -219,5 +239,6 @@ int main(void)
     test_pg_agent();
     test_pushed_documents();
     test_relay();
+    test_leaving_ends();
     return CHECK_DONE("agent: ok");
 }

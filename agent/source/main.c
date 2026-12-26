@@ -483,7 +483,7 @@ static bool          g_engine_on;
 static BlTcp         g_tcp;
 static BlTls         g_tls;
 static bool          g_sockets;
-static bool          g_stopped;   // asked to leave (bl:link's Shutdown): offline until Resume or the process ends
+static bool          g_stopped;   // asked to leave (bl:link's Shutdown): offline until Resume, BL_RELAY_LEAVE_MS or the end of the process
 
 // What the checks thread found (latest.conf), for the system document: written
 // there, read by the loop. g_checks_on: agent.conf asks for a check at least,
@@ -2945,7 +2945,7 @@ int main(int argc, char **argv)
         }
         mutexLock(&g_lock);
         // A manager asked it to leave (bl:link's Shutdown), for an update or a stop.
-        const bool shutdown = agent_relay_leaving(&g_relay);
+        const bool shutdown = agent_relay_leaving(&g_relay, now);
         const bool session = g_shared.app_session;
         mutexUnlock(&g_lock);
         if (shutdown && !g_stopped) {
@@ -2953,7 +2953,7 @@ int main(int argc, char **argv)
             g_stopped = true;
             ALOG(BL_LOG_INFO, "agent", "stopped: asked to leave the broker");
         } else if (!shutdown && g_stopped) {
-            // PlayGuard said Hello again: the update or the stop did not happen.
+            // The update or the stop did not happen: said by the manager, or it is gone.
             g_stopped = false;
             ALOG(BL_LOG_INFO, "agent", "resumed: back on the broker");
         }

@@ -49,7 +49,8 @@ uint32_t bl_relay_status(BlRelayStatus *out);
 // the service (the command is unknown): it is too old, the caller says so.
 // `Info`: whether it answers, its version and protocol. `Shutdown`: it leaves
 // the broker (its last will says "offline") and stays away until `Resume` or
-// its own restart: ask before stopping or replacing it. Off the console they
+// its own restart: ask before stopping or replacing it. Two minutes later it
+// comes back by itself (BL_RELAY_LEAVE_MS: whoever asked has crashed). Off the console they
 // fail (an error code, an empty `out`).
 uint32_t bl_relay_info(BlRelayInfo *out);
 // The agent's whole version in `out` (Info's field cuts a full build at 23

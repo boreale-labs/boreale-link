@@ -47,7 +47,8 @@ typedef struct {
     AgentRelaySession sessions[AGENT_RELAY_SESSIONS];
     char              console_id[SYNC_ID_LEN + 1];
     bool              online;     // written by the main loop
-    bool              leaving;    // a manager asked it to leave the broker (BlRelayCmd_Shutdown), until Resume
+    bool              leaving;    // a manager asked it to leave the broker (BlRelayCmd_Shutdown), until Resume or BL_RELAY_LEAVE_MS
+    uint64_t          leaving_at; // when the main loop saw it, 0 before
     char              version[BL_RELAY_VERSION_MAX];   // the agent's, for Info
 } AgentRelay;
 
@@ -58,8 +59,9 @@ void agent_relay_set_link(AgentRelay *r, const char *console_id, bool online);
 // The agent's own version, said by Info.
 void agent_relay_set_version(AgentRelay *r, const char *version);
 // Whether a manager asked the agent to leave the broker and has not undone it: the
-// main loop stays offline.
-bool agent_relay_leaving(const AgentRelay *r);
+// main loop stays offline. A manager stops it within seconds: one that did not
+// after BL_RELAY_LEAVE_MS crashed, and is not waited for.
+bool agent_relay_leaving(AgentRelay *r, uint64_t now_ms);
 
 // A bl:link request on session `*slot` (-1: none yet; Hello sets it). The
 // publication buffer is: one byte of flags (bit 0: retained), the topic

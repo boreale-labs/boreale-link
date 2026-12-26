@@ -155,8 +155,10 @@ void agent_relay_set_version(AgentRelay *r, const char *version)
     snprintf(r->version, sizeof(r->version), "%s", version ? version : "");
 }
 
-bool agent_relay_leaving(const AgentRelay *r)
+bool agent_relay_leaving(AgentRelay *r, uint64_t now_ms)
 {
+    if (r->leaving && !r->leaving_at) r->leaving_at = now_ms ? now_ms : 1;
+    if (r->leaving && now_ms >= r->leaving_at + BL_RELAY_LEAVE_MS) r->leaving = false;
     return r->leaving;
 }
 
@@ -205,7 +207,7 @@ uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall 
     switch (cmd) {   // the control commands: no session needed
     case BlRelayCmd_Info:     return info(r, c);
     case BlRelayCmd_InfoVersion: return info_version(r, c);
-    case BlRelayCmd_Shutdown: r->leaving = true; return 0;
+    case BlRelayCmd_Shutdown: r->leaving = true; r->leaving_at = 0; return 0;
     case BlRelayCmd_Resume:   r->leaving = false; return 0;
     default: break;
     }
