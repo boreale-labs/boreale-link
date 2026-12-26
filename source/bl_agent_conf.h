@@ -14,12 +14,15 @@
 //     log_level=info              the agent's journal: error, warn, info (default), debug or verbose
 //     log_max_kb=512              size of agent.log before it rotates (256-2048)
 //     log_keep_files=3            rotated files kept, agent.log.1 … .N (1-10)
+//     pulse=1                     life marks in agent-pulse.log, to date a freeze (default; 0 stops them)
 //
 // schema 2 added the three log keys (a schema 1 file reads with their
 // defaults, and is written as schema 2 on the next save). The journal is
 // BL_AGENT_LOG_FILE (bl_log.h gives its format and rotation); Debug is for a
 // homebrew to offer only in its developer mode, it costs the agent nothing
-// while off.
+// while off. `pulse` came later without a new schema (a key added): a file
+// without it reads as on, and an older writer keeps it as a key it does not know.
+// The marks are BL_AGENT_PULSE_FILE (bl_pulse.h gives the line).
 //
 // A homebrew offers the keys through the setters below, then writes the
 // file with bl_agent_conf_write (after bl_agent_conf_may_write); the agent
@@ -43,6 +46,7 @@ extern "C" {
 
 #define BL_AGENT_CONF_FILE   BL_LINK_CONF_DIR "/agent.conf"   // under the SD card's root
 #define BL_AGENT_LOG_FILE    BL_LINK_CONF_DIR "/agent.log"   // under the SD card's root
+#define BL_AGENT_PULSE_FILE  BL_LINK_CONF_DIR "/agent-pulse.log"   // under the SD card's root
 #define BL_AGENT_CONF_SCHEMA 2
 #define BL_AGENT_NTP_MAX     64
 #define BL_AGENT_NTP_DEFAULT "pool.ntp.org"
@@ -55,6 +59,7 @@ typedef struct {
     BlLogLevel log_level;       // Error, Warn, Info, Debug or Verbose
     uint32_t log_max_kb;
     uint32_t log_keep_files;
+    bool     pulse;             // life marks on the card
     BlKvFile file;
     char     kept[BL_AGENT_CONF_KEPT_MAX];
 } BlAgentConf;
@@ -69,6 +74,7 @@ bool   bl_agent_ntp_valid(const char *host);
 // changed) when it is not a valid host name; an empty one puts the default back.
 void   bl_agent_conf_set_check_versions(BlAgentConf *c, bool on);
 void   bl_agent_conf_set_check_clock(BlAgentConf *c, bool on);
+void   bl_agent_conf_set_pulse(BlAgentConf *c, bool on);
 bool   bl_agent_conf_set_ntp_server(BlAgentConf *c, const char *host);
 // Warn is not a setting (it comes with Info): refused (false, nothing changed).
 bool   bl_agent_conf_set_log_level(BlAgentConf *c, BlLogLevel level);

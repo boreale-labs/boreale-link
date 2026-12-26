@@ -176,7 +176,7 @@ pending; `schema` 1; `nro_save` is the `save` number of the `nro_state.txt` they
 PlayGuard's history) and `agent_watchdog.log` (where its loop stopped, when
 it stopped; PlayGuard's report shows the last lines; the time the console slept is not counted in a read's duration); a report asked for from
 Home Assistant goes to
-`logs/reports/` with PlayGuard's. In `sd:/config/boreale/` it reads `agent.conf` (its checks, the journal's level and rotation) and writes `latest.conf` and `agent.log`, its journal (the library's README, « The agent's journal »). At boot it waits up to 10 s for the SD card,
+`logs/reports/` with PlayGuard's. In `sd:/config/boreale/` it reads `agent.conf` (its checks, the journal's level and rotation) and writes `latest.conf`, `agent.log`, its journal, and `agent-pulse.log`, a short line every minute while the console is up (every 5 s in the two minutes after a wake) that dates a console that froze (the library's reference, « The agent's journal » and « The agent's life marks »). At boot it waits up to 10 s for the SD card,
 then tries again every 30 s.
 Details: [`docs/sync-protocol.md`](https://github.com/boreale-labs/PlayGuard/blob/main/docs/sync-protocol.md).
 
@@ -211,9 +211,9 @@ the games or the accounts (`playstats_fetch` and the account lists are the
 apps' side of the shared module).
 
 Memory: a static 1.5 MiB heap (`INNER_HEAP_SIZE`, 256 KiB of it for the
-sockets' buffers), a 64 KiB main stack (the manifest) and four stacks made by
-`threadCreate`: 16 KiB for the IPC server and the readings thread, 24 KiB for
-the checks thread, 8 KiB for the watchdog (and 8 KiB for each `omm` call,
+sockets' buffers), a 64 KiB main stack (the manifest) and five stacks made by
+`threadCreate`: 16 KiB for the IPC server, the readings thread and the life
+marks' thread, 24 KiB for the checks thread, 8 KiB for the watchdog (and 8 KiB for each `omm` call,
 which lives for one call). Counting stack frames of the host build at `-O2`
 (`-fstack-usage`, x86-64, so only an order of magnitude), the deepest path of
 the checks thread (`checks_thread` 2.0 KiB, `bl_http_get` 1.4 KiB, the logger

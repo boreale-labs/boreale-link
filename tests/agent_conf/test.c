@@ -66,6 +66,37 @@ static void test_invalid_and_newer(void)
     CHECK(c.check_clock && !bl_agent_conf_may_write(&c));
 }
 
+static void test_pulse_key(void)
+{
+    BlAgentConf c;
+    bl_agent_conf_defaults(&c);
+    CHECK(c.pulse);   // on by default
+    // A file written before the key: on, and the key is written at the next save.
+    const char *old = "schema=2\ncheck_clock=0\nfuture=1\n";
+    bl_agent_conf_parse(&c, old, strlen(old));
+    CHECK(c.pulse && bl_agent_conf_may_write(&c));
+    char out[512];
+    size_t n = bl_agent_conf_write(&c, out, sizeof(out));
+    CHECK(n && strstr(out, "schema=2\n") && strstr(out, "pulse=1\n") && strstr(out, "future=1\n"));
+    // Asked off: stays off through a save; not a yes or a no: the default stays.
+    const char *off = "schema=2\npulse=0\n";
+    bl_agent_conf_parse(&c, off, strlen(off));
+    CHECK(!c.pulse);
+    n = bl_agent_conf_write(&c, out, sizeof(out));
+    BlAgentConf d;
+    bl_agent_conf_parse(&d, out, n);
+    CHECK(n && !d.pulse && strstr(out, "pulse=0\n") && !strstr(out, "pulse=1"));
+    bl_agent_conf_set_pulse(&d, true);
+    CHECK(d.pulse);
+    const char *junk = "pulse=sometimes\n";
+    bl_agent_conf_parse(&c, junk, strlen(junk));
+    CHECK(c.pulse);
+    // A newer schema: read, never written over.
+    const char *newer = "schema=3\npulse=0\n";
+    bl_agent_conf_parse(&c, newer, strlen(newer));
+    CHECK(!c.pulse && !bl_agent_conf_may_write(&c));
+}
+
 static void test_log_keys(void)
 {
     BlAgentConf c;
@@ -118,5 +149,6 @@ int main(void)
     test_setters();
     test_invalid_and_newer();
     test_log_keys();
+    test_pulse_key();
     return CHECK_DONE("agent_conf: assertions passed");
 }

@@ -15,6 +15,7 @@ void bl_agent_conf_defaults(BlAgentConf *c)
     c->log_level = BL_LOG_INFO;
     c->log_max_kb = BL_LOG_KB_DEFAULT;
     c->log_keep_files = BL_LOG_KEEP_DEFAULT;
+    c->pulse = true;            // a short line on the card while awake: on unless the file says 0
     bl_kv_file_init(&c->file, c->kept, sizeof(c->kept));
     c->file.schema = BL_AGENT_CONF_SCHEMA;
 }
@@ -35,6 +36,8 @@ static void on_kv(void *ctx, const char *key, const char *value)
         if (bl_parse_bool(value, &b)) c->check_versions = b;
     } else if (!strcmp(key, "check_clock")) {
         if (bl_parse_bool(value, &b)) c->check_clock = b;
+    } else if (!strcmp(key, "pulse")) {
+        if (bl_parse_bool(value, &b)) c->pulse = b;
     } else if (!strcmp(key, "ntp_server")) {
         if (bl_agent_ntp_valid(value)) snprintf(c->ntp_server, sizeof(c->ntp_server), "%s", value);
     } else if (!strcmp(key, "log_level")) {
@@ -54,6 +57,7 @@ static void on_kv(void *ctx, const char *key, const char *value)
 
 void bl_agent_conf_set_check_versions(BlAgentConf *c, bool on) { c->check_versions = on; }
 void bl_agent_conf_set_check_clock(BlAgentConf *c, bool on) { c->check_clock = on; }
+void bl_agent_conf_set_pulse(BlAgentConf *c, bool on) { c->pulse = on; }
 
 bool bl_agent_conf_set_ntp_server(BlAgentConf *c, const char *host)
 {
@@ -91,9 +95,9 @@ size_t bl_agent_conf_write(const BlAgentConf *c, char *out, size_t cap)
 {
     const int n = snprintf(out, cap,
         "# Boréale agent: what it may ask of the network besides its broker (both checks are on by default, a key set to 0 turns one off), and its journal.\n"
-        "schema=%u\ncheck_versions=%d\ncheck_clock=%d\nntp_server=%s\nlog_level=%s\nlog_max_kb=%u\nlog_keep_files=%u\n",
+        "schema=%u\ncheck_versions=%d\ncheck_clock=%d\nntp_server=%s\nlog_level=%s\nlog_max_kb=%u\nlog_keep_files=%u\npulse=%d\n",
         (unsigned)BL_AGENT_CONF_SCHEMA, c->check_versions ? 1 : 0, c->check_clock ? 1 : 0, c->ntp_server,
-        bl_log_level_name(c->log_level), (unsigned)c->log_max_kb, (unsigned)c->log_keep_files);
+        bl_log_level_name(c->log_level), (unsigned)c->log_max_kb, (unsigned)c->log_keep_files, c->pulse ? 1 : 0);
     if (n < 0 || (size_t)n >= cap) return 0;
     BlKvFile kept = c->file;
     kept.kept = (char *)c->kept;
