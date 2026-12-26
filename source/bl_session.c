@@ -256,7 +256,9 @@ bool bl_session_check(BlSession *s)
 
 void bl_session_poll(BlSession *s, int wait_ms)
 {
-    if (mqtt_client_poll(&s->mqtt, wait_ms) < 0) {
+    // Waiting already: the message handler found the console had slept, and
+    // the loss was told then.
+    if (mqtt_client_poll(&s->mqtt, wait_ms) < 0 && s->status.state != BlLink_Waiting) {
         s->backoff_ms = BL_BACKOFF_MIN_MS;
         bl_session_lost(s);
     }

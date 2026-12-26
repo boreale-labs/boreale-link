@@ -60,6 +60,9 @@ static int handle(MqttClient *c, const MqttPacket *p, uint8_t want, uint16_t wan
         BL_TRACE(BL_LOG_VERBOSE, "mqtt", "message in: %.*s, %u B, qos %u%s", (int)(msg.topic_len > 80 ? 80 : msg.topic_len), msg.topic, (unsigned)msg.payload_len,
                  (unsigned)msg.qos, msg.retain ? ", retained" : "");
         if (c->on_message) c->on_message(c->user, &msg);
+        // The handler may have published and found the connection gone: closed
+        // under this call, with the buffer `p` points into emptied.
+        if (!c->open) return -1;
         if (msg.qos == 1) {
             const size_t n = mqtt_encode_puback(c->tx, sizeof(c->tx), msg.packet_id);
             if (send_bytes(c, c->tx, n) < 0) return -1;
