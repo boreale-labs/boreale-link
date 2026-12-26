@@ -120,6 +120,7 @@ typedef struct {
     SyncRecords records;
     bool        read_only;
     bool        known;           // the file was there
+    uint32_t    save;            // its number (sync_records_agent_newer), 0 none
     char        firmware[16];
     // The serial number PlayGuard read (Atmosphère's PRODINFO backup when
     // blanked), only while publish_serial is on; "" otherwise.
