@@ -461,9 +461,10 @@ static void on_message(void *user, const MqttPublish *msg)
     for (size_t i = 0; i < SYNC_QUEUE_MAX && !slot; i++)
         if (!e->queue[i].id) slot = &e->queue[i];
     if (!slot) {
-        // Full: it stays retained on the broker and comes back at the next connection.
+        // Full: it stays retained on the broker and is asked again after these (ask_the_rest).
         e->status.dropped++;
-        BL_TRACE(BL_LOG_WARN, "sync", "order %.40s dropped: the queue is full (it comes back at the next connection)", entity);
+        if (msg->retain) e->more_orders = true;
+        BL_TRACE(BL_LOG_WARN, "sync", "order %.40s dropped: the queue is full (it comes back after them)", entity);
         return;
     }
     memset(slot, 0, sizeof(*slot));
@@ -555,6 +556,7 @@ static void finish_one(SyncEngine *e, SyncQueued *q, const SyncOutcome *out)
         // Used once: clear it on the broker.
         remember_done(e, q);
         clear_order(e, q->entity);
+        e->more_room = true;
         e->status.orders++;
         if (!out->applied) e->status.rejected++;
         snprintf(e->status.last_result, sizeof(e->status.last_result), "%s: %s", q->entity,
@@ -1132,6 +1134,15 @@ void sync_engine_replay_orders(SyncEngine *e)
     mirror(e);
 }
 
+static void ask_the_rest(SyncEngine *e)
+{
+    if (!e->more_orders || !e->more_room) return;
+    for (size_t i = 0; i < SYNC_QUEUE_MAX; i++)
+        if (e->queue[i].id) return;
+    e->more_orders = e->more_room = false;
+    sync_engine_replay_orders(e);
+}
+
 int sync_engine_step(SyncEngine *e, int max_wait_ms)
 {
     bl_session_woke(&e->session);
@@ -1163,6 +1174,7 @@ int sync_engine_step(SyncEngine *e, int max_wait_ms)
 
     settle_done(e);
     process_orders(e);
+    ask_the_rest(e);
     if (bl_session_online(&e->session)) publish_due(e);
     if (!bl_session_check(&e->session)) {
         mirror(e);

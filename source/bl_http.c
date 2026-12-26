@@ -29,6 +29,7 @@ typedef struct {
     char   line[BL_HTTP_ETAG_MAX + BL_HTTP_LOCATION_MAX + 16];
     size_t len, total;
     bool   over, first;
+    size_t body;   // Content-Length, 0 when not told
 } Head;
 
 // One whole line (without its line break). Returns 1 at the blank line that ends the head, -1 when it is not HTTP.
@@ -51,6 +52,7 @@ static int head_line(Head *h, BlHttpResult *out)
         while (*v == ' ' || *v == '\t') v++;
         snprintf(out->location, sizeof(out->location), "%s", v);
     }
+    if (!h->over && starts_with_nocase(h->line, "content-length:")) h->body = (size_t)strtoul(h->line + 15, NULL, 10);
     if (!h->over && starts_with_nocase(h->line, "etag:")) {
         const char *v = h->line + 5;
         while (*v == ' ' || *v == '\t') v++;
@@ -148,7 +150,10 @@ static bool attempt(BlIo io, const BlHttpReq *rq, uint64_t deadline, bool *retry
             break;
         }
         const long r = io.read(io.ctx, chunk, sizeof(chunk), wait);
-        if (r < 0) break;                          // closed: the end of the body
+        if (r < 0) {   // closed: the end of the body
+            if (got_head && out->body_bytes < head.body) fail(out, "the answer was cut short", NULL);
+            break;
+        }
         if (r == 0) {
             fail(out, "no answer", NULL);
             break;

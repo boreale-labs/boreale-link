@@ -401,6 +401,23 @@ static void test_clear_lost(void)
 
 // The outcome comes while the console is offline (the console was still being
 // written to when the connection fell).
+// More orders waiting on the broker than the queue holds: the others follow.
+static void test_more_than_the_queue(void)
+{
+    setup(T0 + 60, 30);
+    char topic[SYNC_QUEUE_MAX + 4][64];
+    for (int i = 0; i < SYNC_QUEUE_MAX + 4; i++) {
+        snprintf(topic[i], sizeof(topic[i]), "%s%d", SET("x"), i);
+        char *set = strstr(topic[i], "x/set");
+        snprintf(set, sizeof(topic[i]) - (size_t)(set - topic[i]), "x%d/set", i);
+        retained_order(topic[i], "1");
+    }
+    start();
+    turns(40);
+    CHECK(eng.status.dropped > 0 && sync_engine_online(&eng));
+    for (int i = 0; i < SYNC_QUEUE_MAX + 4; i++) CHECK(cleared(topic[i]));
+}
+
 static void test_done_offline(void)
 {
     setup(T0 + 60, 30);
@@ -544,6 +561,7 @@ int main(void)
     test_heartbeat();
     test_clear_lost();
     test_done_offline();
+    test_more_than_the_queue();
     test_lost_while_told();
     test_done_before_a_restart();
     test_restarted_engine();

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bl_kv.h"
 #include "sync_conf.h"
 #include "sync_exec.h"
 
@@ -29,9 +30,9 @@ size_t sync_records_write(const SyncRecords *r, char *out, size_t cap)
     return n < 0 || (size_t)n >= cap ? 0 : (size_t)n;
 }
 
-static void on_record(void *ctx, const char *key, const char *value)
+// False: not a key of the records.
+static bool take_record(SyncRecords *r, const char *key, const char *value)
 {
-    SyncRecords *r = (SyncRecords *)ctx;
     uint32_t u = 0;
     bool b = false;
     if (!strcmp(key, "extra_weekday")) {
@@ -63,15 +64,55 @@ static void on_record(void *ctx, const char *key, const char *value)
         if (r->console_lock_prev_ok) memcpy(r->console_lock_prev, days, sizeof(days));
     } else if (!strcmp(key, "relock_pending")) {
         if (bl_parse_bool(value, &b)) r->relock_pending = b;
+    } else {
+        return false;
     }
+    return true;
+}
+
+static void on_record(void *ctx, const char *key, const char *value)
+{
+    take_record((SyncRecords *)ctx, key, value);
+}
+
+typedef struct {
+    SyncRecords *r;
+    BlKvFile    *file;
+} FileCtx;
+
+static void on_file_record(void *ctx, const char *key, const char *value)
+{
+    FileCtx *c = (FileCtx *)ctx;
+    if (!take_record(c->r, key, value)) bl_kv_keep(c->file, key, value);
 }
 
 void sync_records_parse(SyncRecords *r, const char *text, size_t len)
 {
     sync_records_clear(r);
+    // A newer schema: its values may mean something else.
+    if (bl_kv_schema(text, len) != SYNC_RECORDS_SCHEMA) return;
     bl_kv_each(text, len, on_record, r);
     // A record without its date is no record.
     if (r->extra_weekday >= 0 && strlen(r->extra_date) != 10) r->extra_weekday = -1;
+}
+
+void sync_records_file_parse(SyncRecordsFile *f, SyncRecords *r, const char *text, size_t len)
+{
+    sync_records_clear(r);
+    bl_kv_file_init(&f->file, f->kept, sizeof(f->kept));
+    FileCtx c = { r, &f->file };
+    bl_kv_read(&f->file, text, len, on_file_record, &c);
+    if (!bl_kv_may_rewrite(&f->file, SYNC_RECORDS_SCHEMA)) sync_records_clear(r);
+    if (r->extra_weekday >= 0 && strlen(r->extra_date) != 10) r->extra_weekday = -1;
+}
+
+size_t sync_records_file_write(const SyncRecordsFile *f, const SyncRecords *r, char *out, size_t cap)
+{
+    if (!bl_kv_may_rewrite(&f->file, SYNC_RECORDS_SCHEMA)) return 0;
+    const int n = snprintf(out, cap, "schema=%u\n", SYNC_RECORDS_SCHEMA);
+    if (n <= 0 || (size_t)n >= cap) return 0;
+    const size_t m = sync_records_write(r, out + n, cap - (size_t)n);
+    return m ? bl_kv_write_kept(&f->file, out, cap, (size_t)n + m) : 0;
 }
 
 
