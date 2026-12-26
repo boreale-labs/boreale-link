@@ -220,7 +220,7 @@ S3="^boreale/$ID3/playguard/state [01] "
 mkdir -p "$SD3/config/boreale/apps" "$SD3/switch" "$SD3/config/playguard/nand/sysmmc/sync"
 cp "$SD/config/boreale/apps/playguard.conf" "$SD3/config/boreale/apps/"
 : > "$SD3/switch/PlayGuard.nro"
-sed "s/^console_id=.*/console_id=$ID3/" "$SD/config/boreale/link.conf" > "$SD3/config/boreale/link.conf"
+sed "s/^console_id=.*/console_id=$ID3/" "$SD/config/boreale/link.conf" > "$SD3/config/boreale/link.conf.tmp"   # a power cut while it was replaced
 printf 'schema=1\ncheck_versions=0\ncheck_clock=0\n' > "$SD3/config/boreale/agent.conf"
 cp "$SD/config/playguard/sync.conf" "$SD3/config/playguard/"
 cp "$SD/config/playguard/nand/sysmmc/sync/nro_state.txt" "$SD3/config/playguard/nand/sysmmc/sync/"
@@ -231,7 +231,7 @@ exec 5<>"$WORK/in3"
 "$BIN" "$WORK/console3" "$WORK/console3.init" < "$WORK/in3" > "$WORK/agent3.out" 2>&1 &
 PIDS+=($!)
 order3() { mosquitto_pub -p "$PORT" -t "boreale/$ID3/playguard/$1/set" -m "$2"; }
-check "an agent with a weekly limit starts" "$WORK/topics" "$S3.*\"budget_min\":1000,\"played_min\":10"
+check "an agent with a weekly limit starts, its settings left in a .tmp" "$WORK/topics" "$S3.*\"budget_min\":1000,\"played_min\":10"
 order3 limit_uniform 120
 check "a limit ordered under a weekly limit is applied" "$WORK/topics" "$S3.*\"uniform_min\":120"
 check "and kept as the parent's week, unknown keys with it" "$RULES" '"later":7.*"nominal":\[120,120,120,120,120,120,120\]'
@@ -249,6 +249,12 @@ order3 week_budget 0
 check "without a rule the file is off, the limit stays" "$RULES" '"active":false,"nominal":\[120,120,120,120,120,120,120\]'
 order3 limit_uniform 90
 check "a limit with the rules off" "$WORK/topics" "$S3.*\"uniform_min\":90,.*\"budget_min\":0"
+order3 console_lock ON
+check "all games blocked, the rules off" "$WORK/topics" "$S3.*\"uniform_min\":0,.*\"console_locked\":true,.*\"budget_min\":0"
+order3 limit_uniform 0
+check "a limit of 0 ordered while blocked replaces the block" "$WORK/topics" "$S3.*\"uniform_min\":0,.*\"console_locked\":false.*\"budget_min\":0"
+order3 limit_uniform 90
+sleep 1
 order3 week_budget 1000
 check "a weekly limit turned on again starts from that week" "$RULES" '"active":true,"nominal":\[90,90,90,90,90,90,90\]'
 # Extra time while the pauses hold today below the parent's 90 min (blocks of

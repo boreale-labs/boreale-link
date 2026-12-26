@@ -97,6 +97,8 @@ bool   agent_forward(AgentShared *s, const AgentOrder *o);   // false: no room
 size_t agent_take_results(AgentShared *s, AgentResult *out, size_t max);
 // Copies a pushed document out when fresh (and marks it taken). 0: nothing new.
 size_t agent_take_doc(const char *doc, AgentDocInfo *info, char *out, size_t cap);
+// The connection was lost on it: to take again.
+void agent_doc_unsent(AgentDocInfo *info);
 void   agent_log(AgentShared *s, const char *line);
 
 // The agent's journal (main.c): one line "HH:MM:SS.mmm L module text" into the

@@ -321,6 +321,14 @@ static size_t read_file(const char *path, char *out, size_t cap)
     const uint64_t t0 = bl_now_ms();
     FILE *f = fopen(path, "rb");
     if (!f) {
+        // Being replaced (FAT: no rename over a file), or a power cut then: the
+        // whole new text is in "<path>.tmp", or by now in the file.
+        char tmp[160];
+        snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+        f = fopen(tmp, "rb");
+        if (!f) f = fopen(path, "rb");
+    }
+    if (!f) {
         ALOG(BL_LOG_VERBOSE, "sd", "read %s: absent (errno %d)", strrchr(path, '/') ? strrchr(path, '/') + 1 : path, errno);
         return 0;
     }
@@ -1959,6 +1967,20 @@ static bool checks_versions(BlTls *tls, int64_t now)
     return true;
 }
 
+// The time server's last answer and bl_now_ms when it came, under g_lock.
+static int64_t  g_true_posix;   // 0: none since the start
+static uint64_t g_true_ms;
+
+// The clock tells the time server's time. A sleep the ticker did not count
+// makes it false until the next check, never wrongly true.
+static bool clock_is_right(int64_t posix)
+{
+    mutexLock(&g_lock);
+    const int64_t at = g_true_posix ? g_true_posix + (int64_t)((bl_now_ms() - g_true_ms) / 1000) : 0;
+    mutexUnlock(&g_lock);
+    return at && posix > at - 120 && posix < at + 120;
+}
+
 // The console's clocks against the time server: the network clock (what the
 // play timer counts on) and the user clock, each in seconds ahead of it.
 static bool checks_clock(const BlAgentConf *conf, int64_t now)
@@ -2003,6 +2025,8 @@ static bool checks_clock(const BlAgentConf *conf, int64_t now)
     snprintf(l.clock_server, sizeof(l.clock_server), "%s", conf->ntp_server);
     mutexLock(&g_lock);
     g_latest = l;
+    g_true_posix = (int64_t)server;
+    g_true_ms = received;
     mutexUnlock(&g_lock);
     latest_save(&l);
     return net_ok || user_ok;   // neither: nothing was learned, try again later
@@ -2294,6 +2318,10 @@ static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample,
     in->date = date;
     in->spent_ok = R_SUCCEEDED(sample->session_rc) && R_SUCCEEDED(sample->spent_rc);
     in->spent_s = (uint32_t)(sample->spent_ns / 1000000000ULL);
+    u64 posix = 0;
+    LocalTime lt;
+    const bool clock_ok = time_local_now(&posix, &lt);
+    if (clock_ok) in->day_s = lt.hour * 3600u + lt.minute * 60u + lt.second + 1u;   // never 0, which is "not known"
     // Extra time given today stays on top of the rules (it is put back at midnight).
     if (date[0] && in->weekday >= 0 && g_records.extra_weekday == in->weekday && !strcmp(g_records.extra_date, date) &&
         g_records.extra_base != PT_DAY_NOLIMIT && g_records.extra_value > g_records.extra_base)
@@ -2306,7 +2334,11 @@ static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample,
             sync_week_ledger_parse(&g_ledger, m ? g_text : "", m);
             g_ledger_read = true;
         }
-        if (in->spent_ok && date[0]) {
+        if (clock_ok && date[0] && clock_is_right((int64_t)posix) && sync_week_ledger_forget_after(&g_ledger, date)) {
+            ALOG(BL_LOG_INFO, "week", "ledger: days after %s forgotten, noted while the clock was ahead", date);
+            ledger_save(now);
+        }
+        if (in->spent_ok && date[0] && !sync_rules_spent_of_yesterday(in)) {
             const SyncWeekNote note = sync_week_ledger_note(&g_ledger, date, in->spent_s);
             if (note != SyncWeekNote_Same) {
                 g_ledger_dirty = true;
@@ -2333,11 +2365,7 @@ static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample,
     // (1458): else it would stop the game at each pause, or say nothing. The
     // user clock, which keeps going while the console sleeps, tells a pause.
     in->breaks_ok = console_ok && pt->alarm_only && pt->alarm_disabled_valid && !pt->alarm_disabled;
-    if (in->breaks_ok) {
-        u64 posix = 0;
-        LocalTime lt;
-        if (time_local_now(&posix, &lt)) in->at_s = posix;
-    }
+    if (in->breaks_ok && clock_ok) in->at_s = posix;
 }
 
 // ---- the limits an order gives, while the rules are on (sync_exec's take_days) ----
@@ -2664,6 +2692,17 @@ static void new_day(uint64_t now_ms, bool app_session)
     put_extra_back(now_ms, today, weekday, changed);
 }
 
+// A document PlayGuard pushed, in g_doc: taken again when the connection is
+// lost on it (not when the broker does not take it, which would never end).
+static void publish_doc(const char *sub, AgentDocInfo *info, size_t n)
+{
+    if (sync_engine_publish(&g_engine, sub, g_doc, n, true) == 0 || sync_engine_online(&g_engine)) return;
+    mutexLock(&g_lock);
+    agent_doc_unsent(info);
+    mutexUnlock(&g_lock);
+    ALOG(BL_LOG_DEBUG, "ipc", "%s not sent: kept for the next connection", sub);
+}
+
 static void hand_over(void)
 {
     // Results PlayGuard sent, its requests, and what it pushed.
@@ -2748,17 +2787,17 @@ static void hand_over(void)
     n = agent_take_doc(g_shared.names, &g_shared.names_info, g_doc, sizeof(g_doc));
     mutexUnlock(&g_lock);
     if (n) ALOG(BL_LOG_DEBUG, "ipc", "names pushed by PlayGuard: %u B%s", (unsigned)n, g_conf.publish_activity ? "" : " (not published)");
-    if (n && g_conf.publish_activity) sync_engine_publish(&g_engine, "names", g_doc, n, true);
+    if (n && g_conf.publish_activity) publish_doc("names", &g_shared.names_info, n);
     mutexLock(&g_lock);
     n = agent_take_doc(g_shared.week, &g_shared.week_info, g_doc, sizeof(g_doc));
     mutexUnlock(&g_lock);
     if (n) ALOG(BL_LOG_DEBUG, "ipc", "week pushed by PlayGuard: %u B%s", (unsigned)n, g_conf.publish_activity ? "" : " (not published)");
-    if (n && g_conf.publish_activity) sync_engine_publish(&g_engine, "week", g_doc, n, true);
+    if (n && g_conf.publish_activity) publish_doc("week", &g_shared.week_info, n);
     mutexLock(&g_lock);
     n = agent_take_doc(g_shared.games, &g_shared.games_info, g_doc, sizeof(g_doc));
     mutexUnlock(&g_lock);
     if (n) ALOG(BL_LOG_DEBUG, "ipc", "games pushed by PlayGuard: %u B%s", (unsigned)n, g_conf.publish_games ? "" : " (not published)");
-    if (n && g_conf.publish_games) sync_engine_publish(&g_engine, "games", g_doc, n, true);
+    if (n && g_conf.publish_games) publish_doc("games", &g_shared.games_info, n);
     for (int i = 0; i < AGENT_FINALS; i++) {
         char sub[32] = "";
         n = 0;
@@ -2774,7 +2813,13 @@ static void hand_over(void)
         // An empty document clears the day (PlayGuard drops the old ones, and
         // every one when play time is no longer published).
         if (sub[0]) ALOG(BL_LOG_DEBUG, "ipc", "%s pushed by PlayGuard: %u B%s", sub, (unsigned)n, n ? "" : " (clears the day)");
-        if (sub[0] && (g_conf.publish_activity || !n)) sync_engine_publish(&g_engine, sub, g_doc, n, true);
+        if (sub[0] && (g_conf.publish_activity || !n) && sync_engine_publish(&g_engine, sub, g_doc, n, true) != 0 &&
+            !sync_engine_online(&g_engine)) {
+            mutexLock(&g_lock);
+            // Unless another day took its place meanwhile.
+            if (!strcmp(f->date, sub + sizeof("activity/") - 1)) f->fresh = true;
+            mutexUnlock(&g_lock);
+        }
     }
 }
 
@@ -2812,7 +2857,13 @@ static void relay_pump(void)
         mutexUnlock(&g_lock);
         if (!got) break;
         ALOG(BL_LOG_DEBUG, "relay", "publish for %.60s: %u B%s", topic, (unsigned)len, retained ? ", retained" : "");
-        sync_engine_publish_relay(&g_engine, topic, g_doc, len, retained);
+        if (sync_engine_publish_relay(&g_engine, topic, g_doc, len, retained) == 0 || sync_engine_online(&g_engine)) continue;
+        // The connection was lost on it: it goes out once back.
+        mutexLock(&g_lock);
+        const bool kept = agent_relay_put_back(&g_relay, topic, g_doc, len, retained);
+        mutexUnlock(&g_lock);
+        ALOG(BL_LOG_DEBUG, "relay", "%.60s not sent: %s", topic, kept ? "kept for the next connection" : "a newer one waits");
+        break;
     }
 }
 

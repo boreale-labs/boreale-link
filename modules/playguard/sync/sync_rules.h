@@ -134,7 +134,12 @@ typedef struct {
     bool        breaks_ok;
     uint64_t    at_s;
     uint16_t    extra_min;   // extra time given today (minutes above the limit it replaced), 0 for none
+    uint32_t    day_s;       // seconds since local midnight, 0 when not known
 } SyncRulesInput;
+
+// More was played than the day has lasted: the console has not put its counter
+// back to zero yet, and what it tells is yesterday's.
+bool sync_rules_spent_of_yesterday(const SyncRulesInput *in);
 
 // The weekly budget's plan for these readings, as sync_rules_effective uses it
 // (what was played this week, what is left). false, and `p` cleared, when no

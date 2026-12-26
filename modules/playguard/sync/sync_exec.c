@@ -227,10 +227,9 @@ static void exec_limits(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcom
     }
     write_limits(ctx, out, &pt, days, had_lock || had_extra ? &next : NULL);
     if (ctx->take_days && ctx->days_done) ctx->days_done(ctx->ctx, out->applied);
-    if (had_lock && out->applied && out->changed) out->console_lock_after = 0;
-    if (had_extra && out->applied && !out->changed) {   // nothing to write, the record goes all the same
-        ctx->rec->extra_weekday = -1;
-        ctx->rec->extra_date[0] = '\0';
+    if (had_lock && out->applied) out->console_lock_after = 0;
+    if ((had_lock || had_extra) && out->applied && !out->changed) {   // nothing to write, the records change all the same
+        *ctx->rec = next;
         out->records_changed = true;
     }
 }
