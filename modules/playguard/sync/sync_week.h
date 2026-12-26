@@ -96,6 +96,10 @@ typedef enum {
 // A value seen for a date: it never goes down, a new date is added, and only
 // the newest SYNC_WEEK_LEDGER_KEEP dates stay.
 SyncWeekNote sync_week_ledger_note(SyncWeekLedger *l, const char *date, uint32_t seconds);
+// Forgets the dates after `today`, noted while the clock was ahead: true when
+// there were some. Only when `today` is known to be right (a time server):
+// else a clock set back would give the week's budget back.
+bool sync_week_ledger_forget_after(SyncWeekLedger *l, const char *today);
 uint32_t     sync_week_ledger_seconds(const SyncWeekLedger *l, const char *date);
 
 // ---- the week ----

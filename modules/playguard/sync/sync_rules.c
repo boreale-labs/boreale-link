@@ -148,6 +148,11 @@ static uint16_t min16(uint16_t a, uint16_t b)
     return a < b ? a : b;
 }
 
+bool sync_rules_spent_of_yesterday(const SyncRulesInput *in)
+{
+    return in->day_s && in->spent_s > in->day_s;
+}
+
 bool sync_rules_week(const SyncRules *r, const SyncRulesInput *in, SyncWeekPlan *p)
 {
     memset(p, 0, sizeof(*p));
@@ -158,7 +163,7 @@ bool sync_rules_week(const SyncRules *r, const SyncRulesInput *in, SyncWeekPlan 
     w.nominal = r->nominal;
     w.first_day = r->week_first_day;
     w.today = in->date;
-    w.spent_ok = in->spent_ok;
+    w.spent_ok = in->spent_ok && !sync_rules_spent_of_yesterday(in);
     w.spent_s = in->spent_s;
     w.ledger = in->ledger;
     w.journal_ok = in->journal_ok;
@@ -178,8 +183,9 @@ void sync_rules_effective(const SyncRules *r, const SyncRulesInput *in, SyncBrea
     if (r->valid)
         for (int d = 0; d < 7; d++) out[d] = min16(out[d], r->nominal[d]);
     // Extra time given today (by the parent, or by an order): on top of what the
-    // rules leave, else the next reading would take it back.
-    if (r->valid && r->active && in->extra_min && in->weekday >= 0 && in->weekday < 7 &&
+    // rules leave, else the next reading would take it back. Rules off too: the
+    // day put back is the parent's with it.
+    if (r->valid && in->extra_min && in->weekday >= 0 && in->weekday < 7 &&
         out[in->weekday] != SYNC_RULES_NOLIMIT) {
         const uint32_t v = (uint32_t)out[in->weekday] + in->extra_min;
         out[in->weekday] = (uint16_t)(v < SYNC_RULES_WIRE_NOLIMIT ? v : SYNC_RULES_WIRE_NOLIMIT - 1);
@@ -207,8 +213,8 @@ void sync_rules_plan(const SyncRules *r, const SyncRulesState *state, const uint
     if (!r->valid || !console_ok) return;
     for (int d = 0; d < 7; d++) {
         const bool ours = state->written[d] != SYNC_RULES_NONE && console[d] == state->written[d];
-        // Switched off: the week the parent set. On: the effective one.
-        const uint16_t want = r->active ? effective[d] : r->nominal[d];   // effective is already held to the nominal week (and today's extra time)
+        // The effective week: held to the nominal one, which it is once the rules are off (and today's extra time).
+        const uint16_t want = effective[d];
         if (console[d] == want) continue;
         // Above what the rules allow: lowered, whoever raised it (not once they
         // are off: the parent may have raised it). Below it: put back only when
@@ -330,7 +336,7 @@ void sync_rules_wrote(SyncRulesState *s, const SyncRules *r, const SyncRulesPlan
 {
     for (int d = 0; d < 7; d++) {
         if (!(p->mask & (1u << d))) continue;
-        // Back at the nominal week: the day is the parent's again.
-        s->written[d] = p->days[d] == r->nominal[d] ? SYNC_RULES_NONE : p->days[d];
+        // Back at the nominal week, or the rules off: the day is the parent's again.
+        s->written[d] = !r->active || p->days[d] == r->nominal[d] ? SYNC_RULES_NONE : p->days[d];
     }
 }

@@ -192,6 +192,25 @@ static void test_plan_off_restores_nominal(void)
     CHECK(s.written[1] == NO && s.written[3] == NO);   // the parent's again
 }
 
+// Extra time given today, then the rules turned off while a pause holds the
+// day: it comes back with its extra time, and is the parent's.
+static void test_plan_off_keeps_extra_time(void)
+{
+    const SyncRules off = parse("{\"schema\":1,\"active\":false,\"nominal\":[60,60,60,60,60,60,60]}");
+    SyncRulesState s;
+    sync_rules_state_clear(&s);
+    s.written[1] = 40;
+    const uint16_t console[7] = { 60, 40, 60, 60, 60, 60, 60 };
+    uint16_t eff[7];
+    SyncRulesInput in = input(1, true, 1800, "2026-11-30", true, 1000);
+    in.extra_min = 30;
+    sync_rules_effective(&off, &in, NULL, eff);
+    const SyncRulesPlan p = plan(&off, &s, console, true, eff);
+    CHECK(p.mask == (1u << 1) && p.days[1] == 90);
+    sync_rules_wrote(&s, &off, &p);
+    CHECK(s.written[1] == NO);
+}
+
 static void test_plan_safe_cases(void)
 {
     const SyncRules r = parse("{\"schema\":1,\"nominal\":[60,60,60,60,60,60,60]}");
@@ -631,6 +650,25 @@ static void test_order_kept_by_the_rules(void)
     CHECK(!sync_rules_set_week(FILE_, sizeof(FILE_) - 1, r.nominal, true, out, 60, &n));
 }
 
+// Just after midnight the console may still tell yesterday's play time: more
+// than the day has lasted, it is not counted for the new one.
+static void test_spent_of_yesterday(void)
+{
+    const SyncRules r = parse("{\"schema\":1,\"nominal\":[60,60,60,60,60,60,60],\"week_budget_min\":150}");
+    SyncWeekLedger l;
+    ledger_of(&l, "2026-11-30=3600\n");
+    SyncRulesInput in = input(2, true, 3600, "2026-12-01", false, 0);
+    in.ledger = &l;
+    in.day_s = 20;
+    SyncWeekPlan p;
+    CHECK(sync_rules_spent_of_yesterday(&in) && sync_rules_week(&r, &in, &p) && p.left_min == 90);
+    in.spent_s = 10;
+    CHECK(!sync_rules_spent_of_yesterday(&in) && sync_rules_week(&r, &in, &p) && p.left_min == 89);
+    in.day_s = 0;   // not known: believed
+    in.spent_s = 3600;
+    CHECK(!sync_rules_spent_of_yesterday(&in) && sync_rules_week(&r, &in, &p) && p.left_min == 30);
+}
+
 // The console lock's zeros on days the agent itself had brought to 0 (the
 // budget spent): a new week, or a bigger budget, does not lift them.
 static void test_console_lock_not_lifted(void)
@@ -688,6 +726,8 @@ int main(void)
     test_plan_raises_only_what_it_lowered();
     test_plan_off_restores_nominal();
     test_plan_safe_cases();
+    test_plan_off_keeps_extra_time();
+    test_spent_of_yesterday();
     test_wrote_keeps_what_it_lowered();
     test_state_round_trip();
     test_state_newer_schema();

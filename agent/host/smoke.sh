@@ -249,6 +249,12 @@ order3 week_budget 0
 check "without a rule the file is off, the limit stays" "$RULES" '"active":false,"nominal":\[120,120,120,120,120,120,120\]'
 order3 limit_uniform 90
 check "a limit with the rules off" "$WORK/topics" "$S3.*\"uniform_min\":90,.*\"budget_min\":0"
+order3 console_lock ON
+check "all games blocked, the rules off" "$WORK/topics" "$S3.*\"uniform_min\":0,.*\"console_locked\":true,.*\"budget_min\":0"
+order3 limit_uniform 0
+check "a limit of 0 ordered while blocked replaces the block" "$WORK/topics" "$S3.*\"uniform_min\":0,.*\"console_locked\":false.*\"budget_min\":0"
+order3 limit_uniform 90
+sleep 1
 order3 week_budget 1000
 check "a weekly limit turned on again starts from that week" "$RULES" '"active":true,"nominal":\[90,90,90,90,90,90,90\]'
 # Extra time while the pauses hold today below the parent's 90 min (blocks of
