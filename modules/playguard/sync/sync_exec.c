@@ -291,6 +291,18 @@ static SyncRecords with_extra(const SyncExecCtx *ctx, int wd, uint16_t base, uin
     return r;
 }
 
+// What extra time today is counted from, and what the day gets back the next
+// one (`original`): the console's limit, or the parent's with the extra time
+// already given when the rules hold the console below them.
+static uint16_t today_base(const SyncExecCtx *ctx, int wd, uint16_t console, uint16_t *original)
+{
+    const bool again = extra_again(ctx, wd);
+    uint16_t limit = console;
+    const bool held = ctx->parent_today && ctx->parent_today(ctx->ctx, console, &limit);
+    *original = again ? ctx->rec->extra_base : limit;
+    return held && again ? ctx->rec->extra_value : limit;
+}
+
 static void exec_bonus(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out)
 {
     out->source = "remote_extra";
@@ -301,14 +313,14 @@ static void exec_bonus(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome
     const int wd = ctx->weekday;
     PtState pt;
     if (!read_timer(out, &pt)) return;
-    if (wd < 0 || wd > 6 || !pt.enabled_valid || !pt.enabled || pt.day_min[wd] == NOLIMIT || pt.day_min[wd] >= 1440) {
+    uint16_t original = 0;
+    const uint16_t base = wd < 0 || wd > 6 ? NOLIMIT : today_base(ctx, wd, pt.day_min[wd], &original);
+    if (!pt.enabled_valid || !pt.enabled || base == NOLIMIT || base >= 1440) {
         refuse(out, SyncReason_NoLimitToday, 0);
         return;
     }
-    const uint16_t base = pt.day_min[wd];
     const int sum = base + in->minutes;
     const uint16_t value = (uint16_t)(sum > 1440 ? 1440 : sum);
-    const uint16_t original = extra_again(ctx, wd) ? ctx->rec->extra_base : base;
     uint16_t days[7];
     memcpy(days, pt.day_min, sizeof(days));
     days[wd] = value;
@@ -330,8 +342,8 @@ static void exec_stop_today(const SyncExecCtx *ctx, SyncOutcome *out)
         refuse(out, SyncReason_NoLimitToday, 0);
         return;
     }
-    const uint16_t base = pt.day_min[wd];
-    const uint16_t original = extra_again(ctx, wd) ? ctx->rec->extra_base : base;
+    uint16_t original = 0;
+    today_base(ctx, wd, pt.day_min[wd], &original);
     uint16_t days[7];
     memcpy(days, pt.day_min, sizeof(days));
     days[wd] = 0;

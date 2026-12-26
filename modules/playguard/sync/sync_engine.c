@@ -12,6 +12,7 @@
 #define ACTIVITY_PERIOD_MS   60000ULL
 #define STATE_REPUBLISH_MS   300000ULL   // an unchanged state or system document is still sent this often
 #define STATE_SOON_MS        300ULL
+#define DONE_FORGET_MS       30000ULL    // the retained orders have all come back this long after a connection
 // Home Assistant's birth and last-will topic (its MQTT integration's default).
 #define HA_STATUS_TOPIC      "homeassistant/status"
 // Under <base>: the Home Assistant integration's version (retained, from it).
@@ -257,6 +258,27 @@ static bool entity_char(char c)
     return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
 }
 
+// The order done and not known to be cleared that `entity` had, NULL if none.
+static SyncDone *find_done(SyncEngine *e, const char *entity)
+{
+    for (size_t i = 0; i < SYNC_QUEUE_MAX; i++)
+        if (e->done[i].entity[0] && !strcmp(e->done[i].entity, entity)) return &e->done[i];
+    return NULL;
+}
+
+static void remember_done(SyncEngine *e, const SyncQueued *q)
+{
+    SyncDone *d = find_done(e, q->entity);
+    for (size_t i = 0; i < SYNC_QUEUE_MAX && !d; i++)
+        if (!e->done[i].entity[0]) d = &e->done[i];
+    if (!d) d = &e->done[e->next_done++ % SYNC_QUEUE_MAX];
+    memset(d, 0, sizeof(*d));
+    memcpy(d->entity, q->entity, sizeof(d->entity));
+    d->hash = hash(q->entity, q->payload);
+    d->ts = q->ts;
+    d->connection = e->session.status.connects;
+}
+
 static void on_message(void *user, const MqttPublish *msg)
 {
     SyncEngine *e = (SyncEngine *)user;
@@ -325,6 +347,8 @@ static void on_message(void *user, const MqttPublish *msg)
         for (size_t i = 0; i < SYNC_QUEUE_MAX; i++)
             if (e->queue[i].id && !e->queue[i].in_flight && !strcmp(e->queue[i].entity, entity))
                 memset(&e->queue[i], 0, sizeof(e->queue[i]));
+        SyncDone *d = find_done(e, entity);
+        if (d) memset(d, 0, sizeof(*d));
         BL_TRACE(BL_LOG_VERBOSE, "sync", "order %.40s cleared on the broker", entity);
         return;
     }
@@ -364,6 +388,16 @@ static void on_message(void *user, const MqttPublish *msg)
                 return;
             }
         }
+
+    // Done already, the clear lost with the connection: cleared again at the
+    // next turn. Anything else for this entity took its place.
+    SyncDone *done = find_done(e, entity);
+    if (done && msg->retain && done->hash == hash(entity, value) && done->ts == meta.ts) {
+        BL_TRACE(BL_LOG_INFO, "sync", "order %.40s came back after it was done: only cleared", entity);
+        done->back = true;
+        return;
+    }
+    if (done) memset(done, 0, sizeof(*done));
 
     // The newest order for an entity replaces one still waiting in the queue.
     SyncQueued *slot = NULL;
@@ -430,8 +464,16 @@ static void publish_notices(SyncEngine *e)
     e->n_notices = 0;
 }
 
+static void clear_order(SyncEngine *e, const char *entity)
+{
+    char sub[SYNC_ENTITY_MAX + 8];
+    snprintf(sub, sizeof(sub), "%s/set", entity);
+    sync_engine_publish(e, sub, "", 0, true);
+}
+
 static void finish_one(SyncEngine *e, SyncQueued *q, const SyncOutcome *out)
 {
+    q->in_flight = true;   // telling it can lose the connection, which drops the orders not handed over (session_lost)
     const bool waiting = out->reason == SyncReason_Waiting;
     const uint32_t h = hash(q->entity, q->payload);
     bool already = false;
@@ -456,9 +498,8 @@ static void finish_one(SyncEngine *e, SyncQueued *q, const SyncOutcome *out)
              out->rc ? ", console rc set" : "", (unsigned)(e->now_ms() - q->received_ms));
     if (!waiting) {
         // Used once: clear it on the broker.
-        char sub[SYNC_ENTITY_MAX + 8];
-        snprintf(sub, sizeof(sub), "%s/set", q->entity);
-        sync_engine_publish(e, sub, "", 0, true);
+        remember_done(e, q);
+        clear_order(e, q->entity);
         e->status.orders++;
         if (!out->applied) e->status.rejected++;
         snprintf(e->status.last_result, sizeof(e->status.last_result), "%s: %s", q->entity,
@@ -471,6 +512,9 @@ static void finish_one(SyncEngine *e, SyncQueued *q, const SyncOutcome *out)
 
 static void finish_group(SyncEngine *e, uint32_t group, const SyncOutcome *out)
 {
+    // All of them are done, whatever telling the first does to the connection.
+    for (size_t i = 0; i < SYNC_QUEUE_MAX; i++)
+        if (e->queue[i].id && e->queue[i].group == group) e->queue[i].in_flight = true;
     for (size_t i = 0; i < SYNC_QUEUE_MAX; i++)
         if (e->queue[i].id && e->queue[i].group == group) finish_one(e, &e->queue[i], out);
 }
@@ -542,6 +586,25 @@ static void handle_engine_order(SyncEngine *e, SyncQueued *q, const SyncIntent *
     }
     if (e->conf.publish_report) sync_engine_publish(e, "report", e->scratch, n, true);
     accept(e, q);
+}
+
+// The orders done that came back are cleared again; those that did not come
+// back with this connection's retained messages were cleared: forgotten, the
+// same press later is a new one.
+static void settle_done(SyncEngine *e)
+{
+    const bool all_back = e->now_ms() - e->connected_ms >= DONE_FORGET_MS;
+    for (size_t i = 0; i < SYNC_QUEUE_MAX && bl_session_online(&e->session); i++) {
+        SyncDone *d = &e->done[i];
+        if (!d->entity[0]) continue;
+        if (d->back) {
+            d->back = false;
+            d->connection = e->session.status.connects;
+            clear_order(e, d->entity);
+        } else if (all_back && d->connection != e->session.status.connects) {
+            memset(d, 0, sizeof(*d));
+        }
+    }
 }
 
 static void process_orders(SyncEngine *e)
@@ -1038,10 +1101,12 @@ int sync_engine_step(SyncEngine *e, int max_wait_ms)
         sync_engine_sync_now(e);
         e->next_state_ms = 0;
         e->next_activity_ms = 0;
+        e->connected_ms = e->now_ms();
         logf_(e, "remote link: online (%s, MQTT %s)", e->conf.host,
               e->session.mqtt.version == MQTT_V5 ? "5.0" : "3.1.1");
     }
 
+    settle_done(e);
     process_orders(e);
     if (bl_session_online(&e->session)) publish_due(e);
     if (!bl_session_check(&e->session)) {

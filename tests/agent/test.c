@@ -107,6 +107,35 @@ static void test_pg_agent(void)
     CHECK(call(&t, AgentCmd_GetVersion, &c) == 0 && !strcmp(out, "1.4.0"));
 }
 
+// What PlayGuard pushed goes with its session: the next one starts without
+// it, not with the state and the activity of the last time.
+static void test_pushed_documents(void)
+{
+    static AgentShared s;
+    agent_shared_init(&s, "1.4.0");
+    AgentHello h;
+    memset(&h, 0, sizeof(h));
+    h.protocol = AGENT_PROTOCOL;
+    snprintf(h.version, sizeof(h.version), "1.4.0");
+    AgentHelloReply r;
+    AgentCall hello, push;
+    memset(&hello, 0, sizeof(hello));
+    hello.in = &h;
+    hello.in_len = sizeof(h);
+    hello.out = &r;
+    hello.out_cap = sizeof(r);
+    memset(&push, 0, sizeof(push));
+    push.buf = "{\"schema\":1}";
+    push.buf_len = 12;
+    CHECK(call(&s, AgentCmd_Hello, &hello) == 0 && r.accepted);
+    CHECK(call(&s, AgentCmd_PushState, &push) == 0 && s.state_info.len == 12 && s.state_info.fresh);
+    CHECK(call(&s, AgentCmd_PushActivity, &push) == 0 && s.activity_info.len == 12);
+    agent_session_closed(&s);
+    CHECK(call(&s, AgentCmd_Hello, &hello) == 0 && s.app_session);
+    CHECK(s.state_info.len == 0 && !s.state_info.fresh);
+    CHECK(s.activity_info.len == 0 && !s.activity_info.fresh);
+}
+
 static void test_relay(void)
 {
     static AgentRelay r;
@@ -188,6 +217,7 @@ int main(void)
     test_utc_offset();
     test_sizes();
     test_pg_agent();
+    test_pushed_documents();
     test_relay();
     return CHECK_DONE("agent: ok");
 }
