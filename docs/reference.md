@@ -19,13 +19,14 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `source/bl_notices.{h,c}` | `sd:/config/boreale/notices/<module>.json`, the shared bell: each homebrew's notices (to do, going on, failed, for information), already written in the console's language, each with a route that opens its homebrew at a screen (`--open=<route>`). |
 | `source/bl_updates.{h,c}` | `sd:/config/boreale/updates.conf`, the newest release of each homebrew as the last update check found it: one homebrew checks for all, at most once a day. |
 | `source/bl_latest.{h,c}` | `sd:/config/boreale/latest.conf`, what the console runs on as the agent last saw it: the newest Atmosphère, hekate, sys-patch, Nintendo firmware, Home Assistant integration and agent (`agent=`, this library's releases), and how far the network and user clocks are from a time server. Also reads a version out of a release tag, a redirect and switchbrew's table. |
-| `source/bl_agent_conf.{h,c}` | `sd:/config/boreale/agent.conf`, the agent's own settings: `check_versions`, `check_clock` (both on by default), `ntp_server`, and the journal's `log_level`, `log_max_kb`, `log_keep_files` (`schema` 2), with setters for a settings screen. |
+| `source/bl_agent_conf.{h,c}` | `sd:/config/boreale/agent.conf`, the agent's own settings: `check_versions`, `check_clock` (both on by default), `ntp_server`, the journal's `log_level`, `log_max_kb`, `log_keep_files` (`schema` 2), and `pulse` (the life marks, on by default), with setters for a settings screen. |
 | `source/bl_trace.{h,c}` | How the transport (net, TLS, MQTT, session, HTTP, NTP) and the console readers write to the caller's journal: `BL_TRACE(level, module, fmt, …)` hands one line to the sink the caller installed (`bl_trace_set`, `bl_trace_level_set`); no sink or a level over the threshold is one integer comparison, before any argument is evaluated. Host-tested (`tests/log`). `bl_trace_fail_level` says a failure that keeps coming back once, `bl_trace_sm_hint` what a refusal of the service manager means. |
 | `source/bl_log.{h,c}` | The journal's line format (`HH:MM:SS.mmm L module text`) and its reader (older lines still read), the levels and the zero-cost test before formatting, the write buffer, and the size-rotated file (`agent.log`, `.1` … `.N`). Host-tested (`tests/log`). |
 | `source/bl_redact.{h,c}` | What names the console or its network, kept out of a journal: the broker's address and the console's ids (given by the caller, the ones before too), and any IPv4, IPv6, MAC or local-network name, replaced by the marks of boreale-kit's report filter (`<broker>`, `<id>`, `<lan-ip>`, `<ip>`, `<mac>`, `<lan-host>`). Host-tested (`tests/redact`). |
 | `source/bl_http.{h,c}` | One HTTP/1.0 GET over a `BlIo` (plain or TLS): status, `Location`, `ETag`, the body in pieces. `bl_http_fetch` adds the network rules: every wait bounded (`timeout_ms`, and `total_ms` for the whole exchange), a connection that fails to open or is lost before a status line replaced `retries` times after `retry_wait_ms` (3 s), never after an answer and never handing a body twice, and `if_none_match` for a conditional request (a 304 has no body). Host-tested (`tests/http`). |
 | `source/bl_hosver.{h,c}` | `bl_hosver_sync()`: raises the firmware version that libnx gates service commands on to set:sys's when the loader gave less (an NRO on the Switch 2 is told 20.0.0 while set:sys says 23.0.1). A homebrew calls it once at startup, before its first service command; the agent and the probe do the same inline. Bit 31 (Atmosphère) is kept, never lowered. Host-tested (`tests/hosver`). |
 | `source/bl_awake.{h,c}` | The time the console slept through, seen as late rounds of a ticker thread (the agent's watchdog): a read's duration leaves it out, so a service call blocked around a sleep is not counted as a hang. A call blocked by a sleep the ticker did not see (threads kept running) is said too (`bl_awake_unseen`), and `bl_awake_unexplained` gives what no sleep explains: only that counts as a slow read. Host-tested (`tests/awake`). |
+| `source/bl_pulse.{h,c}` | The agent's life marks, to date a console that froze: when a short line is due (at the start, at a wake seen as a late round, when the link comes up or goes down, every 5 s in the two minutes after a start or a wake, then every minute) and the line itself, made of times, counts and the caller's fixed words. Host-tested (`tests/pulse`). |
 | `source/bl_ntp.{h,c}` | One SNTP sample over UDP, read-only (the packet's checks are plain C). |
 | `source/bl_prefs.{h,c}` | `sd:/config/boreale/prefs.conf`, the look the homebrews share (language, theme, text size, effects, density): each follows it by default and may keep its own. |
 | `source/bl_cache.{h,c}` | `sd:/config/boreale/cache/`, the games' icons and names read from the console, shared by the homebrews: one rule for emptying it (the console language changed, the icons over their bounds). |
@@ -187,6 +188,7 @@ ntp_server=pool.ntp.org   the server for the clock check
 log_level=info           the agent's journal: error, warn, info (default), debug or verbose
 log_max_kb=512           agent.log's size before it rotates (256-2048)
 log_keep_files=3         rotated files kept, agent.log.1 … .N (1-10)
+pulse=1                  life marks in agent-pulse.log, to date a freeze (default; 0 stops them)
 ```
 
 ### The agent's journal
@@ -216,6 +218,56 @@ says `<broker>` and `<id>` instead, with the marks a report sent from a
 homebrew has. The port, TLS or not, the topics, the durations and the error
 codes stay. A journal written by an older agent keeps its lines until it
 rotates out; a homebrew hides them when it sends a report.
+
+### The agent's life marks
+
+`sd:/config/boreale/agent-pulse.log` (`bl_pulse`) answers one question after a
+console froze: when did the agent last run, and what did it see then. The
+journal cannot: it is written by the loop, in groups, and a quiet agent at
+Info writes nothing for hours. A thread of its own appends one short line,
+straight to the card:
+
+```
+2026-12-24 14:40:27 beat  wakes=11 awake=20s link=up loop=0s "waiting" read=idle
+2026-12-24 14:43:10 wake  wakes=12 slept=158s link=down loop=163s "waiting" read=idle
+2026-12-24 14:43:15 link  wakes=12 awake=5s link=up loop=0s "the link (network)" read=idle
+2026-12-24 14:43:20 beat  wakes=12 awake=10s link=up loop=1s "the link (network)" read=4s "omm"
+```
+
+The local date and time, why the line was written (`start`, `wake`, `link`,
+`beat`), the wakes seen since the agent started, how long the console slept
+(`wake`) or has been up since its start or last wake, the link, how long ago
+the loop last turned and where it is, and the console read under way with its
+age (`idle`: none). A line is written at the start, at each wake, when the
+link comes up or goes down, every 5 s in the two minutes after a start or a
+wake (a console woken in its sleep is up for under a minute), then once a
+minute. Nothing is written while the console sleeps: the threads are stopped.
+The file rotates at 256 KB and keeps one older file (`agent-pulse.log.1`):
+several days of sleeps and wakes. `pulse=0` in `agent.conf` stops the marks
+within 10 s. The lines hold times, counts and the agent's fixed words only,
+and go through `bl_redact` like the journal's.
+
+What it tells, and what it cannot. The agent does not register with the
+system's power management (`psc`), on purpose: a registered module that is
+slow to answer holds the sleep back, and the agent must never be able to. So
+it is not told that a sleep is coming; it sees a sleep only once it is over,
+as a round that came late. Reading the last lines after a freeze:
+
+- the last line is a `beat` far from any wake, the link up, the loop turning:
+  the console stopped while it was in use, within the minute that follows;
+- the last lines are the 5 s beats after a `wake`: the console stopped less
+  than 5 s after the last one, awake or on its way back to sleep. The lines
+  of the earlier, healthy sleeps in the same file say how long this console
+  usually stays up after such a wake, and whether the link drops first: a
+  last line that looks like theirs points to the sleep itself, one that stops
+  short of them to the time awake;
+- a freeze on the way to sleep, during the sleep, or at a wake before the
+  threads run again all leave the same last line. Telling them apart needs a
+  mark written before the sleep, which only a `psc` registration gives.
+
+In the journal, the wake's line carries the date as well (the other lines
+have the time of day only): `the console slept for 158 s and woke on
+2026-12-24 14:43:10`.
 
 The agent's checks thread reads the release pages (`github.com/<repo>/releases/latest`
 redirects to the newest tag: no API, no rate limit) and switchbrew's
@@ -274,7 +326,7 @@ make test          # the host tests, with the address and undefined-behaviour sa
 the `key=value` reader with its schema and round trip; `tests/link_conf` the
 shared broker settings; `tests/app` the registry's files; `tests/cache` the
 shared cache of icons and names; `tests/prefs` the shared look;
-`tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
+`tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
 the shared bell's files; `tests/relay` the relay's module and topic rules and its
 queue of orders; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
 broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks). CI runs them under gcc and

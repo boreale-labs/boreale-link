@@ -37,6 +37,7 @@
 #include "agent_relay.h"
 #include "bl_agent_conf.h"
 #include "bl_awake.h"
+#include "bl_pulse.h"
 #include "bl_log.h"
 #include "bl_redact.h"
 #include "bl_app.h"
@@ -110,6 +111,8 @@ static const char PHASE_HANDOVER[] = "the hand-over (network)";
 static const char PHASE_ICON[] = "the game's icon (SD card, network)";
 static const char *volatile g_phase = "start-up";
 static volatile uint64_t g_turn_ms;
+// The link as the loop last saw it, for the life marks (the engine is the loop's alone).
+static volatile bool g_link_up;
 
 static const char *phase(const char *p)
 {
@@ -217,6 +220,7 @@ void        agent_ipc_start(void);
 // line, the library's too, goes through bl_redact (agent_logf) before it is kept.
 volatile int g_log_level = BL_LOG_INFO;
 static volatile uint32_t g_log_max_kb = BL_LOG_KB_DEFAULT, g_log_keep = BL_LOG_KEEP_DEFAULT;
+static volatile bool g_pulse_on = true;   // agent.conf's pulse
 #define AGENT_LOG_PATH   "sdmc:/" BL_AGENT_LOG_FILE
 #define AGENT_CONF_PATH  "sdmc:/" BL_AGENT_CONF_FILE
 #define LOG_BUF_SIZE     8192
@@ -309,6 +313,10 @@ static void log_conf_apply(const BlAgentConf *c)
     bl_trace_level_set(c->log_level);
     g_log_max_kb = c->log_max_kb;
     g_log_keep = c->log_keep_files;
+    if (g_pulse_on != c->pulse) {
+        g_pulse_on = c->pulse;
+        agent_logf(BL_LOG_INFO, "pulse", "life marks %s (agent.conf)", c->pulse ? "on" : "off");
+    }
     if (was != (int)c->log_level)
         agent_logf(BL_LOG_INFO, "log", "level %s, file %u KB x %u", bl_log_level_name(c->log_level),
                    (unsigned)c->log_max_kb, (unsigned)c->log_keep_files);
@@ -1743,7 +1751,15 @@ static void watchdog(void *arg)
         const uint64_t gap = bl_awake_last_gap(&g_awake);
         if (gap >= 1000) ALOG(BL_LOG_DEBUG, "watch", "round came %llu ms late (a sleep is over %u ms): %s",
                               (unsigned long long)gap, (unsigned)WATCHDOG_ASLEEP_MS, slept ? "slept" : "not a sleep");
-        if (slept) ALOG(BL_LOG_INFO, "watch", "the console slept for %llu s: not counted in the reads nor in the loop's delay", (unsigned long long)(slept / 1000));
+        if (slept) {
+            // The date too: the journal's lines carry the time of day only, and a console
+            // that froze is read days later. What it was doing when its threads stopped
+            // is the last line of the life marks (pulse_thread), not known here.
+            char stamp[32];
+            if (!wall_stamp(stamp)) snprintf(stamp, sizeof(stamp), "(time unknown)");
+            ALOG(BL_LOG_INFO, "watch", "the console slept for %llu s and woke on %s: not counted in the reads nor in the loop's delay",
+                 (unsigned long long)(slept / 1000), stamp);
+        }
         // The ledger as of the turn seen: the loop's delay is what it is awake.
         if (turn != seen_turn) {
             seen_turn = turn;
@@ -1789,6 +1805,70 @@ static void watchdog(void *arg)
                  (unsigned long long)(late / 1000), where, freed ? ": its socket shut down to free it" : "");
         ALOG(BL_LOG_ERROR, "watch", "%s", line);
         watchdog_keep(line);
+    }
+}
+
+// ---- the life marks ----
+// A console that freezes writes nothing more, and the agent is not told that a
+// sleep is coming (it does not register with psc, so that it can never hold
+// one back): the journal alone cannot say when the console stopped. A thread
+// of its own leaves a line in agent-pulse.log (bl_pulse.h) every 5 s in the
+// two minutes after a start or a wake, then every minute, and at once when
+// the link comes up or goes down. Each line is one short append, straight to
+// the card: it does not wait for the loop, which may be what is stuck. A
+// thread apart from the watchdog, so that a card that hangs never keeps the
+// watchdog from freeing the loop. Asleep, nothing runs: no write, no battery.
+// The file is for a person (and a report): 256 KB, then one older file.
+#define AGENT_PULSE_PATH "sdmc:/" BL_AGENT_PULSE_FILE
+#define PULSE_MAX_KB     BL_LOG_KB_MIN
+#define PULSE_KEEP       1
+static Thread g_pulse_thread;
+
+static void pulse_thread(void *arg)
+{
+    (void)arg;
+    BlPulse pulse;
+    bl_pulse_init(&pulse);
+    bool was_on = true, failed = false;
+    uint32_t written = 0;
+    for (;;) {
+        const uint64_t now = bl_now_ms();
+        const BlPulseWhy why = bl_pulse_round(&pulse, now, g_link_up);
+        const bool on = g_pulse_on && s_sd_mounted;
+        if (on != was_on) {
+            was_on = on;
+            ALOG(BL_LOG_DEBUG, "pulse", "marks %s (%s)", on ? "written again" : "not written",
+                 !s_sd_mounted ? "no card" : g_pulse_on ? "turned on" : "turned off in agent.conf");
+        }
+        if (why != BlPulse_None && on) {
+            char stamp[32], line[BL_PULSE_LINE_MAX + 2], clean[BL_PULSE_LINE_MAX + 2];
+            if (!wall_stamp(stamp)) stamp[0] = '\0';
+            const uint64_t turn = g_turn_ms;
+            uint64_t read_for = 0;
+            const char *stage = console_read_stage(&read_for);
+            bl_pulse_line(&pulse, why, now, stamp, turn && now > turn ? now - turn : 0, g_phase, stage, read_for, line, sizeof(line) - 1);
+            // Only times, counts and the agent's own words; through the journal's filter all the same.
+            mutexLock(&g_lock);
+            bl_redact(&g_redact, line, clean, sizeof(clean) - 1);
+            mutexUnlock(&g_lock);
+            size_t n = strlen(clean);
+            clean[n++] = '\n';
+            const uint64_t t0 = bl_now_ms();
+            const bool ok = n > 1 && bl_log_append(AGENT_PULSE_PATH, PULSE_MAX_KB, PULSE_KEEP, clean, n);
+            const uint32_t took = (uint32_t)(bl_now_ms() - t0);
+            if (ok) written++;
+            if (why == BlPulse_Wake)
+                ALOG(BL_LOG_DEBUG, "pulse", "wake %u marked after %llu s asleep, link %s, loop in %s", (unsigned)pulse.wakes,
+                     (unsigned long long)(pulse.slept_ms / 1000), g_link_up ? "up" : "down", g_phase);
+            ALOG(BL_LOG_VERBOSE, "pulse", "%s mark %s in %u ms (%u written, %u B)", bl_pulse_why_name(why), ok ? "written" : "not written",
+                 (unsigned)took, (unsigned)written, (unsigned)n);
+            // The card that refuses is said once, and once more when it takes a mark again.
+            if (!ok && !failed) ALOG(BL_LOG_WARN, "pulse", "cannot write a life mark to the card (errno %d): the next ones are tried", errno);
+            if (ok && failed) ALOG(BL_LOG_INFO, "pulse", "life marks written again");
+            failed = !ok;
+            if (ok && took >= READ_SLOW_MS) ALOG(warn_unless_woke(), "pulse", "a life mark took %u ms to write", (unsigned)took);
+        }
+        svcSleepThread((u64)BL_PULSE_ROUND_MS * 1000000ULL);
     }
 }
 
@@ -3009,6 +3089,9 @@ int main(int argc, char **argv)
     if (R_SUCCEEDED(threadCreate(&g_watchdog, watchdog, NULL, NULL, 0x2000, 0x2D, -2))) threadStart(&g_watchdog);
     // Below the loop's priority (0x2C): a check waiting on the network never delays a turn.
     if (R_SUCCEEDED(threadCreate(&g_checks, checks_thread, NULL, NULL, 0x6000, 0x30, -2))) threadStart(&g_checks);
+    // The lowest of the agent's threads: a mark never delays the loop, the reads or a check.
+    if (R_SUCCEEDED(threadCreate(&g_pulse_thread, pulse_thread, NULL, NULL, 0x4000, 0x31, -2))) threadStart(&g_pulse_thread);
+    else ALOG(BL_LOG_ERROR, "pulse", "the life marks' thread did not start: no agent-pulse.log");
     ALOG(BL_LOG_INFO, "agent", "%s started, firmware %s, %s", AGENT_VERSION, g_firmware, g_emummc ? "emuMMC" : "sysMMC");
     ALOG(BL_LOG_DEBUG, "agent", "build %s, module %s, sd %s, conf %s, heap %u KB", AGENT_BUILD[0] ? AGENT_BUILD : "unknown",
          g_module_on ? "on" : "off", s_sd_mounted ? "mounted" : "missing", g_conf_ok ? "read" : "defaults", (unsigned)(INNER_HEAP_SIZE / 1024));
@@ -3064,6 +3147,7 @@ int main(int argc, char **argv)
             }
             phase(PHASE_LINK);
             if (!g_stopped) engine_stop();
+            g_link_up = false;
             // PlayGuard's sessions, the new day and the local rules need no
             // broker: with none set, they still run.
             if (g_module_on && !g_stopped) {
@@ -3105,6 +3189,7 @@ int main(int argc, char **argv)
         rules_tick(now, session);
         phase(PHASE_LINK);
         const int sleep_ms = sync_engine_step(&g_engine, 500);
+        g_link_up = sync_engine_online(&g_engine);
         orders_done_save();
         phase(PHASE_ICON);
         if (g_module_on) publish_playing_icon();
