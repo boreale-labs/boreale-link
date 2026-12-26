@@ -207,6 +207,19 @@ order3 limit_uniform 90
 check "a limit with the rules off" "$WORK/topics" "$S3.*\"uniform_min\":90,.*\"budget_min\":0"
 order3 week_budget 1000
 check "a weekly limit turned on again starts from that week" "$RULES" '"active":true,"nominal":\[90,90,90,90,90,90,90\]'
+# Extra time while the pauses hold today below the parent's 90 min (blocks of
+# 30 min, the first from the 10 min played: 40): counted from the parent's
+# limit, not from the end of the block.
+printf 'console alarm_only 1\n' >&5
+order3 break_interval 30
+check "the pauses hold today at the end of the block" "$WORK/topics" "$S3.*\"limit_today_min\":40,"
+printf 'console spent 2520\n' >&5
+order3 add_bonus_time 15
+check "played past it, extra time: today follows the next block" "$WORK/topics" "$S3.*\"limit_today_min\":72,"
+order3 add_bonus_time 20
+check "extra time a second time" "$WORK/topics" "^boreale/$ID3/playguard/event 0 .*\"event_type\":\"command_applied\",\"entity\":\"add_bonus_time\",\"payload\":\"20\""
+order3 break_interval 0
+check "without the pauses, the parent's limit and both extra times" "$WORK/topics" "$S3.*\"limit_today_min\":125,"
 printf 'crash\n' >&5
 exec 5>&-
 

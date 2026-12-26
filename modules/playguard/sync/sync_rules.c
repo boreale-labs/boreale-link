@@ -321,6 +321,11 @@ void sync_rules_held(SyncRulesState *s, const SyncRules *r, const uint16_t held[
         if (mask & (1u << d)) s->written[d] = r->active && held[d] < r->nominal[d] ? held[d] : SYNC_RULES_NONE;
 }
 
+bool sync_rules_holds(const SyncRules *r, const SyncRulesState *s, int wd, uint16_t console)
+{
+    return r->valid && r->active && wd >= 0 && wd < 7 && s->written[wd] != SYNC_RULES_NONE && console == s->written[wd];
+}
+
 void sync_rules_wrote(SyncRulesState *s, const SyncRules *r, const SyncRulesPlan *p)
 {
     for (int d = 0; d < 7; d++) {

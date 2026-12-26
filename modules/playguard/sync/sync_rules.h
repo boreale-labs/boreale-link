@@ -170,6 +170,9 @@ void sync_rules_wrote(SyncRulesState *s, const SyncRules *r, const SyncRulesPlan
 // The parent's days of `mask` were written as `held`: below what they gave,
 // the rules' doing, so raised again when these allow it; else the parent's own.
 void sync_rules_held(SyncRulesState *s, const SyncRules *r, const uint16_t held[7], uint8_t mask);
+// Whether the limit weekday `wd` has on the console is the rules' doing: the
+// parent's own is then the nominal week's.
+bool sync_rules_holds(const SyncRules *r, const SyncRulesState *s, int wd, uint16_t console);
 
 #ifdef __cplusplus
 }
