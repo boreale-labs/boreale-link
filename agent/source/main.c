@@ -1953,6 +1953,20 @@ static bool checks_versions(BlTls *tls, int64_t now)
     return true;
 }
 
+// The time server's last answer and bl_now_ms when it came, under g_lock.
+static int64_t  g_true_posix;   // 0: none since the start
+static uint64_t g_true_ms;
+
+// The clock tells the time server's time. A sleep the ticker did not count
+// makes it false until the next check, never wrongly true.
+static bool clock_is_right(int64_t posix)
+{
+    mutexLock(&g_lock);
+    const int64_t at = g_true_posix ? g_true_posix + (int64_t)((bl_now_ms() - g_true_ms) / 1000) : 0;
+    mutexUnlock(&g_lock);
+    return at && posix > at - 120 && posix < at + 120;
+}
+
 // The console's clocks against the time server: the network clock (what the
 // play timer counts on) and the user clock, each in seconds ahead of it.
 static bool checks_clock(const BlAgentConf *conf, int64_t now)
@@ -1997,6 +2011,8 @@ static bool checks_clock(const BlAgentConf *conf, int64_t now)
     snprintf(l.clock_server, sizeof(l.clock_server), "%s", conf->ntp_server);
     mutexLock(&g_lock);
     g_latest = l;
+    g_true_posix = (int64_t)server;
+    g_true_ms = received;
     mutexUnlock(&g_lock);
     latest_save(&l);
     return net_ok || user_ok;   // neither: nothing was learned, try again later
@@ -2288,6 +2304,10 @@ static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample,
     in->date = date;
     in->spent_ok = R_SUCCEEDED(sample->session_rc) && R_SUCCEEDED(sample->spent_rc);
     in->spent_s = (uint32_t)(sample->spent_ns / 1000000000ULL);
+    u64 posix = 0;
+    LocalTime lt;
+    const bool clock_ok = time_local_now(&posix, &lt);
+    if (clock_ok) in->day_s = lt.hour * 3600u + lt.minute * 60u + lt.second + 1u;   // never 0, which is "not known"
     // Extra time given today stays on top of the rules (it is put back at midnight).
     if (date[0] && in->weekday >= 0 && g_records.extra_weekday == in->weekday && !strcmp(g_records.extra_date, date) &&
         g_records.extra_base != PT_DAY_NOLIMIT && g_records.extra_value > g_records.extra_base)
@@ -2300,7 +2320,11 @@ static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample,
             sync_week_ledger_parse(&g_ledger, m ? g_text : "", m);
             g_ledger_read = true;
         }
-        if (in->spent_ok && date[0]) {
+        if (clock_ok && date[0] && clock_is_right((int64_t)posix) && sync_week_ledger_forget_after(&g_ledger, date)) {
+            ALOG(BL_LOG_INFO, "week", "ledger: days after %s forgotten, noted while the clock was ahead", date);
+            ledger_save(now);
+        }
+        if (in->spent_ok && date[0] && !sync_rules_spent_of_yesterday(in)) {
             const SyncWeekNote note = sync_week_ledger_note(&g_ledger, date, in->spent_s);
             if (note != SyncWeekNote_Same) {
                 g_ledger_dirty = true;
@@ -2327,11 +2351,7 @@ static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample,
     // (1458): else it would stop the game at each pause, or say nothing. The
     // user clock, which keeps going while the console sleeps, tells a pause.
     in->breaks_ok = console_ok && pt->alarm_only && pt->alarm_disabled_valid && !pt->alarm_disabled;
-    if (in->breaks_ok) {
-        u64 posix = 0;
-        LocalTime lt;
-        if (time_local_now(&posix, &lt)) in->at_s = posix;
-    }
+    if (in->breaks_ok && clock_ok) in->at_s = posix;
 }
 
 // ---- the limits an order gives, while the rules are on (sync_exec's take_days) ----

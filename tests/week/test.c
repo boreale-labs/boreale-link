@@ -53,6 +53,30 @@ static void test_ledger_parse_and_write(void)
     CHECK(sync_week_ledger_write(&l, out, sizeof(out)) && strstr(out, "extra=1\n") && strstr(out, "2026-11-30=abc\n"));
 }
 
+// The clock was far ahead for a while: once it is known to be right, the days
+// it noted go, and the week counts from today again.
+static void test_ledger_clock_was_ahead(void)
+{
+    SyncWeekLedger l;
+    ledger(&l, "schema=1\n2026-11-30=3600\n2031-05-06=18000\n");
+    SyncWeekInput in;
+    memset(&in, 0, sizeof(in));
+    static const uint16_t nominal[7] = { 60, 60, 60, 60, 60, 60, 60 };
+    in.budget_min = 300;
+    in.nominal = nominal;
+    in.first_day = 1;
+    in.today = "2026-12-01";
+    in.ledger = &l;
+    SyncWeekPlan p;
+    sync_week_plan(&in, &p);
+    CHECK(p.clock_back && p.exhausted);   // held to 2031's week
+    CHECK(!sync_week_ledger_forget_after(&l, "") && l.n == 2);
+    CHECK(sync_week_ledger_forget_after(&l, "2026-12-01") && l.n == 1);
+    CHECK(!sync_week_ledger_forget_after(&l, "2026-12-01"));
+    sync_week_plan(&in, &p);
+    CHECK(!p.clock_back && !p.exhausted && p.left_min == 240);
+}
+
 static void test_ledger_newer_schema(void)
 {
     SyncWeekLedger l;
@@ -275,6 +299,7 @@ int main(void)
     test_dates();
     test_ledger_parse_and_write();
     test_ledger_newer_schema();
+    test_ledger_clock_was_ahead();
     test_ledger_note();
     test_week_begins();
     test_today_is_fixed_by_the_morning();

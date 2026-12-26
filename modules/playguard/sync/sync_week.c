@@ -123,6 +123,14 @@ SyncWeekNote sync_week_ledger_note(SyncWeekLedger *l, const char *date, uint32_t
     return SyncWeekNote_NewDate;
 }
 
+bool sync_week_ledger_forget_after(SyncWeekLedger *l, const char *today)
+{
+    if (!sync_week_date_valid(today)) return false;
+    const size_t n = l->n;
+    while (l->n && strcmp(l->days[l->n - 1].date, today) > 0) l->n--;   // sorted
+    return l->n != n;
+}
+
 uint32_t sync_week_ledger_seconds(const SyncWeekLedger *l, const char *date)
 {
     if (!l || !date) return 0;
