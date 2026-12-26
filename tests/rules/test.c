@@ -604,6 +604,9 @@ static void test_order_kept_by_the_rules(void)
     sync_rules_held(&s, &back, eff, 0x0E);
     CHECK(s.written[1] == 90 && s.written[2] == 90 && s.written[0] == NO);
     CHECK(!plan(&back, &s, console, true, eff).write);
+    // A day held below the parent's week is the rules'; any other limit is not.
+    CHECK(sync_rules_holds(&back, &s, 1, 90) && !sync_rules_holds(&back, &s, 1, 60) && !sync_rules_holds(&back, &s, 0, 90));
+    CHECK(!sync_rules_holds(&back, &s, -1, 90) && !sync_rules_holds(&back, &s, 0, NO));
     // The budget goes up: the day comes back to what the order gave.
     back.week_budget_min = 3000;
     sync_rules_effective(&back, &in, NULL, eff);

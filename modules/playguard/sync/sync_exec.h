@@ -66,6 +66,11 @@ typedef struct {
     // back. NULL (both): a write that is no parent's (the rules' own).
     bool (*take_days)(void *ctx, uint16_t days[7], uint8_t mask);
     void (*days_done)(void *ctx, bool written);
+    // While the local rules hold today below what the parent set (`console`:
+    // the limit it has now), the parent's limit in *limit: extra time is
+    // counted from it, not from the end of a block of play. False: today's
+    // limit is nobody's but the parent's. NULL: always so.
+    bool (*parent_today)(void *ctx, uint16_t console, uint16_t *limit);
 } SyncExecCtx;
 
 typedef enum {

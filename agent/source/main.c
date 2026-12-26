@@ -1191,6 +1191,7 @@ static bool save_records_first(void *ctx, const SyncRecords *r)
 
 static bool take_days(void *ctx, uint16_t days[7], uint8_t mask);
 static void days_done(void *ctx, bool written);
+static bool parent_today(void *ctx, uint16_t console, uint16_t *limit);
 
 // Carries `in` out on the console. `order`: from the broker, so under
 // sync.conf's remote_timer_writes, and the limits it gives are the parent's
@@ -1211,6 +1212,7 @@ static void exec_with(const SyncIntent *in, bool order, SyncOutcome *out)
     ctx.save_records = save_records_first;
     ctx.take_days = order ? take_days : NULL;
     ctx.days_done = order ? days_done : NULL;
+    ctx.parent_today = order ? parent_today : NULL;
     core_set_read_only(!may_write());
     const char *was = phase("an order (pctl)");
     const uint64_t t0 = bl_now_ms();
@@ -2353,6 +2355,23 @@ static bool take_days(void *ctx, uint16_t days[7], uint8_t mask)
     memcpy(g_taken_held, days, sizeof(g_taken_held));
     ALOG(BL_LOG_DEBUG, "rules", "order's days (mask 0x%x) kept as the parent's week, held at %d,%d,%d,%d,%d,%d,%d", (unsigned)mask,
          (int)days[0], (int)days[1], (int)days[2], (int)days[3], (int)days[4], (int)days[5], (int)days[6]);
+    return true;
+}
+
+static bool parent_today(void *ctx, uint16_t console, uint16_t *limit)
+{
+    (void)ctx;
+    char today[11];
+    int wd = -1;
+    today_text(today, &wd);
+    if (!RULES_JSON[0]) return false;
+    rules_state_load();
+    SyncRules r;
+    const size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
+    sync_rules_parse(&r, g_text, n);
+    if (!sync_rules_holds(&r, &g_rules_state, wd, console)) return false;
+    *limit = r.nominal[wd];
+    ALOG(BL_LOG_DEBUG, "rules", "today is held at %d min by the rules: the parent's limit is %d", (int)console, (int)*limit);
     return true;
 }
 
