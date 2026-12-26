@@ -3,7 +3,8 @@
 // additive one (extra time, a press) that waited longer than its delay is
 // not carried out, is cleared on the broker and is reported as expired; a
 // live one, a setting and a plain-text one are not touched; the delay and the
-// console's clock tolerance hold.
+// console's clock tolerance hold. An order done whose clearing was lost with
+// the connection is not carried out a second time.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include "check.h"
 #include <stdio.h>
@@ -76,6 +77,10 @@ static struct {
     int      orders;
     char     entity[SYNC_ENTITY_MAX], payload[SYNC_PAYLOAD_MAX];
     bool     retained;
+    bool     loses_wifi;  // the connection dies, unnoticed, while the order is carried out
+    bool     later;       // the order is taken, its outcome told later (id)
+    uint32_t id;
+    bool     closes;      // the broker closes while the order is carried out
 } host;
 
 static int state_ts;   // > 0: the state document is {"ts":<state_ts++>,...}; its moving fields are only the clock's
@@ -91,11 +96,15 @@ static size_t h_state(void *ctx, char *out, size_t cap)
 static bool h_order(void *ctx, uint32_t id, const SyncIntent *in, const char *entity, const char *payload, bool retained,
                     SyncOutcome *out)
 {
-    (void)ctx; (void)id; (void)in;
+    (void)ctx; (void)in;
     host.orders++;
+    host.id = id;
+    if (host.loses_wifi) broker.deaf = true;
+    if (host.closes) broker_drop(true);
     snprintf(host.entity, sizeof(host.entity), "%s", entity);
     snprintf(host.payload, sizeof(host.payload), "%s", payload);
     host.retained = retained;
+    if (host.later) return false;
     out->applied = true;
     return true;
 }
@@ -309,6 +318,132 @@ static void test_heartbeat(void)
     state_ts = 0;
 }
 
+// The connection died without a word: noticed, then made again.
+static void reconnect(void)
+{
+    host.loses_wifi = false;
+    broker_drop(true);
+    broker.deaf = false;
+    now += 120000;
+    turns(4);
+    now += 120000;
+    turns(8);
+}
+
+// The order is carried out, then clearing it on the broker is lost with the
+// connection: it comes back at the next one, and must not be carried out
+// again, only cleared.
+static void test_clear_lost(void)
+{
+    static const char *const ORDERS[][2] = {
+        { SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}" },
+        { SET("add_bonus_time_30"), "PRESS" },   // Home Assistant's own button: no stamp
+        { SET("limit_mon"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"90\"}" },
+    };
+    for (size_t i = 0; i < sizeof(ORDERS) / sizeof(ORDERS[0]); i++) {
+        setup(T0 + 60, 30);
+        start();
+        turns(6);
+        host.loses_wifi = true;
+        retained_order(ORDERS[i][0], ORDERS[i][1]);
+        turns(6);
+        now += 10000;   // limits wait for a pause
+        turns(4);
+        CHECK(host.orders == 1 && !cleared(ORDERS[i][0]));
+        reconnect();
+        CHECK(sync_engine_online(&eng));
+        CHECK(host.orders == 1);
+        CHECK(cleared(ORDERS[i][0]));
+        // The same press later is a new one: live, or kept while the console slept.
+        retained_order(ORDERS[i][0], ORDERS[i][1]);
+        turns(6);
+        now += 10000;
+        turns(4);
+        CHECK(host.orders == 2 && cleared(ORDERS[i][0]));
+        broker_drop(true);
+        retained_order(ORDERS[i][0], ORDERS[i][1]);
+        reconnect();
+        now += 10000;
+        turns(4);
+        CHECK(host.orders == 3 && cleared(ORDERS[i][0]));
+    }
+
+    // Another order for the same entity took its place meanwhile: carried out.
+    setup(T0 + 60, 30);
+    start();
+    turns(6);
+    host.loses_wifi = true;
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
+    turns(6);
+    CHECK(host.orders == 1);
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797050,\"value\":\"45\"}");
+    reconnect();
+    CHECK(host.orders == 2 && cleared(SET("add_bonus_time")));
+
+    // Only the broker's answer was lost, the order was cleared: the same
+    // plain press, much later, is a new one.
+    setup(T0 + 60, 30);
+    start();
+    turns(6);
+    host.loses_wifi = true;
+    retained_order(SET("add_bonus_time_30"), "PRESS");
+    turns(6);
+    broker_publish(SET("add_bonus_time_30"), "", 0, true);
+    reconnect();
+    now += 60000;
+    turns(4);
+    broker_drop(true);
+    retained_order(SET("add_bonus_time_30"), "PRESS");
+    reconnect();
+    CHECK(host.orders == 2 && cleared(SET("add_bonus_time_30")));
+}
+
+// The outcome comes while the console is offline (the console was still being
+// written to when the connection fell).
+static void test_done_offline(void)
+{
+    setup(T0 + 60, 30);
+    start();
+    turns(6);
+    host.later = true;
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
+    turns(6);
+    CHECK(host.orders == 1);
+    broker_drop(true);
+    turns(1);
+    CHECK(!sync_engine_online(&eng));
+    SyncOutcome out;
+    sync_outcome_init(&out);
+    out.applied = true;
+    sync_engine_order_done(&eng, host.id, &out);
+    CHECK(!strcmp(eng.status.last_result, "add_bonus_time: applied"));
+    host.later = false;
+    reconnect();
+    CHECK(host.orders == 1 && cleared(SET("add_bonus_time")));
+}
+
+// The loss is noticed while the outcome is told: every order of the group is
+// done all the same.
+static void test_lost_while_told(void)
+{
+    setup(T0 + 60, 30);
+    start();
+    turns(6);
+    host.closes = true;
+    retained_order(SET("limit_mon"), "90");
+    retained_order(SET("limit_tue"), "80");
+    turns(6);
+    now += 10000;
+    turns(4);
+    CHECK(host.orders == 1);
+    CHECK(!strcmp(eng.status.last_result, "limit_mon: applied") || !strcmp(eng.status.last_result, "limit_tue: applied"));
+    host.closes = false;
+    reconnect();
+    now += 10000;
+    turns(4);
+    CHECK(host.orders == 1 && cleared(SET("limit_mon")) && cleared(SET("limit_tue")));
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -318,5 +453,8 @@ int main(void)
     test_delay_and_clock();
     test_live();
     test_heartbeat();
+    test_clear_lost();
+    test_done_offline();
+    test_lost_while_told();
     return CHECK_DONE("engine: order expiry assertions passed");
 }

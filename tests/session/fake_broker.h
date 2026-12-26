@@ -46,6 +46,7 @@ static struct {
     bool     connected;       // a client is connected (CONNECT accepted)
     bool     open;
     bool     answer_pings;
+    bool     deaf;            // what the client writes is lost on the way (a dead Wi-Fi, not noticed yet)
     char     client_id[64], username[64], password[64];
     Message  will;
     bool     has_will;
@@ -353,6 +354,7 @@ static int io_write(void *ctx, const void *buf, size_t len, int timeout_ms)
     (void)ctx;
     (void)timeout_ms;
     if (!broker.open) return -1;
+    if (broker.deaf) return 0;
     REQUIRE(broker.in_len + len <= sizeof(broker.in));
     memcpy(broker.in + broker.in_len, buf, len);
     broker.in_len += len;

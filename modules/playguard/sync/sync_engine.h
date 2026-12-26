@@ -118,6 +118,15 @@ typedef struct {
     bool     bad_envelope;  // its envelope could not be read: refused at the next turn
 } SyncQueued;
 
+// An order done whose clearing the broker has not confirmed (its echo).
+typedef struct {
+    char     entity[SYNC_ENTITY_MAX];   // "": free slot
+    uint32_t hash;        // entity + payload
+    int64_t  ts;          // the sender's stamp, 0 none
+    uint32_t connection;  // the one the clear was last sent on (status.connects)
+    bool     back;        // it came back: to be cleared again
+} SyncDone;
+
 typedef struct {
     SyncConf    conf;
     SyncHost    host;
@@ -146,6 +155,12 @@ typedef struct {
     // Orders already reported as waiting (no new event when the broker
     // resends them): entity + payload hash.
     uint32_t    waiting[SYNC_QUEUE_MAX];
+    // Orders done, until the broker says they are cleared: one that comes back
+    // at the next connection (the clear was lost with the last one) is cleared
+    // again, not carried out again.
+    SyncDone    done[SYNC_QUEUE_MAX];
+    size_t      next_done;       // the slot given up when none is free
+    uint64_t    connected_ms;
 
     // What the console did on its own (sync_watch), published after the state.
     SyncNotice  notices[SYNC_NOTICE_MAX];
