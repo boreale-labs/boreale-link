@@ -76,7 +76,8 @@ boreale-kit's `tests/sysmodule_flow/`).
   `schema` is refused as `invalid`, never guessed at.
 - Puts the usual limit back by itself the day after extra time, as PlayGuard
   does (not while the lower limit would stop the game in progress, on the
-  same weekday a week later). The day after "no more play today", or when
+  same weekday a week later), with or without a broker, and tries again every
+  5 minutes while it cannot. The day after "no more play today", or when
   the usual limit was "no limit", it leaves the question to PlayGuard.
 - Checks, when `agent.conf` asks (both checks are on by default), the newest Atmosphère, hekate,
   sys-patch, firmware, Home Assistant integration and agent, and the console's clocks

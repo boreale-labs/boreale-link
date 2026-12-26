@@ -2526,54 +2526,99 @@ static void reload(bool force)
     }
 }
 
+// The finished days not on the broker yet, from the oldest one on ("" none): a
+// day that ended while the console was offline (or slept) goes out once it is
+// back. The play log tells the last six.
+#define DAY_RETRY_MS (60 * 1000ULL)
+static char     g_final_from[11];
+static uint64_t g_final_tried;
+
+static void publish_finished_days(uint64_t now_ms, const char *today)
+{
+    if (!g_final_from[0]) return;
+    if (!g_conf.publish_activity) {
+        g_final_from[0] = '\0';
+        return;
+    }
+    if (!sync_engine_online(&g_engine) || (g_final_tried && now_ms - g_final_tried < DAY_RETRY_MS)) return;
+    g_final_tried = now_ms;
+    int back = 0;
+    if (!sync_week_date_diff(g_final_from, today, &back) || back < 1) {   // the clock was set back
+        g_final_from[0] = '\0';
+        return;
+    }
+    if (back >= SYNC_WEEK_JOURNAL_DAYS) back = SYNC_WEEK_JOURNAL_DAYS - 1;
+    read_activity(now_ms, true);
+    if (!g_activity_ok) return;
+    const TimeRule *rule = time_console_rule();
+    u64 now = 0;
+    time_local_now(&now, NULL);
+    for (; back >= 1; back--) {
+        // The day as the date it was.
+        char date[11] = "", sub[32];
+        LocalTime t;
+        if (!rule || !rule->to_local(rule->ctx, local_midnight(rule, now, back), &t)) return;
+        date_of(&t, date);
+        const size_t n = final_doc(back, date, g_doc, sizeof(g_doc));
+        snprintf(sub, sizeof(sub), "activity/%s", date);
+        const bool sent = !n || sync_engine_publish(&g_engine, sub, g_doc, n, true) == 0;
+        ALOG(BL_LOG_DEBUG, "day", "finished day %s %s (%u B)", date, sent ? "published" : "not sent: tried again", (unsigned)n);
+        memcpy(g_final_from, date, sizeof(g_final_from));
+        if (!sent) return;
+    }
+    g_final_from[0] = '\0';
+}
+
+// The usual limit after extra time: at the new day, then again now and then
+// while it could not be (all games blocked, a game in progress, the console
+// not read).
+#define EXTRA_RETRY_MS (5 * 60 * 1000ULL)
+static uint64_t g_extra_tried;
+
+static void put_extra_back(uint64_t now_ms, const char *today, int weekday, bool at_once)
+{
+    if (g_records.extra_weekday < 0 || !strcmp(g_records.extra_date, today) || !may_write()) return;
+    if (!at_once && g_extra_tried && now_ms - g_extra_tried < EXTRA_RETRY_MS) return;
+    g_extra_tried = now_ms;
+    SyncExecCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.remote_timer_writes = true;   // putting the usual limit back is not a remote order
+    ctx.weekday = weekday;
+    ctx.today = today;
+    ctx.rec = &g_records;
+    core_set_read_only(false);
+    SyncOutcome out;
+    const char *was = phase("the usual limit put back (pctl)");
+    const bool restored = sync_exec_restore_extra(&ctx, &out);
+    phase(was);
+    if (restored || out.records_changed) {
+        if (out.records_changed) save_records();
+        if (out.applied && out.changed) append_event("restore_extra", "", &out);
+        ALOG(BL_LOG_INFO, "rules", "usual limit put back: %s", out.applied ? "done" : sync_reason_name(out.reason));
+    }
+}
+
 // A new local day: the finished one, and extra time put back (PlayGuard does
-// both itself while it runs).
-static void new_day(bool app_session)
+// both itself while it runs). With or without a broker.
+static void new_day(uint64_t now_ms, bool app_session)
 {
     char today[11];
-    today_text(today, NULL);
-    if (!today[0] || !strcmp(today, g_today)) return;
-    const bool first = !g_today[0];
-    memcpy(g_today, today, sizeof(g_today));
-    ALOG(first ? BL_LOG_DEBUG : BL_LOG_INFO, "day", "%s: %s%s", first ? "first date read" : "new day", today, app_session ? " (PlayGuard handles it)" : "");
+    int weekday = -1;
+    today_text(today, &weekday);
+    if (!today[0]) return;
+    const bool changed = strcmp(today, g_today) != 0;
+    if (changed) {
+        const bool first = !g_today[0];
+        ALOG(first ? BL_LOG_DEBUG : BL_LOG_INFO, "day", "%s: %s%s", first ? "first date read" : "new day", today, app_session ? " (PlayGuard handles it)" : "");
+        if (!first && !app_session && !g_final_from[0]) {
+            memcpy(g_final_from, g_today, sizeof(g_final_from));
+            g_final_tried = 0;
+        }
+        memcpy(g_today, today, sizeof(g_today));
+    }
     if (app_session) return;
-    if (!first && g_conf.publish_activity && sync_engine_online(&g_engine)) {
-        read_activity(bl_now_ms(), true);
-        // Yesterday, as the date it was.
-        char date[11] = "";
-        const TimeRule *rule = time_console_rule();
-        u64 now = 0;
-        time_local_now(&now, NULL);
-        LocalTime t;
-        if (rule && rule->to_local(rule->ctx, local_midnight(rule, now, 1), &t)) date_of(&t, date);
-        if (date[0]) {
-            const size_t n = final_doc(1, date, g_doc, sizeof(g_doc));
-            char sub[32];
-            snprintf(sub, sizeof(sub), "activity/%s", date);
-            if (n) sync_engine_publish(&g_engine, sub, g_doc, n, true);
-            ALOG(BL_LOG_DEBUG, "day", "yesterday %s published (%u B)", date, (unsigned)n);
-        }
-    }
-    if (may_write()) {
-        int weekday = -1;
-        today_text(today, &weekday);
-        SyncExecCtx ctx;
-        memset(&ctx, 0, sizeof(ctx));
-        ctx.remote_timer_writes = true;   // putting the usual limit back is not a remote order
-        ctx.weekday = weekday;
-        ctx.today = today;
-        ctx.rec = &g_records;
-        core_set_read_only(false);
-        SyncOutcome out;
-        const char *was = phase("the usual limit put back (pctl)");
-        const bool restored = sync_exec_restore_extra(&ctx, &out);
-        phase(was);
-        if (restored || out.records_changed) {
-            if (out.records_changed) save_records();
-            if (out.applied && out.changed) append_event("restore_extra", "", &out);
-            ALOG(BL_LOG_INFO, "rules", "usual limit put back: %s", out.applied ? "done" : sync_reason_name(out.reason));
-        }
-    }
+    publish_finished_days(now_ms, today);
+    put_extra_back(now_ms, today, weekday, changed);
 }
 
 static void hand_over(void)
@@ -2921,13 +2966,20 @@ int main(int argc, char **argv)
             }
             phase(PHASE_LINK);
             if (!g_stopped) engine_stop();
-            // The local rules need no broker: with none set, they still run.
+            // PlayGuard's sessions, the new day and the local rules need no
+            // broker: with none set, they still run.
+            if (g_module_on && !g_stopped) {
+                phase("the new day");
+                new_day(now, session);
+                phase(PHASE_HANDOVER);
+                hand_over();
+            }
+            relay_pump();   // the homebrews are told that the link is off
             rules_tick(now, session);
             publish_status();
             phase("waiting (link off)");
             svcSleepThread(1000000000ULL);
-            // Requests still come (reload, a new session); results have
-            // nowhere to go and wait.
+            // A reload asked while PlayGuard's module is off (hand_over takes the others).
             mutexLock(&g_lock);
             if (g_shared.want_reload) {
                 g_shared.want_reload = false;
@@ -2947,7 +2999,7 @@ int main(int argc, char **argv)
         if (!g_engine_on) engine_start();
         if (g_module_on) {
             phase("the new day");
-            new_day(session);
+            new_day(now, session);
             phase(PHASE_HANDOVER);
             hand_over();
         }

@@ -166,6 +166,50 @@ printf 'crash\n' >&4
 wait "$AGENT2" 2>/dev/null || true
 exec 4>&-
 
+# Without the broker (its own one, on the next port), while the rest goes on:
+# extra time given yesterday is put back and PlayGuard's sessions are seen with
+# the link off; a day that ends while the broker is away is published after.
+offline_checks() {
+    local id=d4e5f6a7 port=$((PORT + 1)) noon=1781092800 broker agent   # 2026-06-10 12:00 UTC, a Wednesday
+    local sd="$WORK/console4/sdmc:" out="$WORK/agent4.out"
+    mkdir -p "$sd/config/boreale/apps" "$sd/switch" "$sd/config/playguard/nand/sysmmc/sync"
+    cp "$SD/config/boreale/apps/playguard.conf" "$sd/config/boreale/apps/"
+    : > "$sd/switch/PlayGuard.nro"
+    sed "s/^console_id=.*/console_id=$id/; s/^port=.*/port=$port/; s/^enabled=.*/enabled=0/" "$SD/config/boreale/link.conf" > "$sd/config/boreale/link.conf"
+    cp "$SD/config/boreale/agent.conf" "$sd/config/boreale/"
+    cp "$SD/config/playguard/sync.conf" "$sd/config/playguard/"
+    printf 'schema=1\nread_only=0\nfirmware=22.0.0\nextra_weekday=2\nextra_date=2026-06-09\nextra_base=60\nextra_value=90\n' \
+        > "$sd/config/playguard/nand/sysmmc/sync/nro_state.txt"
+    printf 'clock %s\nlimits 60 60 90 60 60 60 60\nspent 600\n' "$noon" > "$WORK/console4.init"
+    sed "s/^listener .*/listener $port 127.0.0.1/" "$WORK/mosquitto.conf" > "$WORK/mosquitto4.conf"
+    "$WORK/mosq" -c "$WORK/mosquitto4.conf" > "$WORK/mosquitto4.log" 2>&1 & broker=$!
+    mkfifo "$WORK/in4"
+    exec 6<>"$WORK/in4"
+    "$BIN" "$WORK/console4" "$WORK/console4.init" < "$WORK/in4" > "$out" 2>&1 & agent=$!
+    trap 'kill "$broker" "$agent" 2>/dev/null' EXIT
+    check "with the link off, an agent starts" "$out" '^READY$'
+    printf 'pg open 1.4.0\n' >&6
+    check "PlayGuard's session is seen" "$sd/config/boreale/agent.log" 'PlayGuard opened' 30
+    sed -i 's/^enabled=.*/enabled=1/' "$sd/config/boreale/link.conf"
+    printf 'pg close\n' >&6
+    sleep 3
+    printf 'console\n' >&6
+    check "the day after extra time, the usual limit is back" "$out" '^OK limits 60 60 60 60 60 60 60 '
+    mosquitto_sub -p "$port" -t "boreale/$id/#" -F '%t %r %p' -W 40 > "$WORK/topics4" 2>&1 &
+    check "the link turned on is taken when PlayGuard closes" "$WORK/topics4" "^boreale/$id/availability [01] online"
+    kill "$broker"
+    wait "$broker" 2>/dev/null
+    printf 'console clock %s\n' $((noon + 86400)) >&6
+    sleep 3
+    "$WORK/mosq" -c "$WORK/mosquitto4.conf" > "$WORK/mosquitto4.log" 2>&1 & broker=$!
+    sleep 0.5
+    mosquitto_sub -p "$port" -t "boreale/$id/#" -F '%t %r %p' -W 40 > "$WORK/topics4b" 2>&1 &
+    check "a day that ended without the broker is published after" "$WORK/topics4b" \
+        "^boreale/$id/playguard/activity/2026-06-10 [01] .*\"final\":true" 30
+}
+( FAILED=0; offline_checks; exit "$FAILED" ) > "$WORK/offline.out" 2>&1 &
+OFFLINE=$!
+
 # Limits ordered while PlayGuard's rules are on (rules.json: a week of 60 min
 # a day, a weekly limit). `week_budget` makes the agent read its rules at once,
 # in place of the minute it would wait.
@@ -222,6 +266,9 @@ order3 break_interval 0
 check "without the pauses, the parent's limit and both extra times" "$WORK/topics" "$S3.*\"limit_today_min\":125,"
 printf 'crash\n' >&5
 exec 5>&-
+
+wait "$OFFLINE" || FAILED=1
+cat "$WORK/offline.out"
 
 # The journal at its most detailed, over both runs: neither the broker's address nor either id.
 cat "$SD"/config/boreale/agent.log* > "$WORK/journal"
