@@ -10,6 +10,21 @@
 #include "bl_kv.h"
 #include "mqtt_packet.h"
 
+static void test_json_cut_name(void)
+{
+    char buf[64];
+    BlJson j;
+    static const struct { const char *in, *out; } CASES[] = {
+        { "caf\xC3\xA9", "\"caf\xC3\xA9\"" }, { "caf\xC3", "\"caf\"" }, { "\xE3\x82", "\"\"" },
+        { "a\xE3\x82\xAB", "\"a\xE3\x82\xAB\"" }, { "a\xF0\x9F\x8E", "\"a\"" }, { "", "\"\"" },
+    };
+    for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); i++) {
+        bl_json_init(&j, buf, sizeof(buf));
+        bl_json_str(&j, CASES[i].in);
+        CHECK(!strncmp(buf, CASES[i].out, strlen(CASES[i].out)));
+    }
+}
+
 static void test_json(void)
 {
     char buf[256];
@@ -507,6 +522,7 @@ static void test_kv_schema(void)
 int main(void)
 {
     test_json();
+    test_json_cut_name();
     test_connect_encoding();
     test_publish_roundtrip();
     test_remaining_length();

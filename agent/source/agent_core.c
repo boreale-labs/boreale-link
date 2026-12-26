@@ -302,7 +302,7 @@ void agent_nro_parse(AgentNroState *n, const char *text, size_t len)
 {
     memset(n, 0, sizeof(*n));
     sync_records_clear(&n->records);
-    if (!text) return;
+    if (!text || bl_kv_schema(text, len) != SYNC_RECORDS_SCHEMA) return;   // absent, or a newer PlayGuard's: nothing allowed
     n->known = true;
     // Unknown until the file says otherwise: a file without the keys (an
     // older PlayGuard) never allows a write.

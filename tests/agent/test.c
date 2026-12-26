@@ -221,6 +221,28 @@ static void test_leaving_ends(void)
     CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_Resume, &c) == 0 && !agent_relay_leaving(&r, 600001));
 }
 
+// agent_state.txt: its schema, a newer one left as it is, unknown keys kept.
+static void test_records_file(void)
+{
+    static SyncRecordsFile f;
+    SyncRecords r;
+    char out[768];
+    static const char OLD[] = "extra_weekday=4\nextra_date=2026-10-08\nextra_base=90\nextra_value=120\nlater=a b\n";
+    sync_records_file_parse(&f, &r, OLD, sizeof(OLD) - 1);
+    CHECK(r.extra_weekday == 4 && r.extra_value == 120);
+    size_t n = sync_records_file_write(&f, &r, out, sizeof(out));
+    CHECK(n && !strncmp(out, "schema=1\n", 9) && strstr(out, "extra_value=120\n") && strstr(out, "later=a b\n"));
+    static const char NEWER[] = "schema=2\nextra_weekday=4\nextra_date=2026-10-08\nread_only=0\nfirmware=23.0.1\n";
+    sync_records_file_parse(&f, &r, NEWER, sizeof(NEWER) - 1);
+    CHECK(r.extra_weekday == -1 && sync_records_file_write(&f, &r, out, sizeof(out)) == 0);
+    // PlayGuard's nro_state.txt, newer: nothing is allowed.
+    static AgentNroState nro;
+    agent_nro_parse(&nro, NEWER, sizeof(NEWER) - 1);
+    CHECK(!nro.known && !agent_may_write(&nro, "23.0.1") && nro.records.extra_weekday == -1);
+    sync_records_file_parse(&f, &r, "", 0);
+    CHECK(r.extra_weekday == -1 && sync_records_file_write(&f, &r, out, sizeof(out)) > 0);
+}
+
 static uint32_t relay_publish(AgentRelay *r, int *slot, const char *sub, const char *payload)
 {
     char b[128];
@@ -299,6 +321,7 @@ int main(void)
     test_pushed_documents();
     test_relay();
     test_leaving_ends();
+    test_records_file();
     test_unsent();
     return CHECK_DONE("agent: ok");
 }

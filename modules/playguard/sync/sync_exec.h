@@ -13,6 +13,7 @@
 #pragma once
 
 #include "../core/pctl_ops.h"
+#include "bl_kv.h"
 #include "sync_apply.h"
 
 #ifdef __cplusplus
@@ -36,7 +37,17 @@ typedef struct {
 void sync_records_clear(SyncRecords *r);
 // Flat "key=value" form (sync/agent_state.txt, sync/nro_state.txt).
 size_t sync_records_write(const SyncRecords *r, char *out, size_t cap);
-void   sync_records_parse(SyncRecords *r, const char *text, size_t len);
+void   sync_records_parse(SyncRecords *r, const char *text, size_t len);   // nothing from a newer schema
+
+// A file of its own for them (sync/agent_state.txt): `schema` and the keys it
+// does not know kept. `f` must not move once read: `file.kept` points into it.
+#define SYNC_RECORDS_SCHEMA 1u
+typedef struct {
+    BlKvFile file;
+    char     kept[256];
+} SyncRecordsFile;
+void   sync_records_file_parse(SyncRecordsFile *f, SyncRecords *r, const char *text, size_t len);
+size_t sync_records_file_write(const SyncRecordsFile *f, const SyncRecords *r, char *out, size_t cap);   // 0: a newer file, left as it is
 
 typedef struct {
     bool         remote_timer_writes;

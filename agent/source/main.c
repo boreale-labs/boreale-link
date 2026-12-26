@@ -669,10 +669,12 @@ static void module_refresh(void)
     ALOG(BL_LOG_INFO, "agent", "PlayGuard's module is %s", on ? "on" : "off");
 }
 
+static SyncRecordsFile g_records_file;   // agent_state.txt as read
+
 static void save_records(void)
 {
-    char out[512];
-    const size_t n = sync_records_write(&g_records, out, sizeof(out));
+    char out[768];
+    const size_t n = sync_records_file_write(&g_records_file, &g_records, out, sizeof(out));
     if (n) write_file(AGENT_STATE, out, n);
     ALOG(BL_LOG_DEBUG, "records", "saved (%u B)", (unsigned)n);
     mutexLock(&g_lock);
@@ -687,13 +689,13 @@ static void load_records(void)
     const size_t n = read_file(NRO_STATE, g_text, sizeof(g_text));
     agent_nro_parse(&g_nro, n ? g_text : NULL, n);
     g_nro_mtime = mtime_of(NRO_STATE);
-    sync_records_clear(&g_records);
+    // Read in any case: its schema and the keys it does not know are kept.
+    const size_t m = read_file(AGENT_STATE, g_text, sizeof(g_text));
+    sync_records_file_parse(&g_records_file, &g_records, m ? g_text : "", m);
     if (g_nro.known && g_nro_mtime >= mtime_of(AGENT_STATE)) {
         g_records = g_nro.records;
         ALOG(BL_LOG_DEBUG, "records", "taken from PlayGuard's nro_state.txt (%u B)", (unsigned)n);
     } else {
-        const size_t m = read_file(AGENT_STATE, g_text, sizeof(g_text));
-        if (m) sync_records_parse(&g_records, g_text, m);
         ALOG(BL_LOG_DEBUG, "records", "taken from agent_state.txt (%u B)%s", (unsigned)m, g_nro.known ? ", older than the agent's" : "");
     }
     mutexLock(&g_lock);
@@ -1169,11 +1171,15 @@ static void append_event(const char *entity, const char *payload, const SyncOutc
 {
     // One line per order the agent carried out itself, for PlayGuard's
     // history: tab-separated (agent_events.log, docs/sync-protocol.md).
-    char line[400];
+    char line[400], shown[SYNC_PAYLOAD_MAX];
+    // A profile's name may hold any character: a tab or a line break would break the line.
+    snprintf(shown, sizeof(shown), "%s", payload);
+    for (char *p = shown; *p; p++)
+        if ((unsigned char)*p < 0x20) *p = ' ';
     u64 now = 0;
     time_local_now(&now, NULL);
     int at = snprintf(line, sizeof(line), "%llu\t%s\t%s\t%d\t%s\t%d\t%d\t%s\t", (unsigned long long)now, entity,
-                      payload, o->applied ? 1 : 0, sync_reason_name(o->reason), (int)o->change, o->n,
+                      shown, o->applied ? 1 : 0, sync_reason_name(o->reason), (int)o->change, o->n,
                       o->source ? o->source : "remote");
     for (int i = 0; i < o->n && at > 0 && at < (int)sizeof(line); i++)
         at += snprintf(line + at, sizeof(line) - (size_t)at, i ? ",%d" : "%d", o->before[i]);
@@ -1194,8 +1200,8 @@ static void append_event(const char *entity, const char *payload, const SyncOutc
 static bool save_records_first(void *ctx, const SyncRecords *r)
 {
     (void)ctx;
-    char out[512];
-    const size_t n = sync_records_write(r, out, sizeof(out));
+    char out[768];
+    const size_t n = sync_records_file_write(&g_records_file, r, out, sizeof(out));
     return n && write_file(AGENT_STATE, out, n);
 }
 
@@ -1894,7 +1900,7 @@ static bool latest_firmware(BlTls *tls, const char *known, char *version, size_t
         snprintf(version, cap, "%s", known);
         return true;
     }
-    if (!got || r.status != 200) {
+    if (!got || r.status != 200 || r.error[0]) {   // a table cut short would tell an older version
         ALOG(check_warn(BL_LOG_DEBUG), "check", "firmware: switchbrew (%.64s, status %d)", r.error[0] ? r.error : "not 200", (int)r.status);
         return false;
     }
@@ -2555,7 +2561,12 @@ static void reload(bool force)
     if (!s_sd_mounted) {   // not there at boot: tried again here
         if (!wait_for_sd(1)) return;
         make_dirs();
-        force = true;
+        load_conf();
+        load_records();
+        seen_load();
+        module_refresh();
+        if (g_engine_on) sync_engine_reconfigure(&g_engine, &g_conf);
+        return;
     }
     const bool conf_changed = force || mtime_of(CONF_PATH) != g_conf_mtime || mtime_of(LINK_PATH) != g_link_mtime;
     const SyncConf before = g_conf;

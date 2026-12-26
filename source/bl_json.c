@@ -80,8 +80,21 @@ void bl_json_obj_end(BlJson *j) { close_(j, '}'); }
 void bl_json_arr(BlJson *j) { open_(j, '['); }
 void bl_json_arr_end(BlJson *j) { close_(j, ']'); }
 
+// Without the UTF-8 character a fixed-size copy may have cut at the end: one
+// such name makes the whole document unreadable for a strict reader.
+static size_t whole_utf8(const char *s, size_t n)
+{
+    size_t back = 0;
+    while (back < 3 && back < n && ((unsigned char)s[n - 1 - back] & 0xC0) == 0x80) back++;
+    if (back == n) return n;
+    const unsigned char lead = (unsigned char)s[n - 1 - back];
+    const size_t want = lead >= 0xF0 ? 3 : lead >= 0xE0 ? 2 : lead >= 0xC0 ? 1 : 0;
+    return want > back ? n - back - 1 : n;
+}
+
 static void escaped(BlJson *j, const char *s, size_t n)
 {
+    n = whole_utf8(s, n);
     putc_(j, '"');
     for (size_t i = 0; i < n; i++) {
         const unsigned char c = (unsigned char)s[i];

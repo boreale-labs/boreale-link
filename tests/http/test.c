@@ -112,6 +112,19 @@ static void test_redirect(void)
     }
 }
 
+// Closed before the length it told: said, whatever was read.
+static void test_body_cut(void)
+{
+    const char *a = "HTTP/1.0 200 OK\r\nContent-Length: 20\r\n\r\n0123456789";
+    Fake f = { a, strlen(a), 80, 0, false, false, "", false, 0, 0, 0, 0 };
+    Body b = { "", 0, 0, 0 };
+    BlHttpResult r;
+    CHECK(bl_http_get(io_of(&f), "x.org", 443, "/", NULL, 5000, on_body, &b, 0, &r) && r.body_bytes == 10 && r.error[0]);
+    const char *whole = "HTTP/1.0 200 OK\r\nContent-Length: 10\r\n\r\n0123456789";
+    Fake g = { whole, strlen(whole), 80, 0, false, false, "", false, 0, 0, 0, 0 };
+    CHECK(bl_http_get(io_of(&g), "x.org", 443, "/", NULL, 5000, on_body, &b, 0, &r) && r.body_bytes == 10 && !r.error[0]);
+}
+
 static void test_body(void)
 {
     const char *a = "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\nline one\n| [[23.0.1]]\n";
@@ -272,6 +285,7 @@ int main(void)
 {
     test_redirect();
     test_body();
+    test_body_cut();
     test_errors();
     test_retry();
     test_conditional();
