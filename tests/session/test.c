@@ -26,6 +26,7 @@ static struct {
     size_t   got;                 // messages handed over
     char     got_topic[160], got_payload[256];
     bool     got_retain;
+    bool     sleep_on_message;    // the console's clock jumps, then the handler publishes
 } host;
 
 static int h_subscribe(void *ctx)
@@ -63,6 +64,11 @@ static void on_message(void *user, const MqttPublish *m)
     snprintf(host.got_topic, sizeof(host.got_topic), "%.*s", (int)m->topic_len, m->topic);
     snprintf(host.got_payload, sizeof(host.got_payload), "%.*s", (int)m->payload_len, (const char *)m->payload);
     host.got_retain = m->retain;
+    if (host.sleep_on_message) {
+        host.sleep_on_message = false;
+        host.posix += 3600;
+        CHECK(bl_session_publish(&session, "answer", "x", 1, false) < 0);
+    }
 }
 
 static BlSessionConf conf;
@@ -339,6 +345,24 @@ static void test_publish_stream(void)
     CHECK(bl_session_publish_stream(&session, "icon/3", 10, true, read_piece, &none, buf, sizeof(buf)) < 0 && none.at == 0);
 }
 
+// The handler of a message publishes, and that publish finds the connection
+// gone (the console slept): the rest of what was received goes with it.
+static void test_closed_by_handler(void)
+{
+    setup(0);
+    host.posix = 1764797000;
+    turns(1);
+    CHECK(bl_session_online(&session));
+    host.sleep_on_message = true;
+    broker_publish("home/c1/optional", "one", 3, false);
+    broker_publish("home/c1/optional", "two", 3, false);
+    turns(1);
+    CHECK(host.got == 1 && !strcmp(host.got_payload, "one"));
+    CHECK(!bl_session_online(&session) && session.mqtt.rx_len == 0);
+    turns(1);
+    CHECK(bl_session_online(&session) && host.losts == 1);
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -351,5 +375,6 @@ int main(void)
     test_woke();
     test_kicked();
     test_publish_stream();
+    test_closed_by_handler();
     return CHECK_DONE("session: all tests passed");
 }
