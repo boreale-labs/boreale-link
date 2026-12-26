@@ -66,7 +66,8 @@ make test   # host tests, with the address and undefined-behaviour sanitizers
 [`docs/reference.md`](docs/reference.md) lists every module and file, the
 shared `config/boreale/` files with their `schema` rules, the agent's checks and
 journal, and the tests. [`agent/README.md`](agent/README.md) covers the agent
-sysmodule. [`docs/compatibility.md`](docs/compatibility.md) says which releases of the
+sysmodule. The console probe that was built here is now
+[boreale-probe](https://github.com/boreale-labs/boreale-probe). [`docs/compatibility.md`](docs/compatibility.md) says which releases of the
 agent, the apps and the Home Assistant integration work together.
 
 ## Contributing

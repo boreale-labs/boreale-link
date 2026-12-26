@@ -1,10 +1,9 @@
 name: agent-release
 
-# A release of this library carries the agent and the console probe:
-# boreale-link.zip (the SD card's layout, unzipped at its root), boreale-link.nsp,
-# boreale-link.json (the manifest the homebrews read), boreale-probe.nro,
-# boreale-probe-switch2.nro, boreale-probe.json (the probe's manifest) and
-# SHA256SUMS.txt. They are built as ci.yml builds them (components.yml).
+# A release of this library carries the agent: boreale-link.zip (the SD card's
+# layout, unzipped at its root), boreale-link.nsp, boreale-link.json (the manifest
+# the homebrews read) and SHA256SUMS.txt. They are built as ci.yml builds them
+# (components.yml). The console probe has its own repository, boreale-probe.
 #
 # release-please.yml calls it with the tag it made. The release is a pre-release
 # until its files are attached, then it is published: releases/latest never
@@ -12,8 +11,7 @@ name: agent-release
 #
 # By hand (Run workflow): with a tag, builds and attaches the files of that
 # release again (a failed run); without one, a dry run on the chosen branch:
-# everything is built and checked, nothing is published. A tag from before
-# 0.4.0 has no probe and keeps the files it was published with.
+# everything is built and checked, nothing is published.
 on:
   workflow_call:
     inputs:
@@ -43,7 +41,7 @@ jobs:
     timeout-minutes: 5
     env:
       LABEL: ${{ needs.build.outputs.label }}
-      PROBE_VERSION: ${{ needs.build.outputs.version }}
+      AGENT_VERSION: ${{ needs.build.outputs.version }}
       COMMIT: ${{ needs.build.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -54,30 +52,13 @@ jobs:
         with:
           name: boreale-link-${{ env.LABEL }}-agent
           path: dist
-      # Both consoles' .nro in one folder: probe/dist.sh writes the manifest anew
-      # with the two of them.
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: boreale-link-${{ env.LABEL }}-probe-switch
-          path: probe/out
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: boreale-link-${{ env.LABEL }}-probe-switch2
-          path: probe/out
       - name: Gather and check
         run: |
           set -e
           (cd dist && sha256sum -c SHA256SUMS.txt)
-          probe/dist.sh
-          cp probe/out/boreale-probe.nro probe/out/boreale-probe-switch2.nro probe/out/boreale-probe.json dist/
-          (cd dist && sha256sum boreale-link.zip boreale-link.nsp boreale-link.json \
-             boreale-probe.nro boreale-probe-switch2.nro boreale-probe.json > SHA256SUMS.txt)
-          # Each manifest names this version and files that are there, as they are.
-          for m in boreale-link boreale-probe; do
-            jq -e --arg v "$PROBE_VERSION" --arg c "$COMMIT" '.schema == 1 and .version == $v and .commit == $c' "dist/$m.json" > /dev/null
-            jq -r '.files[] | "\(.sha256)  \(.name)"' "dist/$m.json" | (cd dist && sha256sum -c -)
-          done
-          [ "$(jq '.files | length' dist/boreale-probe.json)" = 2 ]
+          # The manifest names this version and files that are there, as they are.
+          jq -e --arg v "$AGENT_VERSION" --arg c "$COMMIT" '.schema == 1 and .version == $v and .commit == $c' dist/boreale-link.json > /dev/null
+          jq -r '.files[] | "\(.sha256)  \(.name)"' dist/boreale-link.json | (cd dist && sha256sum -c -)
           jq -e '.protocols.relay == .protocol and ([.protocols.relay, .protocols.ipc, .protocols.documents] | all(type == "number"))' \
             dist/boreale-link.json > /dev/null
           {
