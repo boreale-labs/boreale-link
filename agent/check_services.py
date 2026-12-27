@@ -35,7 +35,7 @@ WITH_FALLBACK = {"time:s": "time:u"}
 def main():
     manifest = json.loads((AGENT / "boreale-link.json").read_text())
     access, host = set(manifest["service_access"]), set(manifest["service_host"])
-    text = (AGENT / "Makefile").read_text().replace("\\\n", " ")
+    text = (AGENT / "files.mk").read_text().replace("\\\n", " ")
     names = re.search(r"^CFILES\s*:=(.*)$", text, re.M).group(1).split()
 
     code, errors = {}, []

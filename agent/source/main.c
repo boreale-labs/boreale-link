@@ -34,6 +34,7 @@
 #include <switch.h>
 
 #include "agent_core.h"
+#include "agent_host.h"
 #include "agent_relay.h"
 #include "bl_agent_conf.h"
 #include "bl_awake.h"
@@ -157,6 +158,10 @@ static bool wall_stamp(char out[32])
 u32 __nx_applet_type = AppletType_None;
 u32 __nx_fs_num_sessions = 1;
 
+#ifdef __SWITCH2__
+// A kaiHEN plugin (host_kaihen.c): the heap libounce allocates for it.
+#define INNER_HEAP_SIZE 0x400000
+#else
 #define INNER_HEAP_SIZE 0x180000
 static char g_heap[INNER_HEAP_SIZE];
 
@@ -167,9 +172,11 @@ void __libnx_initheap(void)
     fake_heap_start = g_heap;
     fake_heap_end   = g_heap + INNER_HEAP_SIZE;
 }
+#endif
 
 static bool s_sd_mounted;
 
+#ifndef __SWITCH2__
 void __appInit(void)
 {
     Result rc = smInitialize();
@@ -202,6 +209,7 @@ void __appExit(void)
     fsExit();
     smExit();
 }
+#endif   // the plugin starts its services itself (host_kaihen.c)
 
 // ---- shared with the IPC thread (agent_ipc.c) ----
 
@@ -3051,10 +3059,17 @@ static void publish_playing_icon(void)
     ALOG(BL_LOG_INFO, "icon", "%s published from PlayGuard's cache (%u B)", id_text, (unsigned)st.st_size);
 }
 
+#ifndef __SWITCH2__
 int main(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
+    return agent_run();
+}
+#endif
+
+int agent_run(void)
+{
     mutexInit(&g_lock);
     bl_logbuf_init(&g_log_buf, g_log_store, sizeof(g_log_store));
     bl_trace_set(trace_sink);
@@ -3098,7 +3113,7 @@ int main(int argc, char **argv)
     int seen_off = -1;   // why the link is off, said once
     uint64_t turns = 0, turns_since = bl_now_ms(), slowest = 0, last_turn = turns_since;
 
-    for (;;) {
+    while (!agent_exit_requested()) {
         const uint64_t now = bl_now_ms();
         g_turn_ms = now;
         turns++;
@@ -3197,5 +3212,10 @@ int main(int argc, char **argv)
         phase("waiting");
         if (sleep_ms > 0) svcSleepThread((u64)(sleep_ms > 1000 ? 1000 : sleep_ms) * 1000000ULL);
     }
+    // Asked to exit (kaiHEN's Stop): offline, and the journal on the card.
+    engine_stop();
+    orders_done_save();
+    ALOG(BL_LOG_INFO, "agent", "stopped: asked to exit");
+    if (s_sd_mounted) log_flush(bl_now_ms() + LOG_FLUSH_MS);
     return 0;
 }

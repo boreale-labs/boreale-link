@@ -256,6 +256,35 @@ is built with the kit **beside** it (`../../boreale-kit` from this folder).
   to test what the agent publishes with a real broker. See
   [`host/README.md`](host/README.md).
 
+## On a Switch 2 (kaiHEN)
+
+The same agent builds as a kaiHEN plugin
+([`source/host_kaihen.c`](source/host_kaihen.c)). There is no Atmosphère there:
+
+```sh
+make -C agent -f switch2.mk AGENT_VERSION=1.2.0   # ounce-devkit, boreale-kit beside this library
+```
+
+`out/switch2/kaihen/plugins/boreale-link/` holds what goes on the SD card:
+`boreale-link.nso`, `toolbox.json` and `flags/manual.flag`. **It never starts
+with kaiHEN**: kaiHEN waits without limit for a plugin it starts, so one that
+dies first holds the boot. A homebrew starts it once the console is up (kaiHEN
+SeanHeuc 20261219.1).
+
+| | Atmosphère sysmodule | kaiHEN plugin |
+|---|---|---|
+| Started by | `boot2`, or PlayGuard | a homebrew, after each boot |
+| PlayGuard reaches it | `smGetService("pg:agent")` | `henOpenPlugin("boreale-link")`: the same commands on the session |
+| `bl:link` (the other homebrews) | offered | not offered |
+| Stopped by | `bl:link`'s `Shutdown`, or `pm:shell` | HEN's plugin stop |
+| What it may open | `service_access` | what kaiHEN gives a plugin |
+
+It reads and writes as on a Switch 1, under the same rule: it changes the
+console only when `nro_state.txt` says read-only is off for this firmware,
+which on a Switch 2 takes PlayGuard's developer mode and its confirmation.
+**Untried on a console**: which services kaiHEN lets a plugin open, the plugin's
+threads and memory, PlayGuard's session on it and every write.
+
 ## Which agent runs, and whether there is a newer one
 
 The `system` document (`<prefix>/<id>/system`, retained, `schema` 1) says it. The

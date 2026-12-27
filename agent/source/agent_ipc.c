@@ -10,6 +10,7 @@
 #include <switch.h>
 
 #include "agent_core.h"
+#include "agent_host.h"
 #include "bl_net.h"
 #include "bl_trace.h"
 #include "agent_relay.h"
@@ -22,8 +23,10 @@ extern Mutex       g_lock;
 #define MAX_HANDLES  (2 + MAX_SESSIONS)
 #define IN_MAX       0x100
 
-// What each handle is: the two ports, then the sessions on them.
-typedef enum { K_PORT_PG, K_PORT_RELAY, K_PG, K_RELAY } Kind;
+// What each handle is: the two ports, then the sessions on them. As a kaiHEN
+// plugin, one control session takes the ports' place: HEN asks on it for a
+// session, or for the exit.
+typedef enum { K_PORT_PG, K_PORT_RELAY, K_PG, K_RELAY, K_CONTROL } Kind;
 
 static Thread s_thread;
 static Handle s_handles[MAX_HANDLES];
@@ -96,10 +99,13 @@ static void close_session(s32 index)
     s_count--;
 }
 
-static void reply(u8 *base, uint32_t rc, const void *out, size_t out_len)
+// `copy`: a handle sent with the reply (INVALID_HANDLE: none).
+static void reply(u8 *base, uint32_t rc, const void *out, size_t out_len, Handle copy)
 {
     const u32 words = (u32)((sizeof(CmifOutHeader) + out_len + 0x10 + 3) / 4);
-    HipcRequest r = hipcMakeRequestInline(base, .type = CmifCommandType_Request, .num_data_words = words);
+    HipcRequest r = hipcMakeRequestInline(base, .type = CmifCommandType_Request, .num_data_words = words,
+                                          .num_copy_handles = copy != INVALID_HANDLE);
+    if (copy != INVALID_HANDLE) r.copy_handles[0] = copy;
     CmifOutHeader *h = (CmifOutHeader *)cmifGetAlignedDataStart(r.data_words, base);
     h->magic = CMIF_OUT_HEADER_MAGIC;
     h->version = 0;
@@ -119,14 +125,14 @@ static bool handle(s32 index)
         // the app's side) is not ours to answer; a warning is for the others.
         const bool control = r.meta.type == CmifCommandType_Control || r.meta.type == CmifCommandType_ControlWithContext;
         ALOG(control ? BL_LOG_DEBUG : BL_LOG_WARN, "ipc", "message of type %u is not a request: refused", (unsigned)r.meta.type);
-        reply(base, AGENT_RC_UNKNOWN_CMD, NULL, 0);
+        reply(base, AGENT_RC_UNKNOWN_CMD, NULL, 0, INVALID_HANDLE);
         return true;
     }
     const CmifInHeader *hdr = (const CmifInHeader *)cmifGetAlignedDataStart(r.data.data_words, base);
     const size_t words = (size_t)r.meta.num_data_words * 4;
     if (words < sizeof(CmifInHeader) + 0x10 || hdr->magic != CMIF_IN_HEADER_MAGIC) {
         ALOG(BL_LOG_WARN, "ipc", "request without a valid header (%u B of data): refused", (unsigned)words);
-        reply(base, AGENT_RC_BAD_INPUT, NULL, 0);
+        reply(base, AGENT_RC_BAD_INPUT, NULL, 0, INVALID_HANDLE);
         return true;
     }
     // The message is rewritten by the reply: copy the arguments first.
@@ -179,13 +185,63 @@ static bool handle(s32 index)
          relay ? "bl:link" : "pg:agent", relay ? relay_cmd_name(cmd) : cmd_name(cmd), (unsigned)cmd, (unsigned)c.in_len,
          (unsigned)c.buf_len, (unsigned)c.out_len, (unsigned)c.buf_out_len, (unsigned)rc, (unsigned)(bl_now_ms() - t0));
 
-    reply(base, rc, out, c.out_len);
+    reply(base, rc, out, c.out_len, INVALID_HANDLE);
     return true;
 }
+
+#ifdef __SWITCH2__
+// HEN's request on the control session (agent_host.h): a session for a
+// homebrew that opens the plugin, the exit, or the running application (not
+// used: the play log says it). Answered at once, since HEN waits for it and the
+// session's client end is closed here once sent.
+static void control(s32 index)
+{
+    const Handle server = s_handles[index];
+    u8 *base = (u8 *)armGetTls();
+    const HipcParsedRequest r = hipcParseRequest(base);
+    uint32_t rc = AGENT_RC_UNKNOWN_CMD;
+    Handle client = INVALID_HANDLE;
+    u32 cmd = UINT32_MAX;
+    if (r.meta.type == CmifCommandType_Request && (size_t)r.meta.num_data_words * 4 >= sizeof(CmifInHeader) + 0x10) {
+        const CmifInHeader *hdr = (const CmifInHeader *)cmifGetAlignedDataStart(r.data.data_words, base);
+        if (hdr->magic == CMIF_IN_HEADER_MAGIC) cmd = hdr->command_id;
+    }
+    if (cmd == AGENT_HEN_CREATE_SESSION) {
+        Handle session;
+        rc = s_count < MAX_HANDLES ? svcCreateSession(&session, &client, false, 0) : AGENT_RC_FULL;
+        if (R_SUCCEEDED(rc)) {
+            s_handles[s_count] = session;
+            s_kind[s_count] = K_PG;
+            s_slot[s_count] = -1;
+            s_count++;
+        }
+        ALOG(R_SUCCEEDED(rc) ? BL_LOG_DEBUG : BL_LOG_WARN, "ipc", "session asked by HEN: 0x%x (%d handles)", (unsigned)rc, (int)s_count);
+    } else if (cmd == AGENT_HEN_REQUEST_EXIT) {
+        ALOG(BL_LOG_INFO, "ipc", "HEN asks the agent to exit");
+        agent_request_exit();
+        rc = 0;
+    } else if (cmd == AGENT_HEN_APPLICATION) {
+        rc = 0;
+    }
+    reply(base, rc, NULL, 0, client);
+    s32 none = -1;
+    svcReplyAndReceive(&none, s_handles, 0, server, 0);   // sends, then times out
+    if (client != INVALID_HANDLE) svcCloseHandle(client);
+}
+#endif
 
 static void serve(void *arg)
 {
     (void)arg;
+#ifdef __SWITCH2__
+    // kaiHEN registers no service for a plugin: PlayGuard opens it by its name
+    // (henOpenPlugin), and bl:link is not offered.
+    s_handles[0] = agent_control_session();
+    s_kind[0] = K_CONTROL;
+    s_slot[0] = -1;
+    s_count = 1;
+    Result rc;
+#else
     Handle port;
     Result rc = smRegisterService(&port, smEncodeName(AGENT_SERVICE_NAME), false, MAX_SESSIONS);
     if (R_FAILED(rc)) {
@@ -209,6 +265,7 @@ static void serve(void *arg)
     } else {
         ALOG(BL_LOG_WARN, "ipc", "bl:link could not be registered (0x%x)%s. The other homebrews keep their own connection", (unsigned)rc, bl_trace_sm_hint(rc));
     }
+#endif
     Handle target = INVALID_HANDLE;
     for (;;) {
         s32 index = -1;
@@ -218,11 +275,31 @@ static void serve(void *arg)
             ALOG(BL_LOG_DEBUG, "ipc", "receive failed: 0x%x (session %d, %d open)", (unsigned)rc, (int)index, (int)s_count);
             // A client gone (ended without Close), or the reply could not
             // be delivered: that session is over.
-            if (index >= 0 && index < s_count && s_kind[index] != K_PORT_PG && s_kind[index] != K_PORT_RELAY)
+#ifdef __SWITCH2__
+            if (index >= 0 && index < s_count && s_kind[index] == K_CONTROL) {
+                // HEN closed it: no new session and no exit from there. It is
+                // the runtime's to close (pluginRuntimeExit), only dropped here.
+                ALOG(BL_LOG_WARN, "ipc", "HEN's control session failed: 0x%x", (unsigned)rc);
+                for (s32 i = index; i + 1 < s_count; i++) {
+                    s_handles[i] = s_handles[i + 1];
+                    s_kind[i] = s_kind[i + 1];
+                    s_slot[i] = s_slot[i + 1];
+                }
+                s_count--;
+                continue;
+            }
+#endif
+            if (index >= 0 && index < s_count && (s_kind[index] == K_PG || s_kind[index] == K_RELAY))
                 close_session(index);
             else svcSleepThread(100000000ULL);
             continue;
         }
+#ifdef __SWITCH2__
+        if (s_kind[index] == K_CONTROL) {
+            control(index);
+            continue;
+        }
+#endif
         if (s_kind[index] == K_PORT_PG || s_kind[index] == K_PORT_RELAY) {
             Handle session;
             if (R_FAILED(svcAcceptSession(&session, s_handles[index]))) {
