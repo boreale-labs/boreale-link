@@ -1,0 +1,6 @@
+{
+    "name": "Boreale Link",
+    "auto_start": false,
+    "requires_reboot": false,
+    "load_priority": 80
+}

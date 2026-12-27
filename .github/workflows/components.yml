@@ -128,3 +128,43 @@ jobs:
             boreale-link/agent/out/boreale-link.json
             boreale-link/agent/out/SHA256SUMS.txt
           if-no-files-found: error
+
+  # The same agent as a kaiHEN plugin (Switch 2): built, not released yet (the
+  # apps compile it from the submodule).
+  agent-switch2:
+    needs: meta
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    container:
+      # The image PlayGuard builds its Switch 2 .nro with, pinned by digest.
+      image: ghcr.io/boreale-labs/ounce-devkit-drako3d@sha256:1f61a042c8079ef47bc67b4f375266f967c987cf1b286f335c8884ce92c294ee
+    env:
+      LABEL: ${{ needs.meta.outputs.label }}
+      AGENT_VERSION: ${{ needs.meta.outputs.version }}
+      AGENT_BUILD: ${{ needs.meta.outputs.build }}
+      AGENT_SOURCE: boreale-link
+      AGENT_CHANNEL: ${{ needs.meta.outputs.channel }}
+      KIT_COMMIT: ${{ needs.meta.outputs.kit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.tag || github.sha }}
+          path: boreale-link
+      - name: The kit
+        run: |
+          set -e
+          git init -q boreale-kit
+          git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT_COMMIT"
+          git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: Build the plugin
+        working-directory: boreale-link/agent
+        run: |
+          set -e
+          git config --global --add safe.directory '*'
+          make -f switch2.mk AGENT_VERSION="$AGENT_VERSION" AGENT_BUILD="$AGENT_BUILD" AGENT_SOURCE="$AGENT_SOURCE" AGENT_CHANNEL="$AGENT_CHANNEL"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: boreale-link-${{ env.LABEL }}-agent-switch2
+          path: boreale-link/agent/out/switch2
+          if-no-files-found: error
