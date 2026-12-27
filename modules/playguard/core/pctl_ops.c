@@ -267,6 +267,40 @@ Result pctl_unlock_restriction_temporarily(void)
 }
 
 typedef struct {
+    const char *pin;
+    size_t      len;
+} PinWanted;
+
+static Result pin_matches(Service *srv, const char *pin, u32 len, void *ctx)
+{
+    (void)srv;
+    const PinWanted *w = (const PinWanted *)ctx;
+    const size_t n = rescue_pin_length(pin, PIN_BUF, len);
+    return n == w->len && memcmp(pin, w->pin, n) == 0 ? 0 : NXM_RC_NOT_APPLIED;
+}
+
+Result pctl_set_pin_code(const char *pin)
+{
+    pctl_ops_exit();   // nothing held while the PIN check may show its applet
+    // A Switch PIN is 4 to 8 digits.
+    PinWanted w = { pin, pin ? strnlen(pin, PIN_BUF) : 0 };
+    if (w.len < 4 || w.len > 8 || strspn(pin, "0123456789") != w.len) return NXM_RC_INVALID_ARGUMENT;
+    Result rc = core_change_allowed();
+    if (R_FAILED(rc)) return rc;
+    rc = pctl_ops_reinit();
+    if (R_FAILED(rc)) return rc;
+    Service *srv = pctlGetServiceSession_Service();
+    // SetPinCode (1203): its input is not documented, the PIN goes as 1201
+    // takes it, NUL-terminated in a pointer buffer.
+    rc = serviceDispatch(srv, 1203,
+        .buffer_attrs = { SfBufferAttr_HipcPointer | SfBufferAttr_In },
+        .buffers      = { { pin, w.len + 1 } });
+    if (R_SUCCEEDED(rc)) rc = with_pin(srv, pin_matches, &w);
+    pctl_ops_exit();
+    return rc;
+}
+
+typedef struct {
     char  *out;
     size_t size;
 } PinOut;
