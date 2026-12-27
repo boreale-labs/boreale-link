@@ -70,6 +70,11 @@ const char *pctl_rating_org_name(u32 org);           // "PEGI", "ESRB", … or "
 // Opens the system PIN applet (registers / changes it). NXM_RC_CANCELLED when
 // it was left with B (PCTL_RC_AUTH_CANCELLED): nothing to say then.
 Result pctl_set_pin(void);
+// Sets the PIN to `pin` (4 to 8 digits) without the system applet (1203), for
+// a console where that applet cannot register one, then reads it back (1208):
+// NXM_RC_NOT_APPLIED when the console does not report it. Seen refused on a
+// Switch 1. Never log `pin`.
+Result pctl_set_pin_code(const char *pin);
 // The system's PIN screen (pctlauth, as System Settings shows it), to confirm
 // it is the parent: 0 when the right PIN was entered, NXM_RC_NO_PIN (nothing
 // shown) when none is set, NXM_RC_CANCELLED when it was left with B, another
