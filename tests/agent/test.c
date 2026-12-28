@@ -136,6 +136,41 @@ static void test_pushed_documents(void)
     CHECK(s.activity_info.len == 0 && !s.activity_info.fresh);
 }
 
+// PlayGuard behind the HOME menu: the orders it has not taken come back.
+static void test_background(void)
+{
+    static AgentShared s;
+    agent_shared_init(&s, FULL);
+    CHECK(!agent_app_in_front(&s));
+    s.app_session = s.app_foreground = true;
+    CHECK(agent_app_in_front(&s));
+
+    AgentOrder o;
+    memset(&o, 0, sizeof(o));
+    o.id = 7;
+    CHECK(agent_forward(&s, &o));
+    o.id = 8;
+    CHECK(agent_forward(&s, &o));
+    AgentOrder taken;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf_out = &taken;
+    c.buf_out_cap = sizeof(taken);
+    CHECK(call(&s, AgentCmd_PopOrder, &c) == 0 && taken.id == 7);
+
+    const uint8_t away = 0;
+    memset(&c, 0, sizeof(c));
+    c.in = &away;
+    c.in_len = 1;
+    CHECK(call(&s, AgentCmd_SetForeground, &c) == 0 && !agent_app_in_front(&s));
+
+    uint32_t back[AGENT_ORDERS_MAX];
+    CHECK(agent_take_unpopped(&s, back, AGENT_ORDERS_MAX) == 1 && back[0] == 8);
+    CHECK(agent_take_unpopped(&s, back, AGENT_ORDERS_MAX) == 0);
+    // The one it took stays its own, to answer or to leave at its close.
+    CHECK(agent_take_closed(&s, back, AGENT_ORDERS_MAX) == 0 && agent_session_closed(&s) == 1);
+}
+
 static void test_relay(void)
 {
     static AgentRelay r;
@@ -344,6 +379,7 @@ int main(void)
     test_sizes();
     test_pg_agent();
     test_pushed_documents();
+    test_background();
     test_relay();
     test_leaving_ends();
     test_records_file();

@@ -144,7 +144,8 @@ console go offline. PlayGuard holds a session on the agent's IPC service
 foreground it is the only one reading the parental controls and pushes what it
 reads; orders go to PlayGuard, which applies its policy, its PIN check and its
 change history. When PlayGuard closes or goes to the background, the agent
-reads the console again by itself. *Console › Remote access* then says
+reads the console again by itself, carries out the orders (those PlayGuard had
+not taken yet included) and applies the local rules. *Console › Remote access* then says
 *Online · through the agent*; when PlayGuard opens, it adopts the agent's
 records and imports what the agent changed into its history. Started or
 stopped from *Console › Optional modules*, the link moves between the agent and

@@ -91,6 +91,12 @@ uint32_t agent_dispatch(AgentShared *s, uint32_t cmd, AgentCall *c);
 // the broker for the agent to take again). Returns how many.
 size_t agent_session_closed(AgentShared *s);
 size_t agent_take_closed(AgentShared *s, uint32_t *ids, size_t max);
+// PlayGuard left the foreground, its session open: the orders it has not taken
+// yet come back to the agent (`ids`), which answers them. A taken one stays its.
+size_t agent_take_unpopped(AgentShared *s, uint32_t *ids, size_t max);
+// Open and in front: it reads the console and takes the orders. Open behind the
+// HOME menu or an applet, the agent does both.
+bool   agent_app_in_front(const AgentShared *s);
 
 // The main loop's side.
 bool   agent_forward(AgentShared *s, const AgentOrder *o);   // false: no room

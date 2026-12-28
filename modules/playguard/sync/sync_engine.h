@@ -199,6 +199,9 @@ void sync_engine_activity_changed(SyncEngine *e);    // today's activity, at the
 void sync_engine_discovery_changed(SyncEngine *e);   // the profiles changed
 // The outcome of an order the host took (SyncHost.order returned false).
 void sync_engine_order_done(SyncEngine *e, uint32_t id, const SyncOutcome *out);
+// The host gives back an order it took and did not carry out: it is handled
+// again at the next turn, retained or not.
+void sync_engine_order_requeue(SyncEngine *e, uint32_t id);
 // Asks the broker for the retained orders again (re-subscribing resends
 // them): the orders kept waiting for PlayGuard come back.
 void sync_engine_replay_orders(SyncEngine *e);
