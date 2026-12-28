@@ -9,7 +9,7 @@
 // A session open means PlayGuard runs; in the foreground it is the only
 // process that reads pctl (the agent publishes what it pushes); in the
 // background, or once the session closes (exit or crash), the agent reads the
-// console again by itself.
+// console again by itself, and carries out the orders and the local rules.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #pragma once
 

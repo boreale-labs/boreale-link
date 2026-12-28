@@ -109,6 +109,20 @@ mosquitto_pub -p "$PORT" -t "$BASE/playguard/limit_mon/set" -m 90
 check "an order for PlayGuard is carried out" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_applied\",\"entity\":\"limit_mon\",\"payload\":\"90\""
 check "its next state tells the new limit" "$WORK/topics" "^$BASE/playguard/state 0 .*\"mon\":90"
 
+# PlayGuard left open behind the HOME menu keeps its session and takes no order:
+# the agent carries out the new ones, and those it had handed out.
+say "pg open 1.4.0"
+say "pg foreground 0"
+mosquitto_pub -p "$PORT" -t "$BASE/playguard/limit_tue/set" -m 75
+check "PlayGuard in the background: the agent carries the order out" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_applied\",\"entity\":\"limit_tue\",\"payload\":\"75\""
+say "pg foreground 1"
+mosquitto_pub -p "$PORT" -t "$BASE/playguard/limit_wed/set" -m 80
+sleep 2
+grep -q '"entity":"limit_wed"' "$WORK/topics" && { echo "FAIL an order for PlayGuard in front was answered by the agent"; FAILED=1; } || echo "ok   PlayGuard in front: the order is its own"
+say "pg foreground 0"
+check "PlayGuard leaves with an order not taken: the agent carries it out" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_applied\",\"entity\":\"limit_wed\",\"payload\":\"80\""
+say "pg close"
+
 say 'relay publish playshelf state retained {"schema":1,"paused":false}'
 check "PlayShelf's state, relayed and retained" "$WORK/topics" "^$BASE/playshelf/state 1 \{\"schema\":1,\"paused\":false\}|^$BASE/playshelf/state 0 \{\"schema\":1,\"paused\":false\}"
 

@@ -222,6 +222,22 @@ size_t agent_session_closed(AgentShared *s)
     return n;
 }
 
+size_t agent_take_unpopped(AgentShared *s, uint32_t *ids, size_t max)
+{
+    size_t n = 0;
+    for (int i = 0; i < AGENT_ORDERS_MAX && n < max; i++) {
+        if (!s->fwd[i].id || s->fwd_popped[i]) continue;
+        ids[n++] = s->fwd[i].id;
+        memset(&s->fwd[i], 0, sizeof(s->fwd[i]));
+    }
+    return n;
+}
+
+bool agent_app_in_front(const AgentShared *s)
+{
+    return s->app_session && s->app_foreground;
+}
+
 size_t agent_take_closed(AgentShared *s, uint32_t *ids, size_t max)
 {
     size_t n = s->n_closed_ids < max ? s->n_closed_ids : max;

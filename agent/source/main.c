@@ -1135,7 +1135,7 @@ static size_t host_state(void *ctx, char *out, size_t cap)
     (void)ctx;
     // PlayGuard in front: its document (it is the one reading pctl now).
     mutexLock(&g_lock);
-    const bool front = g_shared.app_session && g_shared.app_foreground;
+    const bool front = agent_app_in_front(&g_shared);
     size_t n = 0;
     if (front && g_shared.state_info.len && g_shared.state_info.len < cap) {
         n = g_shared.state_info.len;
@@ -1150,14 +1150,14 @@ static size_t host_activity(void *ctx, char *out, size_t cap)
 {
     (void)ctx;
     mutexLock(&g_lock);
-    const bool session = g_shared.app_session;
+    const bool front = agent_app_in_front(&g_shared);
     size_t n = 0;
-    if (session && g_shared.activity_info.len && g_shared.activity_info.len < cap) {
+    if (front && g_shared.activity_info.len && g_shared.activity_info.len < cap) {
         n = g_shared.activity_info.len;
         memcpy(out, g_shared.activity, n);
     }
     mutexUnlock(&g_lock);
-    if (session) return n;
+    if (front) return n;
     read_activity(bl_now_ms(), false);
     if (!g_activity_len || g_activity_len >= cap) return 0;
     memcpy(out, g_activity, g_activity_len);
@@ -1283,9 +1283,9 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
 {
     (void)ctx;
     mutexLock(&g_lock);
-    const bool session = g_shared.app_session;
+    const bool front = agent_app_in_front(&g_shared);
     bool handed = false;
-    if (session) {
+    if (front) {
         AgentOrder o;
         memset(&o, 0, sizeof(o));
         o.id = id;
@@ -1297,9 +1297,9 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
     }
     mutexUnlock(&g_lock);
     ALOG(BL_LOG_DEBUG, "order", "#%u %.40s%s: kind %d, %s", (unsigned)id, entity, retained ? " (retained)" : "", (int)intent->kind,
-         session ? (handed ? "handed to PlayGuard" : "PlayGuard is busy") : "no session");
+         front ? (handed ? "handed to PlayGuard" : "PlayGuard is busy") : "PlayGuard is not in front");
     ALOG(BL_LOG_VERBOSE, "order", "#%u payload %.100s", (unsigned)id, payload);
-    if (session) {
+    if (front) {
         if (handed) return false;   // PlayGuard answers it (OrderResult)
         out->reason = SyncReason_Busy;
         return true;
@@ -2546,9 +2546,9 @@ static void days_done(void *ctx, bool written)
     }
 }
 
-static void rules_tick(uint64_t now, bool app_session)
+static void rules_tick(uint64_t now, bool app_front)
 {
-    if (!g_module_on || g_stopped || app_session || !RULES_JSON[0]) return;
+    if (!g_module_on || g_stopped || app_front || !RULES_JSON[0]) return;
     if (g_rules_at && now - g_rules_at < SYNC_RULES_EVERY_MS) return;
     g_rules_at = now ? now : 1;
     rules_state_load();
@@ -2763,7 +2763,7 @@ static void put_extra_back(uint64_t now_ms, const char *today, int weekday, bool
 
 // A new local day: the finished one, and extra time put back (PlayGuard does
 // both itself while it runs). With or without a broker.
-static void new_day(uint64_t now_ms, bool app_session)
+static void new_day(uint64_t now_ms, bool app_front)
 {
     char today[11];
     int weekday = -1;
@@ -2772,14 +2772,14 @@ static void new_day(uint64_t now_ms, bool app_session)
     const bool changed = strcmp(today, g_today) != 0;
     if (changed) {
         const bool first = !g_today[0];
-        ALOG(first ? BL_LOG_DEBUG : BL_LOG_INFO, "day", "%s: %s%s", first ? "first date read" : "new day", today, app_session ? " (PlayGuard handles it)" : "");
-        if (!first && !app_session && !g_final_from[0]) {
+        ALOG(first ? BL_LOG_DEBUG : BL_LOG_INFO, "day", "%s: %s%s", first ? "first date read" : "new day", today, app_front ? " (PlayGuard handles it)" : "");
+        if (!first && !app_front && !g_final_from[0]) {
             memcpy(g_final_from, g_today, sizeof(g_final_from));
             g_final_tried = 0;
         }
         memcpy(g_today, today, sizeof(g_today));
     }
-    if (app_session) return;
+    if (app_front) return;
     publish_finished_days(now_ms, today);
     put_extra_back(now_ms, today, weekday, changed);
 }
@@ -2793,6 +2793,30 @@ static void publish_doc(const char *sub, AgentDocInfo *info, size_t n)
     agent_doc_unsent(info);
     mutexUnlock(&g_lock);
     ALOG(BL_LOG_DEBUG, "ipc", "%s not sent: kept for the next connection", sub);
+}
+
+// PlayGuard, its session open, left the foreground or came back to it. Behind
+// the HOME menu it runs but takes no order and writes no rule, so the agent
+// does, as when it is closed.
+static void app_moved(bool front)
+{
+    if (front) {
+        // The orders left waiting on the broker (policy ask) come again, to it.
+        sync_engine_replay_orders(&g_engine);
+    } else {
+        uint32_t back[AGENT_ORDERS_MAX];
+        g_rules_state_read = false;   // PlayGuard may have added the days it lowered
+        g_rules_at = 0;
+        reload(true);   // what PlayGuard saved as it left
+        mutexLock(&g_lock);
+        const size_t n = agent_take_unpopped(&g_shared, back, AGENT_ORDERS_MAX);
+        mutexUnlock(&g_lock);
+        for (size_t i = 0; i < n; i++) {
+            ALOG(BL_LOG_DEBUG, "order", "#%u not taken by PlayGuard: it comes to the agent", (unsigned)back[i]);
+            sync_engine_order_requeue(&g_engine, back[i]);
+        }
+    }
+    sync_engine_activity_changed(&g_engine);
 }
 
 static void hand_over(void)
@@ -2867,6 +2891,8 @@ static void hand_over(void)
         const bool fg = g_shared.app_foreground;
         mutexUnlock(&g_lock);
         ALOG(BL_LOG_DEBUG, "ipc", "PlayGuard is %s", fg ? "in front" : "in the background");
+        // Opened or closed in the same round: done above.
+        if (!session_changed && session) app_moved(fg);
     }
     if (foreground_changed || state_new) sync_engine_state_changed(&g_engine);
     if (activity_new) sync_engine_activity_changed(&g_engine);
@@ -3142,7 +3168,7 @@ int agent_run(void)
         mutexLock(&g_lock);
         // A manager asked it to leave (bl:link's Shutdown), for an update or a stop.
         const bool shutdown = agent_relay_leaving(&g_relay, now);
-        const bool session = g_shared.app_session;
+        const bool front = agent_app_in_front(&g_shared);
         mutexUnlock(&g_lock);
         if (shutdown && !g_stopped) {
             engine_stop();   // "offline", DISCONNECT
@@ -3167,12 +3193,12 @@ int agent_run(void)
             // broker: with none set, they still run.
             if (g_module_on && !g_stopped) {
                 phase("the new day");
-                new_day(now, session);
+                new_day(now, front);
                 phase(PHASE_HANDOVER);
                 hand_over();
             }
             relay_pump();   // the homebrews are told that the link is off
-            rules_tick(now, session);
+            rules_tick(now, front);
             publish_status();
             phase("waiting (link off)");
             svcSleepThread(1000000000ULL);
@@ -3196,12 +3222,12 @@ int agent_run(void)
         if (!g_engine_on) engine_start();
         if (g_module_on) {
             phase("the new day");
-            new_day(now, session);
+            new_day(now, front);
             phase(PHASE_HANDOVER);
             hand_over();
         }
         relay_pump();
-        rules_tick(now, session);
+        rules_tick(now, front);
         phase(PHASE_LINK);
         const int sleep_ms = sync_engine_step(&g_engine, 500);
         g_link_up = sync_engine_online(&g_engine);

@@ -581,6 +581,12 @@ void sync_engine_order_done(SyncEngine *e, uint32_t id, const SyncOutcome *out)
     finish_group(e, id, out);
 }
 
+void sync_engine_order_requeue(SyncEngine *e, uint32_t id)
+{
+    for (size_t i = 0; i < SYNC_QUEUE_MAX; i++)
+        if (e->queue[i].id && e->queue[i].group == id) e->queue[i].in_flight = false;
+}
+
 static void reject(SyncEngine *e, SyncQueued *q, SyncReason reason)
 {
     SyncOutcome out;
