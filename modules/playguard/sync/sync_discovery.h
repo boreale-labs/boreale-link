@@ -25,6 +25,7 @@ typedef struct {
     uint32_t     hos_version;   // MAKEHOSVERSION layout; 0 unknown
     uint32_t     ams_version;   // Atmosphère's, the same layout; 0 not running or unknown
     char         nickname[0x80];   // System Settings' console nickname, its name when sync.conf names none ("" unknown)
+    char         kaihen[32];       // Switch 2: kaiHEN's release; "" unknown or elsewhere
 } SyncDevice;
 
 // From what the system document reads (either may be NULL: unknown).

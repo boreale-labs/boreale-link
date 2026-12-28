@@ -158,6 +158,17 @@ static bool handle(s32 index)
     c.out = out;
     c.out_cap = sizeof(out);
 
+#ifdef __SWITCH2__
+    // A homebrew that opened the plugin to relay (bl_relay.h), before anything else.
+    if (cmd == BlRelayCmd_Attach && s_kind[index] == K_PG && s_handles[index] != s_app) {
+        s_kind[index] = K_RELAY;
+        s_slot[index] = -1;
+        ALOG(BL_LOG_DEBUG, "ipc", "a session of the plugin serves the relay");
+        reply(base, 0, NULL, 0, INVALID_HANDLE);
+        return true;
+    }
+#endif
+
     const uint64_t t0 = bl_now_ms();
     uint32_t rc;
     if (s_kind[index] == K_RELAY) {
@@ -234,8 +245,9 @@ static void serve(void *arg)
 {
     (void)arg;
 #ifdef __SWITCH2__
-    // kaiHEN registers no service for a plugin: PlayGuard opens it by its name
-    // (henOpenPlugin), and bl:link is not offered.
+    // kaiHEN registers no service for a plugin: homebrews open it by its name
+    // (henOpenPlugin). HEN's sessions are pg:agent's until one says
+    // BlRelayCmd_Attach, which makes it a relay session (bl:link's commands).
     s_handles[0] = agent_control_session();
     s_kind[0] = K_CONTROL;
     s_slot[0] = -1;

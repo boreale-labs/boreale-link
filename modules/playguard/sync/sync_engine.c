@@ -990,7 +990,11 @@ static void publish_due(SyncEngine *e)
             snprintf(relayed[n_relayed].version, sizeof(relayed[n_relayed].version), "%s", e->relay_versions[i]);
             n_relayed++;
         }
-        const size_t n = sync_capabilities_build(e->sw_version, !e->no_module, relayed, n_relayed, e->scratch,
+        // The console, as the host reads it for the discovery (no reader: a Switch).
+        SyncDevice console;
+        memset(&console, 0, sizeof(console));
+        if (e->host.device) e->host.device(e->host.ctx, &console);
+        const size_t n = sync_capabilities_build(e->sw_version, console.model == ConsoleModel_Switch2, !e->no_module, relayed, n_relayed, e->scratch,
                                                  sizeof(e->scratch));
         if (n && sync_engine_publish(e, "capabilities", e->scratch, n, true) == 0) e->want_capabilities = false;
     }

@@ -27,6 +27,7 @@ typedef enum {
     ConsoleModel_Lite,     // Switch Lite (Hoag)
     ConsoleModel_Oled,     // Switch OLED (Aula)
     ConsoleModel_Other,    // a development model (Copper, Calcio)
+    ConsoleModel_Switch2,  // told by the platform (kit's core/sys_platform.h): libnx lists no product model for it
 } ConsoleModel;
 
 // What changes while it runs: read at each state document.
@@ -43,6 +44,7 @@ typedef struct {
     int          wifi_bars;        // 0–3, Wi-Fi only
     char         ssid[33];
     uint64_t     uptime_s;         // since the console started (not since it woke up); 0 unknown
+    char         kaihen[32];       // Switch 2: kaiHEN's release on the SD card ("20261219.1"); "" unknown or elsewhere
 } ConsoleLive;
 
 // Space on a storage, in MiB; -1 unknown.
@@ -74,6 +76,14 @@ void console_nickname_read(char out[0x80]);
 // emuMMC's on an emuMMC).
 void console_space_read(ConsoleSpace *sd, ConsoleSpace *nand);
 
+// Whether this is a Switch 2: its model as the reader told it, or kaiHEN's
+// marker with no Atmosphère (known before the first console read). Either may
+// be NULL.
+static inline bool console_is_switch2(const SysInfo *sys, const ConsoleLive *live)
+{
+    return (live && live->model == ConsoleModel_Switch2) || (sys && !sys->is_atmosphere && sys->kaihen_marker);
+}
+
 // ---- parsing (console_info_pure.c) ----
 
 ConsoleModel console_model_of(int product_model);   // SetSysProductModel
@@ -89,6 +99,11 @@ void         console_ip_text(uint32_t addr, char out[16]);
 bool console_hekate_version(const uint8_t *bytes, size_t len, char out[16]);
 // The same from `sd_root`/bootloader/update.bin.
 bool console_hekate(const char *sd_root, char out[16]);
+// kaiHEN's release from its `system.json`: the top-level "version", which the
+// release writes first, before the libraries' own. False: none, or too long.
+bool console_kaihen_version(const char *json, size_t len, char out[32]);
+// The same from `sd_root`/kaihen/system.json.
+bool console_kaihen(const char *sd_root, char out[32]);
 
 #ifdef __cplusplus
 }

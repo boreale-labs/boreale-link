@@ -52,7 +52,9 @@ void sync_device_of(const SysInfo *sys, const ConsoleLive *live, SyncDevice *out
     if (live) {
         out->model = live->model;
         snprintf(out->nickname, sizeof(out->nickname), "%s", live->nickname);
+        snprintf(out->kaihen, sizeof(out->kaihen), "%s", live->kaihen);
     }
+    if (console_is_switch2(sys, live)) out->model = ConsoleModel_Switch2;
     if (!sys) return;
     out->hos_version = sys->hos_version;
     if (sys->ams_valid)
@@ -68,6 +70,7 @@ static void model_of(ConsoleModel m, const char **name, const char **number)
     case ConsoleModel_Mariko: *name = "Nintendo Switch", *number = "HAC-001(-01)"; break;
     case ConsoleModel_Lite:   *name = "Nintendo Switch Lite", *number = "HDH-001"; break;
     case ConsoleModel_Oled:   *name = "Nintendo Switch \xe2\x80\x93 OLED Model", *number = "HEG-001"; break;
+    case ConsoleModel_Switch2: *name = "Nintendo Switch 2", *number = "BEE-001"; break;
     default:                  *name = "Nintendo Switch"; break;
     }
 }
@@ -82,6 +85,8 @@ static void system_of(const SyncDevice *dev, char *out, size_t cap)
     if (a && n > 0 && (size_t)n < cap)
         snprintf(out + n, cap - (size_t)n, " \xc2\xb7 Atmosph\xc3\xa8re %u.%u.%u", (a >> 16) & 0xFF, (a >> 8) & 0xFF,
                  a & 0xFF);
+    else if (dev->model == ConsoleModel_Switch2 && dev->kaihen[0] && n > 0 && (size_t)n < cap)
+        snprintf(out + n, cap - (size_t)n, " \xc2\xb7 kaiHEN %s", dev->kaihen);
 }
 
 static bool announced(const SyncEntity *e, const SyncDiscovery *d)
@@ -97,7 +102,7 @@ static bool announced(const SyncEntity *e, const SyncDiscovery *d)
 size_t sync_discovery_build(const SyncDiscovery *d, char *out, size_t cap)
 {
     const SyncConf *c = d->conf;
-    char topic[160], uid[96], key[64], sub[64], id[SYNC_ID_LEN + 1], name[SYNC_DEVICE_NAME_MAX], system[48];
+    char topic[160], uid[96], key[64], sub[64], id[SYNC_ID_LEN + 1], name[SYNC_DEVICE_NAME_MAX], system[64];
     sync_conf_device_id(c, id);
     sync_conf_device_name(c, d->device ? d->device->nickname : NULL, name, sizeof(name));
     const char *version = d->sw_version && *d->sw_version ? d->sw_version : "unknown";

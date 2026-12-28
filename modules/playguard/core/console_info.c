@@ -10,6 +10,7 @@
 #include <switch.h>
 
 #include "bl_trace.h"
+#include "core/sys_platform.h"
 
 // A call to a service of the console: a failure says which call and its code,
 // once while it stays the same (these reads come back every few minutes). Debug,
@@ -100,6 +101,10 @@ static void read_setsys(ConsoleLive *out)
     if (OK(setsysInitialize())) {
         SetSysProductModel model = SetSysProductModel_Invalid;
         if (OK(setsysGetProductModel(&model))) out->model = console_model_of((int)model);
+        if (sys_platform_get_is_switch2()) {
+            out->model = ConsoleModel_Switch2;
+            if (!console_kaihen("sdmc:/", out->kaihen)) out->kaihen[0] = '\0';
+        }
         nickname_of(out->nickname);
         setsysExit();
     }

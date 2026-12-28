@@ -52,10 +52,10 @@ const SyncEntity *sync_entities(size_t *count)
     return NULL;
 }
 
-size_t sync_capabilities_build(const char *sw_version, bool playguard, const SyncRelayModule *relayed, size_t n_relayed,
+size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playguard, const SyncRelayModule *relayed, size_t n_relayed,
                                char *out, size_t cap)
 {
-    (void)sw_version; (void)playguard; (void)relayed; (void)n_relayed;
+    (void)sw_version; (void)switch2; (void)playguard; (void)relayed; (void)n_relayed;
     return (size_t)snprintf(out, cap, "{}");
 }
 

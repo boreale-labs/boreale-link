@@ -47,9 +47,56 @@ static void test_latest_agent(void)
     CHECK(!strstr(build(&s), "\"latest\""));
 }
 
+static void test_switch2(void)
+{
+    static const SysInfo si = { .hos_version = MAKEHOSVERSION(23, 0, 1), .kaihen_marker = true };
+    static ConsoleLive live;
+    console_live_init(&live);
+    SyncSystem s = { .sys = &si, .live = &live, .hekate = "6.5.4" };
+    // Before the first console read: the marker is enough.
+    CHECK(strstr(build(&s), "\"platform\":\"switch2\""));
+    CHECK(strstr(out, "\"model\":\"switch2\"") && strstr(out, "\"hekate\":null,\"kaihen\":null"));
+    CHECK(strstr(out, "\"atmosphere\":null"));
+    live.model = ConsoleModel_Switch2;
+    snprintf(live.kaihen, sizeof(live.kaihen), "20261219.1");
+    CHECK(strstr(build(&s), "\"kaihen\":\"20261219.1\""));
+    // Hardware not published: what the console is stays, the rest goes.
+    SyncConf c;
+    sync_conf_defaults(&c);
+    c.publish_hardware = false;
+    s.conf = &c;
+    CHECK(strstr(build(&s), "\"platform\":\"switch2\"") && strstr(out, "\"kaihen\":null") && strstr(out, "\"model\":null"));
+}
+
+static void test_switch1_unchanged(void)
+{
+    // A Switch 1 whose card carries a /kaihen folder stays a Switch.
+    static const SysInfo si = { .is_atmosphere = true, .kaihen_marker = true };
+    static ConsoleLive live;
+    console_live_init(&live);
+    live.model = ConsoleModel_Oled;
+    SyncSystem s = { .sys = &si, .live = &live, .hekate = "6.5.4" };
+    CHECK(strstr(build(&s), "\"platform\":\"switch\"") && strstr(out, "\"model\":\"oled\""));
+    CHECK(strstr(out, "\"hekate\":\"6.5.4\"") && !strstr(out, "kaihen"));
+}
+
+static void test_kaihen_version(void)
+{
+    char v[32];
+    const char *doc = "{\n  \"version\": \"20261219.1\",\n  \"components\": [{\"version\": \"1.0\"}]\n}\n";
+    CHECK(console_kaihen_version(doc, strlen(doc), v) && !strcmp(v, "20261219.1"));
+    CHECK(!console_kaihen_version("{}", 2, v) && !v[0]);
+    CHECK(!console_kaihen_version("{\"version\": 3}", 14, v));
+    CHECK(!console_kaihen_version("{\"version\": \"2026", 17, v));
+    CHECK(!console_kaihen_version("{\"version\":\"\"}", 14, v));
+}
+
 int main(void)
 {
     test_agent_source();
     test_latest_agent();
+    test_switch2();
+    test_switch1_unchanged();
+    test_kaihen_version();
     return CHECK_DONE("system: assertions passed");
 }

@@ -315,6 +315,12 @@ homebrew opens its own `BlSession` as before. The wire structures and the
 layout of the publish and order buffers are in `bl_relay.h`, the same text both
 sides compile.
 
+On a Switch 2 there is no service to register: the agent is a kaiHEN plugin
+(`boreale-link`). `bl_relay_nx` sees kaiHEN by the `ldr:ro` session its loader
+hands homebrews, opens the plugin through HEN and says `BlRelayCmd_Attach`
+before the usual commands; a homebrew changes nothing. A plugin from before the
+relay refuses it, and the homebrew keeps its own connection.
+
 ## Tests
 
 ```sh

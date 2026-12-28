@@ -275,15 +275,21 @@ SeanHeuc 20261219.1).
 |---|---|---|
 | Started by | `boot2`, or PlayGuard | a homebrew, after each boot |
 | PlayGuard reaches it | `smGetService("pg:agent")` | `henOpenPlugin("boreale-link")`: the same commands on the session |
-| `bl:link` (the other homebrews) | offered | not offered |
+| `bl:link` (the other homebrews) | offered as a service | on a session of the plugin: `bl_relay_nx` opens it through HEN and says `BlRelayCmd_Attach` first |
 | Stopped by | `bl:link`'s `Shutdown`, or `pm:shell` | HEN's plugin stop |
 | What it may open | `service_access` | what kaiHEN gives a plugin |
+
+The `capabilities` and `system` documents say `"platform": "switch2"`; the
+`system` document also gives `hardware.model` `switch2` and `versions.kaihen`
+(the `version` of `sdmc:/kaihen/system.json`, the release on the card), and no
+`atmosphere` nor `hekate`. A homebrew reaches the relay only while the plugin
+runs, so after PlayGuard started it.
 
 It reads and writes as on a Switch 1, under the same rule: it changes the
 console only when `nro_state.txt` says read-only is off for this firmware,
 which on a Switch 2 takes PlayGuard's developer mode and its confirmation.
 **Untried on a console**: which services kaiHEN lets a plugin open, the plugin's
-threads and memory, PlayGuard's session on it and every write.
+threads and memory, PlayGuard's session on it, a homebrew's relay and every write.
 
 ## Which agent runs, and whether there is a newer one
 

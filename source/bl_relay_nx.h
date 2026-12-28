@@ -16,7 +16,9 @@ extern "C" {
 #endif
 
 // Whether an agent serves `bl:link` (the service is registered; sm is not
-// asked for one that is not, it would wait until it is).
+// asked for one that is not, it would wait until it is). On a Switch 2, whether
+// HEN lists the agent's plugin (BL_RELAY_PLUGIN): one from before the relay is
+// listed too, and `bl_relay_open` then fails.
 bool bl_relay_available(void);
 
 // Opens the session for `module` (a BL_APP-valid name) and says Hello.

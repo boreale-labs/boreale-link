@@ -164,7 +164,7 @@ static const SyncEntity ENTITIES[] = {
     // The console itself (the system document): versions, hardware, storage,
     // power, network. Diagnostic but for what a parent may want on a card.
     { "model", "sensor", SyncWrite_None, "Model", "{{ value_json.hardware.model }}",
-      "\"dev_cla\":\"enum\",\"ops\":[\"erista\",\"mariko\",\"lite\",\"oled\",\"other\"]," E_DIAG E_OFF, T_HARDWARE },
+      "\"dev_cla\":\"enum\",\"ops\":[\"erista\",\"mariko\",\"lite\",\"oled\",\"other\",\"switch2\"]," E_DIAG E_OFF, T_HARDWARE },
     { "nickname", "sensor", SyncWrite_None, "Console nickname", "{{ value_json.hardware.nickname }}",
       "\"ic\":\"mdi:tag-text-outline\"," E_DIAG E_OFF, T_HARDWARE },
     { "region", "sensor", SyncWrite_None, "Region", "{{ value_json.hardware.region }}",
