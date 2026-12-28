@@ -42,7 +42,8 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
     bl_json_init(&j, out, cap);
     bl_json_obj(&j);
     bl_json_kint(&j, "schema", SYNC_SCHEMA);
-    bl_json_kstr(&j, "platform", SYNC_PLATFORM);   // what the console is, whatever is published
+    const bool sw2 = console_is_switch2(s->sys, s->live);
+    bl_json_kstr(&j, "platform", sync_platform(sw2));   // what the console is, whatever is published
     bl_json_kint_or_null(&j, "ts", s->ts != 0, (int64_t)s->ts);
 
     bl_json_key(&j, "versions");
@@ -51,7 +52,8 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
     kversion(&j, "firmware", hos != 0, (hos >> 16) & 0xFF, (hos >> 8) & 0xFF, hos & 0xFF);
     kversion(&j, "atmosphere", si && si->ams_valid, si ? si->ams_major : 0, si ? si->ams_minor : 0,
              si ? si->ams_micro : 0);
-    bl_json_kstr_or_null(&j, "hekate", hw ? s->hekate : NULL);
+    bl_json_kstr_or_null(&j, "hekate", hw && !sw2 ? s->hekate : NULL);   // a card's hekate says nothing of a Switch 2
+    if (sw2) bl_json_kstr_or_null(&j, "kaihen", lh && lh->kaihen[0] ? lh->kaihen : NULL);   // added to schema 1, a Switch 2 only
     bl_json_kstr_or_null(&j, "app", s->app_version);
     bl_json_kstr_or_null(&j, "agent", s->agent_version);
     bl_json_kstr_or_null(&j, "agent_build", s->agent_build);   // added to schema 1: a reader that does not know it skips it
@@ -122,7 +124,8 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
 
     bl_json_key(&j, "hardware");
     bl_json_obj(&j);
-    bl_json_kstr_or_null(&j, "model", lh ? console_model_name(lh->model) : NULL);
+    const ConsoleModel model = !hw ? ConsoleModel_Unknown : sw2 ? ConsoleModel_Switch2 : lh ? lh->model : ConsoleModel_Unknown;
+    bl_json_kstr_or_null(&j, "model", console_model_name(model));
     bl_json_kstr_or_null(&j, "nickname", lh ? lh->nickname : NULL);
     bl_json_kstr_or_null(&j, "region", lh ? lh->region : NULL);
     const SysStorage st = si ? sysinfo_storage(si) : SysStorage_Unknown;

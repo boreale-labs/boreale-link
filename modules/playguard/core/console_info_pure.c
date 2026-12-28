@@ -32,7 +32,7 @@ ConsoleModel console_model_of(int product_model)
 
 const char *console_model_name(ConsoleModel m)
 {
-    static const char *const NAMES[] = { NULL, "erista", "mariko", "lite", "oled", "other" };
+    static const char *const NAMES[] = { NULL, "erista", "mariko", "lite", "oled", "other", "switch2" };
     return (unsigned)m < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[m] : NULL;
 }
 
@@ -101,4 +101,37 @@ bool console_hekate(const char *sd_root, char out[16])
     uint8_t head[1024];
     const size_t n = read_head(path, head, sizeof(head));
     return n && console_hekate_version(head, n, out);
+}
+
+bool console_kaihen_version(const char *json, size_t len, char out[32])
+{
+    static const char KEY[] = "\"version\"";
+    const size_t k = sizeof(KEY) - 1;
+    out[0] = '\0';
+    for (size_t i = 0; i + k <= len; i++) {
+        if (memcmp(json + i, KEY, k) != 0) continue;
+        size_t at = i + k;
+        while (at < len && (json[at] == ' ' || json[at] == ':')) at++;
+        if (at >= len || json[at++] != '"') return false;
+        size_t n = 0;
+        while (at + n < len && json[at + n] != '"') {
+            const unsigned char c = (unsigned char)json[at + n];
+            if (c < 0x20 || c > 0x7E || c == '\\' || n >= 31) return false;
+            n++;
+        }
+        if (!n || at + n >= len) return false;
+        memcpy(out, json + at, n);
+        out[n] = '\0';
+        return true;
+    }
+    return false;
+}
+
+bool console_kaihen(const char *sd_root, char out[32])
+{
+    char path[256];
+    join(path, sizeof(path), sd_root, "kaihen/system.json");
+    uint8_t head[1024];
+    const size_t n = read_head(path, head, sizeof(head));
+    return console_kaihen_version((const char *)head, n, out);
 }

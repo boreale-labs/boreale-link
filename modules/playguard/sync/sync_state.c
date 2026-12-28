@@ -425,14 +425,14 @@ size_t sync_names_build(uint64_t ts, const SyncAppName *apps, size_t n_apps, con
     return bl_json_end(&j);
 }
 
-size_t sync_capabilities_build(const char *sw_version, bool playguard, const SyncRelayModule *relayed,
+size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playguard, const SyncRelayModule *relayed,
                                size_t n_relayed, char *out, size_t cap)
 {
     BlJson j;
     bl_json_init(&j, out, cap);
     bl_json_obj(&j);
     bl_json_kint(&j, "schema", SYNC_CAPABILITIES_SCHEMA);
-    bl_json_kstr(&j, "platform", SYNC_PLATFORM);
+    bl_json_kstr(&j, "platform", sync_platform(switch2));
     bl_json_key(&j, "modules");
     bl_json_obj(&j);
     if (playguard) {

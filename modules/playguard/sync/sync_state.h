@@ -163,9 +163,14 @@ size_t sync_event_build(const char *source, uint64_t ts, const char *event_type,
 // with the schema of its documents and its version when its module is on
 // (`playguard`: false on an agent that runs without PlayGuard), then the
 // homebrews that relay.
-#define SYNC_PLATFORM "switch"
+#define SYNC_PLATFORM         "switch"
+#define SYNC_PLATFORM_SWITCH2 "switch2"   // console_is_switch2 (core/console_info.h)
+static inline const char *sync_platform(bool switch2)
+{
+    return switch2 ? SYNC_PLATFORM_SWITCH2 : SYNC_PLATFORM;
+}
 #define SYNC_CAPABILITIES_SCHEMA 1
-size_t sync_capabilities_build(const char *sw_version, bool playguard, const SyncRelayModule *relayed,
+size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playguard, const SyncRelayModule *relayed,
                                size_t n_relayed, char *out, size_t cap);
 
 // Minutes played today by the console timer's own count (today's limit minus

@@ -21,6 +21,89 @@ static bool has_service(const char *name)
     return R_SUCCEEDED(rc) && has;
 }
 
+// ---- a Switch 2 (kaiHEN) ----
+// No service there: the agent is a plugin, opened through HEN. The commands of
+// HEN's homebrew session (libkaihen/include/kaihen/protocol.h) are sent here:
+// the devkit's headers have none, and a Switch 1 build runs on a Switch 2 too.
+#define RO_HOMEBREW_SESSION 65004
+#define HEN_PLUGIN_COUNT    20
+#define HEN_PLUGIN_NAME     21
+#define HEN_PLUGIN_OPEN     22
+#define HEN_PLUGINS_MAX     64
+
+typedef struct {
+    char name[64];
+} HenName;
+
+// kaiHEN's loader hands homebrews its own `ldr:ro` session. Atmosphère's gives
+// none, so nothing below runs on a Switch 1.
+static bool on_kaihen(void)
+{
+    return smGetServiceOverride(smEncodeName("ldr:ro")) != INVALID_HANDLE;
+}
+
+static Result hen_session(Service *out)
+{
+    Service ro;
+    serviceCreate(&ro, smGetServiceOverride(smEncodeName("ldr:ro")));
+    ro.own_handle = 0;   // the loader's: not to be closed
+    Handle session = INVALID_HANDLE;
+    const u64 pid = 0;
+    const Result rc = serviceDispatchIn(&ro, RO_HOMEBREW_SESSION, pid, .in_send_pid = true,
+                                        .out_handle_attrs = { SfOutHandleAttr_HipcCopy }, .out_handles = &session);
+    if (R_SUCCEEDED(rc)) serviceCreate(out, session);
+    return rc;
+}
+
+static bool plugin_published(void)
+{
+    Service hen;
+    if (R_FAILED(hen_session(&hen))) return false;
+    bool found = false;
+    u32 count = 0;
+    if (R_FAILED(serviceDispatchOut(&hen, HEN_PLUGIN_COUNT, count))) count = 0;
+    for (u32 i = 0; !found && i < count && i < HEN_PLUGINS_MAX; i++) {
+        HenName n;
+        memset(&n, 0, sizeof(n));
+        if (R_FAILED(serviceDispatchInOut(&hen, HEN_PLUGIN_NAME, i, n))) break;
+        n.name[sizeof(n.name) - 1] = '\0';
+        found = strcmp(n.name, BL_RELAY_PLUGIN) == 0;
+    }
+    serviceClose(&hen);
+    return found;
+}
+
+static Result plugin_open(Service *out)
+{
+    Service hen;
+    Result rc = hen_session(&hen);
+    if (R_FAILED(rc)) return rc;
+    HenName n;
+    memset(&n, 0, sizeof(n));
+    snprintf(n.name, sizeof(n.name), "%s", BL_RELAY_PLUGIN);
+    Handle session = INVALID_HANDLE;
+    rc = serviceDispatchIn(&hen, HEN_PLUGIN_OPEN, n, .out_handle_attrs = { SfOutHandleAttr_HipcCopy },
+                           .out_handles = &session);
+    serviceClose(&hen);
+    if (R_FAILED(rc)) return rc;
+    serviceCreate(out, session);
+    rc = serviceDispatch(out, BlRelayCmd_Attach);
+    if (R_FAILED(rc)) serviceClose(out);   // a plugin from before the relay
+    return rc;
+}
+
+// ---- the agent, wherever it is ----
+
+static bool agent_there(void)
+{
+    return on_kaihen() ? plugin_published() : has_service(BL_RELAY_SERVICE);
+}
+
+static Result agent_session(Service *srv)
+{
+    return on_kaihen() ? plugin_open(srv) : smGetService(srv, BL_RELAY_SERVICE);
+}
+
 // A call that failed because the agent went away ends the session.
 static Result checked(Result rc)
 {
@@ -30,7 +113,7 @@ static Result checked(Result rc)
 
 bool bl_relay_available(void)
 {
-    return s_open || has_service(BL_RELAY_SERVICE);
+    return s_open || agent_there();
 }
 
 bool bl_relay_open(const char *module, const char *version, BlRelayHelloReply *reply, uint32_t *result)
@@ -41,8 +124,8 @@ bool bl_relay_open(const char *module, const char *version, BlRelayHelloReply *r
     if (result) *result = 0;
     if (!bl_relay_module_ok(module)) return false;
     if (!s_open) {
-        if (!has_service(BL_RELAY_SERVICE)) return false;
-        const Result rc = smGetService(&s_srv, BL_RELAY_SERVICE);
+        if (!agent_there()) return false;
+        const Result rc = agent_session(&s_srv);
         if (result) *result = rc;
         if (R_FAILED(rc)) return false;
         s_open = true;
@@ -117,8 +200,8 @@ uint32_t bl_relay_status(BlRelayStatus *out)
 // A session for one control call: no module, no Hello.
 static Result control_open(Service *srv)
 {
-    if (!has_service(BL_RELAY_SERVICE)) return MAKERESULT(Module_Libnx, LibnxError_NotFound);
-    return smGetService(srv, BL_RELAY_SERVICE);
+    if (!agent_there()) return MAKERESULT(Module_Libnx, LibnxError_NotFound);
+    return agent_session(srv);
 }
 
 uint32_t bl_relay_info(BlRelayInfo *out)

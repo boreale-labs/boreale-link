@@ -22,6 +22,10 @@ extern "C" {
 #endif
 
 #define BL_RELAY_SERVICE  "bl:link"
+// A Switch 2 has no service to register: the agent is a kaiHEN plugin of this
+// name, opened through HEN, whose sessions serve `pg:agent` until the first
+// request says BlRelayCmd_Attach.
+#define BL_RELAY_PLUGIN   "boreale-link"
 // The protocol of the relay's commands. A change to a structure the two sides
 // exchange, or to a command's meaning, raises it; an agent that speaks another
 // one refuses the session and the homebrew falls back to its own connection.
@@ -46,6 +50,10 @@ typedef enum {
     BlRelayCmd_Resume   = 7,   // come back: the update did not happen, or is done (a restart comes back by itself)
     BlRelayCmd_SetVersion  = 8,   // in buffer: the homebrew's whole version (after Hello, whose copy may be cut)
     BlRelayCmd_InfoVersion = 9,   // control. out buffer: the agent's whole version, NUL-terminated
+    // kaiHEN plugin only, first on a session: the rest of it is the relay's.
+    // Outside `pg:agent`'s numbers (AgentCmd_*): a plugin from before it answers
+    // an unknown command, and the homebrew keeps its own connection.
+    BlRelayCmd_Attach      = 100,
 } BlRelayCmd;
 
 // The structures the two sides exchange (the same compiler, the same ABI:
