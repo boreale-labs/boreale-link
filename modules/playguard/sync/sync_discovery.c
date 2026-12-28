@@ -52,7 +52,11 @@ void sync_device_of(const SysInfo *sys, const ConsoleLive *live, SyncDevice *out
     if (live) {
         out->model = live->model;
         snprintf(out->nickname, sizeof(out->nickname), "%s", live->nickname);
-        snprintf(out->kaihen, sizeof(out->kaihen), "%s", live->kaihen);
+        const char *fork = !strcmp(live->kaihen_fork, "sean")      ? " (Sean)"
+                           : !strcmp(live->kaihen_fork, "okaihen")   ? " (okaihen)"
+                           : !strcmp(live->kaihen_fork, "ouncebrew") ? " (ouncebrew)"
+                                                                     : "";
+        if (live->kaihen[0]) snprintf(out->kaihen, sizeof(out->kaihen), "%.19s%s", live->kaihen, fork);
     }
     if (console_is_switch2(sys, live)) out->model = ConsoleModel_Switch2;
     if (!sys) return;

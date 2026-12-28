@@ -45,6 +45,7 @@ typedef struct {
     char         ssid[33];
     uint64_t     uptime_s;         // since the console started (not since it woke up); 0 unknown
     char         kaihen[32];       // Switch 2: kaiHEN's release on the SD card ("20261219.1"); "" unknown or elsewhere
+    char         kaihen_fork[12];  // Switch 2: whose kaiHEN ("sean", "okaihen", "ouncebrew", "unknown")
 } ConsoleLive;
 
 // Space on a storage, in MiB; -1 unknown.
@@ -104,6 +105,12 @@ bool console_hekate(const char *sd_root, char out[16]);
 bool console_kaihen_version(const char *json, size_t len, char out[32]);
 // The same from `sd_root`/kaihen/system.json.
 bool console_kaihen(const char *sd_root, char out[32]);
+
+// Whose kaiHEN runs: "okaihen" when its HEN answered a command only it has,
+// else the fork that alone published this release, else "unknown". The forks
+// share HEN's other commands and number their releases by date, so a number
+// two of them used, or one not listed, names nobody.
+const char *console_kaihen_fork(bool okaihen_answers, const char *version);
 
 #ifdef __cplusplus
 }
