@@ -112,6 +112,12 @@ bool console_kaihen(const char *sd_root, char out[32]);
 // two of them used, or one not listed, names nobody.
 const char *console_kaihen_fork(bool okaihen_answers, const char *version);
 
+// The kaiHEN of this console and nothing else (libnx, console_info.c): the
+// card's release ("" unreadable) and whose it is. false, both empty, on
+// anything but a Switch 2. What console_live_read puts in ConsoleLive, for a
+// homebrew that does not want the rest of that read.
+bool console_kaihen_read(char version[32], char fork[12]);
+
 #ifdef __cplusplus
 }
 #endif
