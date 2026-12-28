@@ -285,11 +285,26 @@ The `capabilities` and `system` documents say `"platform": "switch2"`; the
 `atmosphere` nor `hekate`. A homebrew reaches the relay only while the plugin
 runs, so after PlayGuard started it.
 
+`versions.kaihen_fork` says whose kaiHEN it is, and the discovery device shows
+it beside the release. The plugin and the relay use only what the forks share.
+
+| Value | How it is known |
+|---|---|
+| `okaihen` | its running HEN answers a command only it has (it reads its notification setting, changes nothing) |
+| `sean` | the card's release is one only SeanHeuc/kaihen published |
+| `ouncebrew` | the card's release is one only ouncebrew/kaihen (the original) published |
+| `unknown` | anything else: a release both published, a newer one, a local build |
+
+Sean's fork and the original answer HEN the same way, so only the release tells
+them apart: the list is `KAIHEN_RELEASES` in
+`modules/playguard/core/console_info_pure.c`, and a new release reads as
+`unknown` until it is added there.
+
 It reads and writes as on a Switch 1, under the same rule: it changes the
 console only when `nro_state.txt` says read-only is off for this firmware,
 which on a Switch 2 takes PlayGuard's developer mode and its confirmation.
 **Untried on a console**: which services kaiHEN lets a plugin open, the plugin's
-threads and memory, PlayGuard's session on it, a homebrew's relay and every write.
+threads and memory, PlayGuard's session on it, the fork read from HEN, a homebrew's relay and every write.
 
 ## Which agent runs, and whether there is a newer one
 

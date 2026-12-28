@@ -54,6 +54,7 @@ size_t sync_system_build(const SyncSystem *s, char *out, size_t cap)
              si ? si->ams_micro : 0);
     bl_json_kstr_or_null(&j, "hekate", hw && !sw2 ? s->hekate : NULL);   // a card's hekate says nothing of a Switch 2
     if (sw2) bl_json_kstr_or_null(&j, "kaihen", lh && lh->kaihen[0] ? lh->kaihen : NULL);   // added to schema 1, a Switch 2 only
+    if (sw2) bl_json_kstr_or_null(&j, "kaihen_fork", !lh ? NULL : lh->kaihen_fork[0] ? lh->kaihen_fork : "unknown");
     bl_json_kstr_or_null(&j, "app", s->app_version);
     bl_json_kstr_or_null(&j, "agent", s->agent_version);
     bl_json_kstr_or_null(&j, "agent_build", s->agent_build);   // added to schema 1: a reader that does not know it skips it

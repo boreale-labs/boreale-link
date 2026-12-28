@@ -95,6 +95,48 @@ static void stage_end(void)
     if (what && g_slow && ms >= g_slow_ms) g_slow(what, (uint32_t)ms);
 }
 
+// ---- a Switch 2: whose kaiHEN ----
+
+// HEN's homebrew session and the one command of it only okaihen has
+// (libkaihen/include/kaihen/protocol.h): it reads its notification setting and
+// changes nothing. The others answer "unknown command".
+#define RO_ATTACH_PROCESS                 65019
+#define RO_HOMEBREW_SESSION               65004
+#define HEN_GET_NOTIFICATION_SETTING      32
+
+static bool okaihen_answers(void)
+{
+    // A homebrew has ldr:ro from kaiHEN's loader; a plugin asks HEN's sm for
+    // one and binds it to itself first.
+    const Handle given = smGetServiceOverride(smEncodeName("ldr:ro"));
+    Service ro;
+    const u64 pid = 0;
+    Result rc = 0;
+    if (given != INVALID_HANDLE) {
+        serviceCreate(&ro, given);
+        ro.own_handle = 0;   // the loader's: not to be closed
+    } else {
+        rc = smGetService(&ro, "ldr:ro");
+        if (R_FAILED(rc)) return false;
+        rc = serviceDispatchIn(&ro, RO_ATTACH_PROCESS, pid, .in_send_pid = true, .in_num_handles = 1,
+                               .in_handles = { CUR_PROCESS_HANDLE });
+    }
+    Handle session = INVALID_HANDLE;
+    if (R_SUCCEEDED(rc))
+        rc = serviceDispatchIn(&ro, RO_HOMEBREW_SESSION, pid, .in_send_pid = true,
+                               .out_handle_attrs = { SfOutHandleAttr_HipcCopy }, .out_handles = &session);
+    bool yes = false;
+    if (R_SUCCEEDED(rc)) {
+        Service hen;
+        serviceCreate(&hen, session);
+        u8 setting = 0;
+        yes = R_SUCCEEDED(serviceDispatchOut(&hen, HEN_GET_NOTIFICATION_SETTING, setting));
+        serviceClose(&hen);
+    }
+    serviceClose(&ro);
+    return yes;
+}
+
 static void read_setsys(ConsoleLive *out)
 {
     stage_begin("set:sys (model, nickname)");
@@ -104,6 +146,8 @@ static void read_setsys(ConsoleLive *out)
         if (sys_platform_get_is_switch2()) {
             out->model = ConsoleModel_Switch2;
             if (!console_kaihen("sdmc:/", out->kaihen)) out->kaihen[0] = '\0';
+            snprintf(out->kaihen_fork, sizeof(out->kaihen_fork), "%s",
+                     console_kaihen_fork(okaihen_answers(), out->kaihen));
         }
         nickname_of(out->nickname);
         setsysExit();

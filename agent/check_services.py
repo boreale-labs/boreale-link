@@ -29,6 +29,9 @@ NO_SERVICE = {"sm"}   # sm itself is a named port
 # Compiled with the shared module, but only the apps call it.
 APPS_ONLY = {"ns": "playstats.c", "account": "playstats.c"}
 # Asked first, with a listed service as the fallback (time_ops.c).
+# Opened on a Switch 2 only, where the agent is a kaiHEN plugin and there is no
+# list: an Atmosphère must not grant it.
+KAIHEN_ONLY = {"ldr:ro": "console_info.c"}
 WITH_FALLBACK = {"time:s": "time:u"}
 
 
@@ -64,6 +67,8 @@ def main():
                 opened.setdefault(service, name)
 
     for service, name in sorted(opened.items()):
+        if KAIHEN_ONLY.get(service) == name:
+            continue
         if service not in access and WITH_FALLBACK.get(service) not in access:
             errors.append(f"{name} opens {service}: not in service_access")
     for service, name in sorted(offered.items()):

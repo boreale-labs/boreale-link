@@ -135,3 +135,22 @@ bool console_kaihen(const char *sd_root, char out[32])
     const size_t n = read_head(path, head, sizeof(head));
     return console_kaihen_version((const char *)head, n, out);
 }
+
+// Releases only one of them published, read on 2026-12-28: SeanHeuc/kaihen and
+// ouncebrew/kaihen. Both released 20261127.1, 20261128.1 and 20261201.1: not
+// listed. okaihen publishes no numbered release (its builds say "dev").
+static const struct {
+    const char *version, *fork;
+} KAIHEN_RELEASES[] = {
+    { "20261127", "ouncebrew" },   { "20261128", "ouncebrew" },   { "20261201", "ouncebrew" },
+    { "20261130.1", "sean" },      { "20261201.2", "sean" },      { "20261202.1", "sean" },
+    { "20261208.1", "sean" },      { "20261219.1", "sean" },
+};
+
+const char *console_kaihen_fork(bool okaihen_answers, const char *version)
+{
+    if (okaihen_answers) return "okaihen";
+    for (size_t i = 0; version && i < sizeof(KAIHEN_RELEASES) / sizeof(KAIHEN_RELEASES[0]); i++)
+        if (!strcmp(version, KAIHEN_RELEASES[i].version)) return KAIHEN_RELEASES[i].fork;
+    return "unknown";
+}

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "sync_discovery.h"
 #include "sync_system.h"
 #include "check.h"
 
@@ -59,13 +60,19 @@ static void test_switch2(void)
     CHECK(strstr(out, "\"atmosphere\":null"));
     live.model = ConsoleModel_Switch2;
     snprintf(live.kaihen, sizeof(live.kaihen), "20261219.1");
-    CHECK(strstr(build(&s), "\"kaihen\":\"20261219.1\""));
+    CHECK(strstr(build(&s), "\"kaihen\":\"20261219.1\",\"kaihen_fork\":\"unknown\""));
+    snprintf(live.kaihen_fork, sizeof(live.kaihen_fork), "sean");
+    CHECK(strstr(build(&s), "\"kaihen_fork\":\"sean\""));
+    SyncDevice dev;
+    sync_device_of(&si, &live, &dev);
+    CHECK(!strcmp(dev.kaihen, "20261219.1 (Sean)"));
     // Hardware not published: what the console is stays, the rest goes.
     SyncConf c;
     sync_conf_defaults(&c);
     c.publish_hardware = false;
     s.conf = &c;
-    CHECK(strstr(build(&s), "\"platform\":\"switch2\"") && strstr(out, "\"kaihen\":null") && strstr(out, "\"model\":null"));
+    CHECK(strstr(build(&s), "\"platform\":\"switch2\"") && strstr(out, "\"kaihen\":null,\"kaihen_fork\":null") &&
+          strstr(out, "\"model\":null"));
 }
 
 static void test_switch1_unchanged(void)
@@ -77,7 +84,18 @@ static void test_switch1_unchanged(void)
     live.model = ConsoleModel_Oled;
     SyncSystem s = { .sys = &si, .live = &live, .hekate = "6.5.4" };
     CHECK(strstr(build(&s), "\"platform\":\"switch\"") && strstr(out, "\"model\":\"oled\""));
-    CHECK(strstr(out, "\"hekate\":\"6.5.4\"") && !strstr(out, "kaihen"));
+    CHECK(strstr(out, "\"hekate\":\"6.5.4\"") && !strstr(out, "kaihen"));   // no kaihen_fork either
+}
+
+static void test_kaihen_fork(void)
+{
+    CHECK(!strcmp(console_kaihen_fork(true, "dev"), "okaihen"));
+    CHECK(!strcmp(console_kaihen_fork(true, "20261219.1"), "okaihen"));   // the running HEN wins over the card
+    CHECK(!strcmp(console_kaihen_fork(false, "20261208.1"), "sean"));
+    CHECK(!strcmp(console_kaihen_fork(false, "20261201"), "ouncebrew"));
+    CHECK(!strcmp(console_kaihen_fork(false, "20261201.1"), "unknown"));   // both released it
+    CHECK(!strcmp(console_kaihen_fork(false, "dev"), "unknown"));
+    CHECK(!strcmp(console_kaihen_fork(false, ""), "unknown"));
 }
 
 static void test_kaihen_version(void)
@@ -98,5 +116,6 @@ int main(void)
     test_switch2();
     test_switch1_unchanged();
     test_kaihen_version();
+    test_kaihen_fork();
     return CHECK_DONE("system: assertions passed");
 }
