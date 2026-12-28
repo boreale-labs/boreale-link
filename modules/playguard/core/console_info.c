@@ -137,6 +137,15 @@ static bool okaihen_answers(void)
     return yes;
 }
 
+bool console_kaihen_read(char version[32], char fork[12])
+{
+    version[0] = fork[0] = '\0';
+    if (!sys_platform_get_is_switch2()) return false;
+    if (!console_kaihen("sdmc:/", version)) version[0] = '\0';
+    snprintf(fork, 12, "%s", console_kaihen_fork(okaihen_answers(), version));
+    return true;
+}
+
 static void read_setsys(ConsoleLive *out)
 {
     stage_begin("set:sys (model, nickname)");
@@ -145,9 +154,7 @@ static void read_setsys(ConsoleLive *out)
         if (OK(setsysGetProductModel(&model))) out->model = console_model_of((int)model);
         if (sys_platform_get_is_switch2()) {
             out->model = ConsoleModel_Switch2;
-            if (!console_kaihen("sdmc:/", out->kaihen)) out->kaihen[0] = '\0';
-            snprintf(out->kaihen_fork, sizeof(out->kaihen_fork), "%s",
-                     console_kaihen_fork(okaihen_answers(), out->kaihen));
+            console_kaihen_read(out->kaihen, out->kaihen_fork);
         }
         nickname_of(out->nickname);
         setsysExit();
