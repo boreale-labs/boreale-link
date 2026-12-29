@@ -8,7 +8,8 @@
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=${BIN:-$HERE/out/boreale-link-host}
-PORT=${PORT:-18832}
+# Its own port: smoke.sh takes 18831 and the one after for its second broker.
+PORT=${PORT:-18851}
 A=aaaa0001
 B=bbbb0002
 WORK=$(mktemp -d)
