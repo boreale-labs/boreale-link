@@ -4,6 +4,7 @@
 // an answer cut and asked again, a file written again meanwhile), which of
 // the two wins, the days missed, what is erased.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,11 +30,18 @@ static void fresh(void)
     mkdir(archive, 0777);
 }
 
+// A file of the test, made with stated rights.
+static FILE *wopen(const char *path, bool append)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC), 0644);
+    return fd < 0 ? NULL : fdopen(fd, append ? "ab" : "wb");
+}
+
 static void put(const char *dir, const char *name, const char *text)
 {
     char path[256];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
-    FILE *f = fopen(path, "wb");
+    FILE *f = wopen(path, false);
     REQUIRE(f != NULL);
     fputs(text, f);
     fclose(f);
@@ -356,7 +364,7 @@ static void test_pages_and_rewrite(void)
     // A day with more games than one message holds, then a short one.
     char path[256];
     snprintf(path, sizeof(path), "%s/2026.json", archive);
-    FILE *f = fopen(path, "wb");
+    FILE *f = wopen(path, false);
     REQUIRE(f != NULL);
     fputs("{\n \"schema\": 1,\n \"source\": \"PlayGuard\",\n \"rows\": [", f);
     for (int i = 0; i < 90; i++)
@@ -383,7 +391,7 @@ static void test_pages_and_rewrite(void)
         days += what == SyncGaDays_Day;
         // PlayGuard writes its history again while it is sent: nothing is sent twice or lost.
         if (pages == 1 && what == SyncGaDays_Page) {
-            f = fopen(path, "ab");
+            f = wopen(path, true);
             REQUIRE(f != NULL);
             fputs("\n", f);
             fclose(f);

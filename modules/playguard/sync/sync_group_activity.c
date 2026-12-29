@@ -3,6 +3,7 @@
 #include "sync_group_activity.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -482,6 +483,26 @@ static void year_path(char out[PATH_BUF], const char *dir, int year)
     snprintf(out, PATH_BUF, "%.*s/%04d.json", SYNC_GA_PATH - 1, dir, year % 10000);
 }
 
+// A file to write, made with the rights the library's other files have
+// (fopen alone would leave them to the process's mask).
+static FILE *open_write(const char *path, bool append)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC), 0644);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, append ? "ab" : "wb");
+    if (!f) close(fd);
+    return f;
+}
+
+// The folder of a console under `root`. Its name is written from the id's
+// value, not from its text: nothing that came from a file or from the broker
+// reaches a path as it was received. `console` passed sync_group_console_ok.
+static void console_dir(char *out, size_t cap, const char *root, const char *console)
+{
+    const unsigned long id = strtoul(console, NULL, 16);
+    snprintf(out, cap, "%.*s/%08lx", (int)(cap - SYNC_ID_LEN - 2), root, id & 0xfffffffful);
+}
+
 // The file, or its whole new text when a replacement was cut between the two renames.
 static FILE *open_read(const char *path)
 {
@@ -518,7 +539,7 @@ static bool write_whole(const char *path, const char *text, size_t len)
 {
     char part[PATH_BUF + 8];
     snprintf(part, sizeof(part), "%s.part", path);
-    FILE *f = fopen(part, "wb");
+    FILE *f = open_write(part, false);
     if (!f) return false;
     const bool ok = fwrite(text, 1, len, f) == len;
     if (!close_synced(f) || !ok) {
@@ -620,7 +641,7 @@ void sync_ga_store_open(SyncGaStore *s, const char *root, const char *console, u
     if (!sync_group_console_ok(console)) return;
     if (strlen(root) + 1 + SYNC_ID_LEN >= sizeof(s->dir)) return;
     mkdir(root, 0777);
-    snprintf(s->dir, sizeof(s->dir), "%.*s/%.*s", (int)(sizeof(s->dir) - SYNC_ID_LEN - 2), root, SYNC_ID_LEN, console);
+    console_dir(s->dir, sizeof(s->dir), root, console);
     mkdir(s->dir, 0777);
     memcpy(s->console, console, SYNC_ID_LEN + 1);
     char path[PATH_BUF], text[3072];
@@ -654,7 +675,7 @@ bool sync_ga_store_erase(const char *root, const char *console)
     if (!sync_group_console_ok(console)) return false;
     char dir[SYNC_GA_PATH], path[SYNC_GA_PATH + 300];
     if (strlen(root) + 1 + SYNC_ID_LEN >= sizeof(dir)) return false;
-    snprintf(dir, sizeof(dir), "%.*s/%.*s", (int)(sizeof(dir) - SYNC_ID_LEN - 2), root, SYNC_ID_LEN, console);
+    console_dir(dir, sizeof(dir), root, console);
     DIR *d = opendir(dir);
     if (!d) return false;
     unsigned files = 0;
@@ -686,7 +707,7 @@ static FILE *pending_open(const SyncGaStore *s)
 {
     char path[PATH_BUF];
     path_of(path, s->dir, "pending.jsonl");
-    return fopen(path, "ab");
+    return open_write(path, true);
 }
 
 static void seen_note(SyncGaIndex *x, const char *date, uint32_t hash)
@@ -875,7 +896,7 @@ SyncGaDays sync_ga_store_days(SyncGaStore *s, SyncGaWork *w, const char *text, s
                  (unsigned)x->of);
         return SyncGaDays_Day;
     }
-    FILE *part = fopen(path, page == 0 ? "wb" : "ab");
+    FILE *part = open_write(path, page != 0);
     if (!part) return SyncGaDays_Ignored;
     const uint32_t count = rows_out(part, w, text, n, rows, date);
     if (!close_synced(part)) return SyncGaDays_Ignored;
@@ -1069,7 +1090,7 @@ static int fold_year(SyncGaStore *s, SyncGaWork *w, int year, const char *floor,
             }
         }
     }
-    FILE *out = fopen(part, "wb");
+    FILE *out = open_write(part, false);
     if (!out) {
         if (old) fclose(old);
         return -1;
