@@ -10,6 +10,7 @@
 //   relay close <module>
 //   relay shutdown | relay resume            a manager asks the agent to leave / come back
 //   pg open <version> | pg close | pg foreground <0|1>   PlayGuard's pg:agent session
+//   pg reload                                PlayGuard saved its files (ReloadConfig)
 //   console <command…>                       the made-up console (fake_console.c)
 //   crash                                    exit at once, the last will not sent
 //
@@ -169,6 +170,14 @@ static void pg_foreground(bool on)
     say(rc ? "ERR pg foreground (rc 0x%x)" : "OK pg foreground", (unsigned)rc);
 }
 
+static void pg_reload(void)
+{
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    const uint32_t rc = call_pg(AgentCmd_ReloadConfig, &c);
+    say(rc ? "ERR pg reload (rc 0x%x)" : "OK pg reload", (unsigned)rc);
+}
+
 static void pg_close(void)
 {
     pthread_mutex_lock(&g_lock);
@@ -227,6 +236,8 @@ static void command(char *line)
         relay_control(BlRelayCmd_Resume, "resume");
     } else if (sscanf(line, "pg open %23s", a) == 1) {
         pg_open(a);
+    } else if (!strcmp(line, "pg reload")) {
+        pg_reload();
     } else if (!strcmp(line, "pg close")) {
         pg_close();
     } else if (sscanf(line, "pg foreground %39s", b) == 1) {

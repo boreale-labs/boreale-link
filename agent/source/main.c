@@ -1638,9 +1638,12 @@ static void host_relay(void *ctx, const char *rel, const void *payload, size_t l
 // PlayGuard keeps the list in group.json, behind the PIN; the agent publishes
 // it as the console's card, reads the cards of the others, and brings the
 // list in line with them: a console asked for that accepted becomes linked,
-// one that left is dropped. It writes group.json for that only, never while
-// PlayGuard is open (the list is then PlayGuard's to change), and tells
-// PlayGuard what it sees in sync/group_view.json. Everything here runs on the
+// one that left is dropped. It writes group.json for that only, PlayGuard open
+// or not: the parent who asks on one console and accepts on the other comes
+// back to the first with PlayGuard still on screen. PlayGuard reads the file
+// again before each of its writes; the agent, for its part, writes only if the
+// file is still the one it read (group_save). It tells PlayGuard what it sees
+// in sync/group_view.json. Everything here runs on the
 // loop's thread (the engine calls host_peer from sync_engine_step).
 #define GROUP_EVERY_MS 60000ULL
 #define GROUP_TOKENS   512
@@ -1967,22 +1970,32 @@ static void group_view_save(const char *self)
     if (write_file(GROUP_VIEW, view, n)) g_group_view_hash = h;
 }
 
-// group.json after the cards changed the list. false: not saved, the list is as the file has it.
-static bool group_save(const SyncGroup *g)
+// group.json after the cards changed the list. `read_hash`: the file as this
+// turn read it (0: none). PlayGuard may have saved since (it does while it is
+// open): the file is then left to it, and the cards are applied to what it
+// wrote at the next turn.
+typedef enum { GroupSave_Done, GroupSave_Failed, GroupSave_Changed } GroupSave;
+
+static GroupSave group_save(const SyncGroup *g, uint32_t read_hash)
 {
+    const size_t was = read_file(GROUP_JSON, g_group_text, sizeof(g_group_text));
+    if ((was ? group_hash(g_group_text, was) : 0) != read_hash) {
+        ALOG(BL_LOG_DEBUG, "group", "group.json changed since it was read (%u B now): PlayGuard's write is kept, the cards are applied to it next", (unsigned)was);
+        return GroupSave_Changed;
+    }
     if (sync_group_empty(g)) {
         remove(GROUP_JSON);
         ALOG(BL_LOG_INFO, "group", "no member left: group.json removed");
-        return true;
+        return GroupSave_Done;
     }
     static char text[SYNC_GROUP_FILE_MAX];
     size_t len = 0;
-    const size_t was = read_file(GROUP_JSON, g_group_text, sizeof(g_group_text));
     if (!sync_group_rewrite(g_group_text, was, g, text, sizeof(text), &len)) {
         ALOG(BL_LOG_ERROR, "group", "group.json cannot be written again (%u B read): the list stays as it is", (unsigned)was);
-        return false;
+        return GroupSave_Failed;
     }
-    return write_file(GROUP_JSON, text, len);
+    ALOG(BL_LOG_VERBOSE, "group", "group.json written again: %u B (%u B before)", (unsigned)len, (unsigned)was);
+    return write_file(GROUP_JSON, text, len) ? GroupSave_Done : GroupSave_Failed;
 }
 
 static void group_tick(uint64_t now, bool app_front)
@@ -2008,6 +2021,7 @@ static void group_tick(uint64_t now, bool app_front)
         g_group_news = false;
         const SyncGroup was = g_group;
         const size_t n = read_file(GROUP_JSON, g_group_text, sizeof(g_group_text));
+        const uint32_t read_hash = n ? group_hash(g_group_text, n) : 0;
         sync_group_parse(&g_group, g_group_text, n);
         if (g_group.newer && !g_group_newer_said)
             ALOG(BL_LOG_WARN, "group", "group.json is of a newer version (%u B): no group for this agent, the file is left alone", (unsigned)n);
@@ -2021,9 +2035,8 @@ static void group_tick(uint64_t now, bool app_front)
         else
             ALOG(BL_LOG_VERBOSE, "group", "tick: group %s, %u member(s), %u console(s) seen on the broker", g_group.id[0] ? "set" : "none",
                  (unsigned)g_group.n_members, (unsigned)sync_group_peers_count(&g_peers));
-        if (app_front) {
-            ALOG(BL_LOG_VERBOSE, "group", "PlayGuard is open: the list is its to change, the cards are only read");
-        } else if (g_group.valid) {
+        if (g_group.valid) {
+            // PlayGuard open or not: what the other console answered shows on its screen without closing it.
             const SyncGroup read = g_group;
             SyncGroupEvent ev[SYNC_GROUP_EVENTS_MAX];
             const size_t n_ev = sync_group_settle(&g_group, self, &g_peers, ev);
@@ -2038,7 +2051,13 @@ static void group_tick(uint64_t now, bool app_front)
                 case SyncGroupEvent_Dissolved: ALOG(BL_LOG_INFO, "group", "the group is over: this console is linked to none"); break;
                 }
             }
-            if (n_ev && !group_save(&g_group)) {
+            const GroupSave saved = n_ev ? group_save(&g_group, read_hash) : GroupSave_Done;
+            if (n_ev) ALOG(BL_LOG_DEBUG, "group", "%u change(s) from the cards%s: %s", (unsigned)n_ev, app_front ? ", PlayGuard open" : "",
+                           saved == GroupSave_Done ? "saved" : saved == GroupSave_Changed ? "not saved, the file changed meanwhile" : "not saved");
+            if (saved == GroupSave_Changed) {
+                g_group = read;
+                g_group_news = true;   // read again at the next turn, with what PlayGuard wrote
+            } else if (saved == GroupSave_Failed) {
                 g_group = read;   // tried again at the next tick
                 ALOG(BL_LOG_WARN, "group", "the list could not be saved: %u change(s) tried again later", (unsigned)n_ev);
             } else if (n_ev) {
@@ -2836,18 +2855,26 @@ static void exec_week_budget(const SyncIntent *in, SyncOutcome *out)
 
 // What the rules (g_rules) see now: the day, the play time, and for the weekly
 // budget the ledger and the play log. `date` (its text) lives as long as `in`.
-static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample, char date[11], SyncRulesInput *in)
+// The day and this console's own count of it: all the common time needs.
+// Returns whether the clock was read (`posix`, the user clock).
+static bool rules_input_day(const PtSample *sample, char date[11], SyncRulesInput *in, u64 *posix)
 {
-    const bool console_ok = pt->fw_supported && pt->valid;
     memset(in, 0, sizeof(*in));
     today_text(date, &in->weekday);
     in->date = date;
     in->spent_ok = R_SUCCEEDED(sample->session_rc) && R_SUCCEEDED(sample->spent_rc);
     in->spent_s = (uint32_t)(sample->spent_ns / 1000000000ULL);
-    u64 posix = 0;
     LocalTime lt;
-    const bool clock_ok = time_local_now(&posix, &lt);
+    const bool clock_ok = time_local_now(posix, &lt);
     if (clock_ok) in->day_s = lt.hour * 3600u + lt.minute * 60u + lt.second + 1u;   // never 0, which is "not known"
+    return clock_ok;
+}
+
+static void rules_input(uint64_t now, const PtState *pt, const PtSample *sample, char date[11], SyncRulesInput *in)
+{
+    const bool console_ok = pt->fw_supported && pt->valid;
+    u64 posix = 0;
+    const bool clock_ok = rules_input_day(sample, date, in, &posix);
     // Extra time given today stays on top of the rules (it is put back at midnight).
     if (date[0] && in->weekday >= 0 && g_records.extra_weekday == in->weekday && !strcmp(g_records.extra_date, date) &&
         g_records.extra_base != PT_DAY_NOLIMIT && g_records.extra_value > g_records.extra_base)
@@ -2982,11 +3009,48 @@ static void days_done(void *ctx, bool written)
     }
 }
 
+// PlayGuard is on screen: the rules are its own to apply, and the agent writes
+// no limit. The group's common time is still worked out, published and written
+// to sync/common.json at the same pace, so that PlayGuard's screen and Home
+// Assistant follow what the other consoles play; the limit itself is written
+// at the turn after PlayGuard leaves (g_rules_at is cleared then). Reads only:
+// rules.json (are the rules there to hold it) and the console's own count.
+static void common_front_tick(uint64_t now)
+{
+    SyncRules r;
+    const size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
+    sync_rules_parse(&r, g_text, n);
+    static PtSample sample;
+    const char *was = phase("the common time (pctl)");
+    const uint64_t t0 = bl_now_ms();
+    pctl_play_timer_sample(&sample);
+    phase(was);
+    char date[11];
+    SyncRulesInput in;
+    u64 posix = 0;
+    rules_input_day(&sample, date, &in, &posix);
+    const bool own_ok = in.spent_ok && !sync_rules_spent_of_yesterday(&in);
+    ALOG(BL_LOG_VERBOSE, "common", "PlayGuard open: own count read in %u ms, %s (%u s, rc 0x%x/0x%x), rules.json %s", (unsigned)(bl_now_ms() - t0),
+         own_ok ? "of today" : in.spent_ok ? "still yesterday's" : "NOT readable", (unsigned)in.spent_s, (unsigned)sample.session_rc, (unsigned)sample.spent_rc,
+         !r.valid ? "absent or unreadable" : r.active ? "on" : "off");
+    const bool applied = g_common.apply;
+    const uint16_t limit = g_common.limit_min;
+    common_tick(now, date, own_ok, in.spent_s, r.valid && r.active, NULL);
+    if (g_common.apply && (!applied || g_common.limit_min != limit))
+        ALOG(BL_LOG_DEBUG, "common", "PlayGuard is open: %u min told, the console's limit is written once it leaves", (unsigned)g_common.limit_min);
+}
+
 static void rules_tick(uint64_t now, bool app_front)
 {
-    if (!g_module_on || g_stopped || app_front || !RULES_JSON[0]) return;
+    if (!g_module_on || g_stopped || !RULES_JSON[0]) return;
+    // PlayGuard open and no common time to tell (nor one to take back): nothing is read.
+    if (app_front && !sync_group_active(&g_group) && g_common.status == SyncCommon_Off) return;
     if (g_rules_at && now - g_rules_at < SYNC_RULES_EVERY_MS && !common_due(now)) return;
     g_rules_at = now ? now : 1;
+    if (app_front) {
+        common_front_tick(now);
+        return;
+    }
     rules_state_load();
     const size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
     sync_rules_parse(&g_rules, g_text, n);

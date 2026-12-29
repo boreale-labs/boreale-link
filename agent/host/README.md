@@ -52,6 +52,7 @@ broker sends it).
 | `relay close <module>` | its session ends |
 | `relay shutdown`, `relay resume` | a manager asks the agent to leave the broker, or to come back |
 | `pg open <version>`, `pg foreground <0\|1>`, `pg close` | PlayGuard's `pg:agent` session |
+| `pg reload` | PlayGuard saved its files and says so (`ReloadConfig`) |
 | `console <command>` | the made-up console, below |
 | `crash` | exits at once: the broker sends the last will |
 

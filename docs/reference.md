@@ -352,8 +352,14 @@ publishes the card, reads every other console's card
 availability (`<prefix>/<id>/playguard/state`, `<prefix>/<id>/availability`):
 what each played today, its limit, and whether it is online and since when,
 so that a lost member is known and dated. It writes `group.json` only to
-bring it in line with the cards (`sync_group_settle`), and never while
-PlayGuard is open. The filters are optional: a broker whose access list
+bring it in line with the cards (`sync_group_settle`), PlayGuard open or not:
+a parent who asks on one console and accepts on the other finds the first one
+linked without closing PlayGuard there, and `group_view.json` follows within
+a second of the other console's card. Two writers share the file, so each
+looks before it writes: PlayGuard reads `group.json` again before each of its
+writes, then asks for a reload; the agent writes only if the file is still
+the one it read at that turn, and otherwise starts again from what PlayGuard
+wrote. The filters are optional: a broker whose access list
 refuses them keeps the link, and the group sees nobody. A state document
 larger than the 4096-byte receive buffer is skipped by the client (a warning
 in the journal). The journal shows the last two digits of another console's
@@ -400,6 +406,14 @@ the weekly budget. One writer per console; no console writes another one's
 limit. It needs PlayGuard's `rules.json` (the parent's week, `active`): without
 it the common time is told and nothing is lowered. Extra time given on a
 console stays on top of its ceiling, on that console.
+
+While PlayGuard is on screen the rules are PlayGuard's to apply and the agent
+writes no limit, but the common time is still worked out at the same pace
+(the console's own count is only read): the document on the broker and
+`sync/common.json` follow what the other consoles play, so PlayGuard's screen
+can read the file again as it changes. `applied` and `limit_min` then say
+what the console's limit is to be; the agent writes it at the turn after
+PlayGuard leaves the screen.
 
 What another console counts for:
 

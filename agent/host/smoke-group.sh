@@ -113,7 +113,12 @@ check "A's card: its name and model, no group" "$WORK/cards" "^boreale/$A/playgu
 check "B's card: its name, no group" "$WORK/cards" "^boreale/$B/playguard/group [01] \{\"schema\":1,\"name\":\"[^\"]+\",.*\"id\":null"
 check "A sees B on the broker" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",\"name\":\"[^\"]+\",.*\"status\":\"seen\""
 
-playguard 3 "$NAND_A/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":1,\"quota_min\":120,\"members\":[{\"id\":\"$B\",\"state\":\"asked\"}]}"
+# On A the parent asks and leaves PlayGuard on screen: it saves, tells the agent
+# (ReloadConfig) and stays open while the parent goes to accept on B.
+printf 'pg open 1.5.0\npg foreground 1\n' >&3
+sleep 1.5
+printf '%s\n' "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":1,\"quota_min\":120,\"members\":[{\"id\":\"$B\",\"state\":\"asked\"}]}" > "$NAND_A/group.json"
+printf 'pg reload\n' >&3
 check "A asks: its card says so" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\"id\":\"7f3a9c21\",\"rev\":1,\"quota_min\":120,.*\{\"id\":\"$B\",\"state\":\"asked\"\}"
 check "B is shown the request, with the quota it would join" "$NAND_B/sync/group_view.json" "\"id\":\"$A\",\"name\":\"[^\"]+\",.*\"status\":\"request\",.*\"group\":\"7f3a9c21\",\"quota_min\":120"
 check "A waits" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"status\":\"waiting\""
@@ -121,7 +126,10 @@ if [ -e "$NAND_B/group.json" ]; then echo "FAIL B joined without its parent"; FA
 
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":1,\"quota_min\":120,\"members\":[{\"id\":\"$A\",\"state\":\"linked\"}]}"
 check "B accepts: its card lists A" "$WORK/cards" "^boreale/$B/playguard/group 0 .*\"id\":\"7f3a9c21\",.*\{\"id\":\"$A\",\"state\":\"linked\"\}"
-check "A's agent confirms the link in group.json" "$NAND_A/group.json" "\{\"id\":\"$B\",\"state\":\"linked\"\}"
+check "A's agent confirms the link in group.json, PlayGuard still open on A" "$NAND_A/group.json" "\{\"id\":\"$B\",\"state\":\"linked\"\}"
+check "A's view says linked while PlayGuard is open" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"status\":\"linked\""
+check "A's journal: the cards' change saved with PlayGuard open" "$WORK/a/sdmc:/config/boreale/agent.log" "change\(s\) from the cards, PlayGuard open: saved"
+printf 'pg foreground 0\npg close\n' >&3
 check "A's card says linked" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\{\"id\":\"$B\",\"state\":\"linked\"\}"
 check "A's view: linked, online" "$NAND_A/sync/group_view.json" "\"active\":true,.*\"id\":\"$B\",.*\"status\":\"linked\",\"online\":true"
 check "B's view: linked, online" "$NAND_B/sync/group_view.json" "\"active\":true,.*\"id\":\"$A\",.*\"status\":\"linked\",\"online\":true"
@@ -151,6 +159,18 @@ printf 'console spent 2700\n' >&4
 check "A follows what B plays" "$WORK/topics" "$CA.*\"limit_min\":45,\"own_min\":35,\"others_min\":45,.*\"used_min\":45" 90
 check "A's limit follows" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":45," 30
 
+# PlayGuard open on A: the common time still follows what B plays, for its
+# screen and for Home Assistant; the console's limit waits for PlayGuard to leave.
+printf 'pg open 1.5.0\npg foreground 1\n' >&3
+sleep 1.5
+printf 'console spent 3000\n' >&4
+check "PlayGuard open on A: its document follows B" "$NAND_A/sync/common.json" "\"applied\":true,\"limit_min\":40,\"own_min\":35,\"others_min\":50" 90
+check "PlayGuard open on A: the same is published" "$WORK/topics" "$CA.*\"limit_min\":40,\"own_min\":35,\"others_min\":50,.*\"used_min\":50" 30
+check "A's journal: the limit waits for PlayGuard to leave" "$WORK/a/sdmc:/config/boreale/agent.log" "PlayGuard is open: 40 min told, the console's limit is written once it leaves"
+if grep -a "/$A/playguard/state " "$WORK/topics" | grep -q '"limit_today_min":40,'; then echo "FAIL A's limit was written while PlayGuard was open"; FAILED=1; else echo "ok   A's limit is not written while PlayGuard is open"; fi
+printf 'pg foreground 0\npg close\n' >&3
+check "PlayGuard closed on A: its limit follows" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":40," 30
+
 # The offline buffer is a setting of the group: changed on B, it reaches A with the revision.
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":90,\"offline_cap_min\":10,\"members\":[{\"id\":\"$A\",\"state\":\"linked\"}]}"
 check "A takes the group's offline buffer" "$NAND_A/group.json" "\"rev\":3,.*\"offline_cap_min\":10"
@@ -161,7 +181,7 @@ check "A's card carries it" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\"rev
 exec 4>&-
 kill "${PIDS[4]}" 2>/dev/null
 check "A sees B offline, still linked" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"status\":\"linked\",\"online\":false" 90
-check "A tells the group is degraded, B's buffer set aside" "$WORK/topics" "$CA.*\"status\":\"degraded\",.*\"limit_min\":35,\"own_min\":35,\"others_min\":55,.*\"online\":false,\"how\":\"away\",\"used_min\":45,\"buffer_min\":10,\"counted_min\":55" 90
+check "A tells the group is degraded, B's buffer set aside" "$WORK/topics" "$CA.*\"status\":\"degraded\",.*\"limit_min\":30,\"own_min\":35,\"others_min\":60,.*\"online\":false,\"how\":\"away\",\"used_min\":50,\"buffer_min\":10,\"counted_min\":60" 90
 check "A's journal says so" "$WORK/a/sdmc:/config/boreale/agent.log" "linked console .* is lost: 10 min set aside"
 exec 4<>"$WORK/in_b"
 : > "$WORK/b.out"
