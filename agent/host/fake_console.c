@@ -353,6 +353,8 @@ Result pctl_relock(void)
     return 0;
 }
 
+Result pctl_play_timer_start(void) { return 0; }
+
 void pctl_play_timer_query(PtState *out)
 {
     memset(out, 0, sizeof(*out));
