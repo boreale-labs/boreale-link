@@ -64,6 +64,7 @@
 #include "sync_owners.h"
 #include "sync_rules.h"
 #include "sync_group.h"
+#include "sync_common.h"
 #include "sync_seen.h"
 #include "sync_titles.h"
 #include "sync_watch.h"
@@ -99,6 +100,7 @@ static char NRO_STATE[96], AGENT_STATE[96], AGENT_EVENTS[96], NAMES[96], INTEGRA
 static char ICONS[96], AGENT_ICONS[96], TITLES[96];
 static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
 static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];
+static char COMMON_JSON[96], COMMON_STATE[96];   // the time the linked consoles share: the agent's document for PlayGuard, and its record
 static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard's list, and the agent's view for it   // the local rules: PlayGuard's, and the agent's record
 static bool g_emummc;
 
@@ -492,6 +494,8 @@ static void system_paths(void)
     snprintf(RULES_STATE, sizeof(RULES_STATE), "%s/sync/rules_state.txt", g_system_dir);
     snprintf(GROUP_JSON, sizeof(GROUP_JSON), "%s/group.json", g_system_dir);
     snprintf(GROUP_VIEW, sizeof(GROUP_VIEW), "%s/sync/group_view.json", g_system_dir);
+    snprintf(COMMON_JSON, sizeof(COMMON_JSON), "%s/sync/common.json", g_system_dir);
+    snprintf(COMMON_STATE, sizeof(COMMON_STATE), "%s/sync/common_state.txt", g_system_dir);
     snprintf(WEEK_LEDGER, sizeof(WEEK_LEDGER), "%s/sync/week_ledger.txt", g_system_dir);
     snprintf(APP_SEEN, sizeof(APP_SEEN), "%s/sync/app_seen.txt", g_system_dir);
     snprintf(ORDERS_DONE, sizeof(ORDERS_DONE), "%s/sync/orders_done.txt", g_system_dir);
@@ -1649,6 +1653,7 @@ static uint32_t       g_group_view_hash;    // the view last written (0: none)
 static bool           g_group_newer_said, g_group_was_online;
 static BlJTok         g_group_toks[GROUP_TOKENS];   // another console's state document
 static char           g_group_text[SYNC_GROUP_FILE_MAX];
+static bool           g_common_news;        // a member told something new: the common time is worked out now, not at the next minute
 
 static void group_self(char id[SYNC_ID_LEN + 1])
 {
@@ -1691,6 +1696,7 @@ static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const ch
             ALOG(BL_LOG_DEBUG, "group", "card of console ..%s: %s, group %s, %u member(s); it is \"%s\" to this console", SYNC_GROUP_TAIL(console),
                  !q ? "gone from the broker" : q->card ? "read" : "not readable (cleared, or a newer version's)", q && q->card && q->group.id[0] ? "set" : "none",
                  (unsigned)(q && q->card ? q->group.n_members : 0), sync_peer_status_name(sync_group_status(&g_group, self, &g_peers, console)));
+            if (sync_group_member(&g_group, console)) g_common_news = true;   // its settings may differ from ours
         } else {
             ALOG(BL_LOG_VERBOSE, "group", "card of console ..%s: nothing new (%u B)", SYNC_GROUP_TAIL(console), (unsigned)len);
         }
@@ -1700,12 +1706,14 @@ static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const ch
         if (changed) {
             const SyncGroupPeer *q = sync_group_peer(&g_peers, console);
             ALOG(BL_LOG_INFO, "group", "linked console ..%s is %s", SYNC_GROUP_TAIL(console), q && q->online == 1 ? "online" : q && q->online == 0 ? "offline" : "of unknown availability");
+            g_common_news = true;
         }
         break;
     case SyncPeerDoc_State:
         changed = sync_group_peers_state(&g_peers, &g_group, self, console, payload, len, g_group_toks, GROUP_TOKENS, bl_now_ms());
         if (changed) {
             const SyncGroupPeer *q = sync_group_peer(&g_peers, console);
+            g_common_news = true;
             if (q && q->state_ok)
                 ALOG(BL_LOG_DEBUG, "group", "linked console ..%s on %s: %d min played, limit %d, %d left (play log %d min)", SYNC_GROUP_TAIL(console),
                      q->local_date[0] ? q->local_date : "an unknown day", (int)q->used_min, (int)q->limit_today_min, (int)q->remaining_min, (int)q->activity_min);
@@ -1717,6 +1725,212 @@ static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const ch
         break;
     }
     if (changed) g_group_view_dirty = true;
+}
+
+
+// ---- the time the linked consoles share ----
+//
+// What the group's quota leaves this console today (sync_common.h): worked out
+// with the rules, every minute and as soon as a linked console tells something
+// new, handed to them as today's ceiling, published for Home Assistant
+// (`<base>/playguard/common`) and written for PlayGuard (sync/common.json).
+// The record (sync/common_state.txt) carries what was known across a restart
+// and a day without the broker.
+#define COMMON_NEWS_EVERY_MS 5000ULL              // a member's news works the time out again, no more often than this
+#define COMMON_SAVE_EVERY_MS (5 * 60 * 1000ULL)   // the record, when only the others' time moved
+static SyncCommonState g_common_state;
+static bool            g_common_state_read;
+static bool            g_common_state_dirty;
+static uint64_t        g_common_saved_at;
+static SyncCommonPlan  g_common;                  // the last plan (zeroed: off)
+static char            g_common_date[11];         // the day it is of
+static bool            g_common_link;
+static uint64_t        g_common_link_at;          // since when the broker is joined, or not; moved when the members change
+static uint32_t        g_common_ids;              // the linked members the last plan was for
+static uint32_t        g_common_doc_hash;         // sync/common.json as last written (0: none)
+static bool            g_common_cleaned, g_common_unruled_said, g_common_newer_said;
+
+static uint32_t group_hash(const char *s, size_t n);
+
+static size_t host_common(void *ctx, char *out, size_t cap)
+{
+    (void)ctx;
+    const size_t n = sync_common_build(&g_common, &g_group, g_common_date, out, cap);
+    ALOG(BL_LOG_VERBOSE, "common", "document built: %u B, %s", (unsigned)n, sync_common_status_name(g_common.status));
+    return n;
+}
+
+static void common_state_save(uint64_t now)
+{
+    g_common_state_dirty = false;
+    g_common_saved_at = now ? now : 1;
+    if (!g_common_state.date[0]) {   // no common time: nothing is kept
+        if (remove(COMMON_STATE) == 0) ALOG(BL_LOG_DEBUG, "common", "no common time any more: the record is removed");
+        return;
+    }
+    char out[SYNC_COMMON_STATE_MAX];
+    const size_t n = sync_common_state_write(&g_common_state, out, sizeof(out));
+    if (!n) {
+        if (!g_common_newer_said) ALOG(BL_LOG_WARN, "common", "the record is of a newer version or does not fit: kept in memory only, a restart forgets it");
+        g_common_newer_said = true;
+        return;
+    }
+    if (!write_file(COMMON_STATE, out, n)) ALOG(BL_LOG_ERROR, "common", "the record could not be saved (%u B): a restart without the broker would give the offline buffer again", (unsigned)n);
+    else ALOG(BL_LOG_DEBUG, "common", "record saved (%u B): others %d min, lost at %d min", (unsigned)n, (int)g_common_state.others_min, (int)g_common_state.lost_at_min);
+}
+
+// sync/common.json for PlayGuard, when what it says changed; gone with the common time.
+static void common_view_save(void)
+{
+    if (g_common.status == SyncCommon_Off) {
+        if (g_common_doc_hash || !g_common_cleaned) {
+            if (remove(COMMON_JSON) == 0) ALOG(BL_LOG_DEBUG, "common", "no common time: its document for PlayGuard is removed");
+            g_common_cleaned = true;
+        }
+        g_common_doc_hash = 0;
+        return;
+    }
+    static char doc[SYNC_COMMON_DOC_MAX];
+    const size_t n = sync_common_build(&g_common, &g_group, g_common_date, doc, sizeof(doc));
+    if (!n) {
+        ALOG(BL_LOG_ERROR, "common", "the document does not fit %u B: not written", (unsigned)sizeof(doc));
+        return;
+    }
+    const uint32_t h = group_hash(doc, n);
+    if (h == g_common_doc_hash) return;
+    if (write_file(COMMON_JSON, doc, n)) g_common_doc_hash = h;
+}
+
+// The common time for these readings: `g_common` and the record brought up to
+// date, the document published and written when it changed. `enforce`: the
+// rules are there to apply it (rules.json readable and on); else the figures
+// are told but nothing is lowered. `in` (may be NULL) gets today's ceiling.
+static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t spent_s, bool enforce, SyncRulesInput *in)
+{
+    g_common_news = false;
+    if (!g_common_state_read) {
+        char text[SYNC_COMMON_STATE_MAX];
+        const size_t m = read_file(COMMON_STATE, text, sizeof(text));
+        sync_common_state_parse(&g_common_state, m ? text : "", m);
+        g_common_state_read = true;
+        ALOG(BL_LOG_DEBUG, "common", "record read (%u B): %s, others %d min, lost at %d min", (unsigned)m, g_common_state.date[0] ? "of a day" : "none",
+             (int)g_common_state.others_min, (int)g_common_state.lost_at_min);
+    }
+    const bool link = g_engine_on && sync_engine_online(&g_engine);
+    char ids[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
+    const size_t n_ids = sync_group_followed(&g_group, ids);
+    const uint32_t ids_hash = n_ids ? group_hash((const char *)ids, n_ids * sizeof(ids[0])) : 0;
+    if (link != g_common_link || !g_common_link_at) {
+        if (g_common_link_at && n_ids)
+            ALOG(BL_LOG_INFO, "common", "%s", link ? "the broker is back: the common time is worked out again once the linked consoles have told theirs"
+                                                    : "the broker is lost: this console keeps what it knew, then its offline buffer");
+        g_common_link = link;
+        g_common_link_at = now ? now : 1;
+    } else if (ids_hash != g_common_ids && link) {
+        // Another set of members: theirs has to come before it counts.
+        ALOG(BL_LOG_DEBUG, "common", "the linked consoles changed (%u now): waiting for what they tell", (unsigned)n_ids);
+        g_common_link_at = now ? now : 1;
+    }
+    g_common_ids = ids_hash;
+
+    SyncCommonInput ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.group = &g_group;
+    ci.peers = &g_peers;
+    ci.date = date;
+    ci.spent_ok = spent_ok;
+    ci.spent_s = spent_s;
+    ci.link = link;
+    ci.link_at_ms = g_common_link_at;
+    ci.now_ms = now;
+    const SyncCommonState before = g_common_state;
+    SyncCommonPlan plan;
+    const bool record_changed = sync_common_plan(&ci, &g_common_state, &plan);
+    if (plan.status != SyncCommon_Off && !enforce) {
+        plan.apply = false;
+        if (!g_common_unruled_said)
+            ALOG(BL_LOG_WARN, "common", "the group has a quota of %u min but the rules are off or rules.json is not readable: nothing is lowered", (unsigned)plan.quota_min);
+        g_common_unruled_said = true;
+    } else {
+        g_common_unruled_said = false;
+    }
+    ALOG(BL_LOG_VERBOSE, "common", "readings: day %s, own count %s (%u s), broker %s for %llu s, %u linked console(s)", date && date[0] ? "known" : "NOT known",
+         spent_ok ? "known" : "not known", (unsigned)spent_s, link ? "joined" : "not joined", (unsigned long long)((now - g_common_link_at) / 1000), (unsigned)n_ids);
+    for (size_t i = 0; i < plan.n_members; i++) {
+        const SyncCommonMember *m = &plan.members[i];
+        ALOG(BL_LOG_VERBOSE, "common", "console ..%s: %s, %s, told %d min, buffer %d min, counts for %d min", SYNC_GROUP_TAIL(m->id),
+             m->online == 1 ? "online" : m->online == 0 ? "offline" : "availability not known", sync_common_how_name(m->how), (int)m->used_min,
+             (int)m->buffer_min, (int)m->counted_min);
+    }
+    ALOG(BL_LOG_DEBUG, "common", "%s: quota %u min, offline buffer %u, reserved %u%s; own %d, others %d, limit %s%u min, %d left", sync_common_status_name(plan.status),
+         (unsigned)plan.quota_min, (unsigned)plan.offline_cap_min, (unsigned)plan.reserved_min, plan.conflict ? " (settings differ at the same revision: the stricter)" : "",
+         (int)plan.own_min, (int)plan.others_min, plan.apply ? "" : "not applied, ", (unsigned)plan.limit_min, (int)plan.left_min);
+
+    // What changed, for the journal.
+    if (plan.status != g_common.status) {
+        const int lvl = plan.status == SyncCommon_Isolated || plan.status == SyncCommon_Degraded ? BL_LOG_WARN : BL_LOG_INFO;
+        switch (plan.status) {
+        case SyncCommon_Off:      ALOG(lvl, "common", "no common time any more (no linked console, or no quota)"); break;
+        case SyncCommon_Waiting:  ALOG(lvl, "common", "common time: waiting for what the linked consoles tell%s", plan.apply ? ", the last limit known today stays" : ", nothing is lowered"); break;
+        case SyncCommon_Ok:       ALOG(lvl, "common", "common time: every linked console is heard"); break;
+        case SyncCommon_Degraded: ALOG(lvl, "common", "common time: a linked console is away or told nothing of today, the time may be off"); break;
+        case SyncCommon_Isolated: ALOG(lvl, "common", "common time: this console is alone, it may play %u min at most beyond what it had played (%d min)",
+                                       (unsigned)plan.offline_cap_min, (int)g_common_state.lost_at_min); break;
+        }
+    }
+    if (plan.conflict && !g_common.conflict)
+        ALOG(BL_LOG_WARN, "common", "two linked consoles have different settings at revision %u: the stricter ones apply until the group is saved again", (unsigned)g_group.rev);
+    for (size_t i = 0; i < plan.n_members; i++) {
+        const SyncCommonMember *m = &plan.members[i];
+        const SyncCommonMember *w = NULL;
+        for (size_t k = 0; k < g_common.n_members; k++)
+            if (!strcmp(g_common.members[k].id, m->id)) w = &g_common.members[k];
+        if (w && w->how != SyncCommonHow_Away && m->how == SyncCommonHow_Away)
+            ALOG(BL_LOG_WARN, "common", "linked console ..%s is lost: %d min set aside for it on top of the %d it told", SYNC_GROUP_TAIL(m->id), (int)m->buffer_min,
+                 (int)(m->used_min > 0 ? m->used_min : 0));
+        else if (w && w->how == SyncCommonHow_Away && m->how != SyncCommonHow_Away)
+            ALOG(BL_LOG_INFO, "common", "linked console ..%s is back: its buffer returns to the group", SYNC_GROUP_TAIL(m->id));
+    }
+    if (plan.apply && (!g_common.apply || plan.limit_min != g_common.limit_min))
+        ALOG(BL_LOG_INFO, "common", "this console may play %u min today of the %u shared (%d counted elsewhere)", (unsigned)plan.limit_min, (unsigned)plan.quota_min,
+             (int)plan.others_min);
+    else if (!plan.apply && g_common.apply)
+        ALOG(BL_LOG_INFO, "common", "the common time no longer holds this console's limit");
+
+    // The record: at once for a new day, a link lost or found again and the first sum known; now and then for the others' minutes.
+    if (record_changed) {
+        g_common_state_dirty = true;
+        if (strcmp(before.date, g_common_state.date) || before.lost_at_min != g_common_state.lost_at_min || before.others_min < 0 || !g_common_saved_at ||
+            now - g_common_saved_at >= COMMON_SAVE_EVERY_MS)
+            common_state_save(now);
+    } else if (g_common_state_dirty && now - g_common_saved_at >= COMMON_SAVE_EVERY_MS) {
+        common_state_save(now);
+    }
+
+    const bool news = memcmp(&plan, &g_common, sizeof(plan)) != 0 || strcmp(g_common_date, date ? date : "");
+    g_common = plan;
+    snprintf(g_common_date, sizeof(g_common_date), "%s", date ? date : "");
+    if (news) {
+        common_view_save();
+        if (g_engine_on) sync_engine_common_changed(&g_engine);
+    }
+    if (in && plan.apply) {
+        in->common_ok = true;
+        in->common_min = plan.limit_min;
+    }
+}
+
+// The ceiling last worked out, for a reading between two ticks (an order's limits).
+static void common_cached(SyncRulesInput *in, const char *date)
+{
+    if (!g_common.apply || !date || strcmp(g_common_date, date)) return;
+    in->common_ok = true;
+    in->common_min = g_common.limit_min;
+}
+
+static bool common_due(uint64_t now)
+{
+    return g_common_news && now - g_rules_at >= COMMON_NEWS_EVERY_MS;
 }
 
 static uint32_t group_hash(const char *s, size_t n)
@@ -1779,6 +1993,7 @@ static void group_tick(uint64_t now, bool app_front)
         g_group_view_dirty = true;
         ALOG(BL_LOG_DEBUG, "group", "the broker is gone: the other consoles' availability is not known any more");
     }
+    if (g_group_was_online != online) g_common_news = true;   // the common time looks at it now
     g_group_was_online = online;
     // PlayGuard just closed: what it wrote is read now.
     static bool was_front;
@@ -1832,6 +2047,7 @@ static void group_tick(uint64_t now, bool app_front)
         }
         // Unlinked: what that console told of its day is not kept.
         if (sync_group_peers_prune(&g_peers, &g_group)) ALOG(BL_LOG_DEBUG, "group", "what a console no longer linked had told is erased");
+        if (card_changed) g_common_news = true;   // another quota, a member more or less: the common time is worked out now
         if (card_changed && g_engine_on) sync_engine_group_changed(&g_engine);
         if (g_engine_on) {
             char ids[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
@@ -1846,7 +2062,7 @@ static void group_tick(uint64_t now, bool app_front)
 static const SyncHost HOST = {
     NULL, host_state, host_activity, host_order, host_report, host_profiles, host_conf_changed,
     host_read_only, host_now_posix, host_log, host_integration, host_system, host_device, host_notices,
-    host_relay, host_group, host_peer,
+    host_relay, host_group, host_peer, host_common,
 };
 
 
@@ -2722,6 +2938,7 @@ static bool take_days(void *ctx, uint16_t days[7], uint8_t mask)
     char date[11];
     SyncRulesInput in;
     rules_input(bl_now_ms(), &pt, &sample, date, &in);
+    common_cached(&in, date);
     in.console = NULL;                  // a new limit: nothing on the console to spare a write for
     SyncBreaksState breaks = g_breaks;  // only looked at: the next reading moves it
     uint16_t effective[7];
@@ -2768,7 +2985,7 @@ static void days_done(void *ctx, bool written)
 static void rules_tick(uint64_t now, bool app_front)
 {
     if (!g_module_on || g_stopped || app_front || !RULES_JSON[0]) return;
-    if (g_rules_at && now - g_rules_at < SYNC_RULES_EVERY_MS) return;
+    if (g_rules_at && now - g_rules_at < SYNC_RULES_EVERY_MS && !common_due(now)) return;
     g_rules_at = now ? now : 1;
     rules_state_load();
     const size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
@@ -2777,6 +2994,10 @@ static void rules_tick(uint64_t now, bool app_front)
     if (!g_rules.valid || (!g_rules.active && !rules_owns_any())) {
         ALOG(BL_LOG_VERBOSE, "rules", "nothing to do: rules.json %s%s", g_rules.valid ? "valid" : "absent or unreadable",
              g_rules.valid && !g_rules.active ? ", rules off" : "");
+        // The common time is still told (Home Assistant, PlayGuard), without this console's own count.
+        char today[11];
+        today_text(today, NULL);
+        common_tick(now, today, false, 0, false, NULL);
         return;
     }
     ALOG(BL_LOG_VERBOSE, "rules", "tick: weekly budget %d min, breaks %s, rules %s", (int)g_rules.week_budget_min,
@@ -2797,6 +3018,7 @@ static void rules_tick(uint64_t now, bool app_front)
     char date[11];
     SyncRulesInput in;
     rules_input(now, &pt, &sample, date, &in);
+    common_tick(now, date, in.spent_ok && !sync_rules_spent_of_yesterday(&in), in.spent_s, g_rules.active, &in);
     uint16_t effective[7];
     sync_rules_effective(&g_rules, &in, &g_breaks, effective);
     {   // What the state tells of the week: played and left, once the budget is worked out.
