@@ -125,6 +125,12 @@ typedef struct {
 
 void sync_outcome_init(SyncOutcome *o);
 
+// After a write that unlocked a counting timer and locked again: with a
+// bedtime set, the console has been seen to leave the timer off, its "time's
+// up" screen still shown (PlayGuard#867). Starts it (1451) when it is off,
+// locked and today has a bedtime; nothing otherwise.
+void sync_exec_resume_timer(void);
+
 // Carries out a console intent (sync_intent_on_console). The caller has
 // already checked the policy; this checks remote_timer_writes again.
 void sync_exec(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out);

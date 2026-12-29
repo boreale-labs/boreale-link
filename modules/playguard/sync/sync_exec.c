@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "core/write_guard.h"
+#include "bl_trace.h"
 #include "sync_conf.h"
 
 #define NOLIMIT PT_DAY_NOLIMIT
@@ -112,6 +113,18 @@ static void put_back(const SyncExecCtx *ctx, const SyncRecords *prev, bool reloc
     save_first(ctx, ctx->rec);
 }
 
+void sync_exec_resume_timer(void)
+{
+    PtState pt;
+    pctl_play_timer_query(&pt);
+    if (!pt.bedtime_valid || !pt.bedtime_enabled) return;
+    if (!pt.enabled_valid || pt.enabled) return;
+    if (!pt.temporary_unlocked_valid || pt.temporary_unlocked) return;
+    const Result rc = pctl_play_timer_start();
+    BL_TRACE(R_SUCCEEDED(rc) ? BL_LOG_INFO : BL_LOG_WARN, "pctl",
+             "play timer still off after locking again, started: rc 0x%x", (unsigned)rc);
+}
+
 // As pt_flow::confirm_write + finish_write with "lock again automatically":
 // unlock when the timer counts down, write, lock again even when the write
 // failed. The unlock is recorded until the lock succeeded, so the next start
@@ -151,8 +164,13 @@ static Result gated(const SyncExecCtx *ctx, SyncOutcome *out, const Write *w, co
     }
     const Result rc = do_write(w);
     if (unlock) {
-        if (R_SUCCEEDED(pctl_relock())) ctx->rec->relock_pending = false;
-        else out->relock_failed = true;
+        if (R_SUCCEEDED(pctl_relock())) {
+            ctx->rec->relock_pending = false;
+            // The timer was counting or restricting before the unlock.
+            sync_exec_resume_timer();
+        } else {
+            out->relock_failed = true;
+        }
     }
     if (R_FAILED(rc) && next) put_back(ctx, &prev, ctx->rec->relock_pending);
     return rc;
