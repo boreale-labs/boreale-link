@@ -50,8 +50,8 @@ static struct {
     char     client_id[64], username[64], password[64];
     Message  will;
     bool     has_will;
-    char     subs[4][160];
-    uint8_t  sub_qos[4];
+    char     subs[24][160];
+    uint8_t  sub_qos[24];
     size_t   n_subs;
     char     deny[160];       // a filter its access list refuses ("" none)
     Message  retained[MAX_RETAINED];
@@ -266,10 +266,10 @@ static void broker_handle(const MqttPacket *pk)
         const uint16_t id = (uint16_t)((p[0] << 8) | p[1]);
         p += 2;
         if (broker.version == MQTT_V5) p += 1 + p[0];   // properties
-        uint8_t codes[4];
+        uint8_t codes[24];
         size_t n = 0;
-        char filters[4][160];
-        while (p < pk->body + pk->body_len) {
+        char filters[24][160];
+        while (p < pk->body + pk->body_len && n < 24) {
             read_str(&p, filters[n], sizeof(filters[n]));
             const uint8_t q = *p++;
             if (broker.deny[0] && !strcmp(filters[n], broker.deny)) {
@@ -285,11 +285,11 @@ static void broker_handle(const MqttPacket *pk)
             codes[n++] = q;
         }
         if (broker.version == MQTT_V5) {
-            uint8_t ack[9] = { 0x90, (uint8_t)(3 + n), (uint8_t)(id >> 8), (uint8_t)id, 0x00 };
+            uint8_t ack[5 + 24] = { 0x90, (uint8_t)(3 + n), (uint8_t)(id >> 8), (uint8_t)id, 0x00 };
             memcpy(ack + 5, codes, n);
             emit(ack, 5 + n);
         } else {
-            uint8_t ack[8] = { 0x90, (uint8_t)(2 + n), (uint8_t)(id >> 8), (uint8_t)id };
+            uint8_t ack[4 + 24] = { 0x90, (uint8_t)(2 + n), (uint8_t)(id >> 8), (uint8_t)id };
             memcpy(ack + 4, codes, n);
             emit(ack, 4 + n);
         }

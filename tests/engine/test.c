@@ -550,6 +550,137 @@ static void test_restarted_engine(void)
     CHECK(cleared(SET("add_bonus_time")) && !cleared(SET("console_lock")));
 }
 
+// ---- the linked consoles ----
+
+static struct {
+    int  cards, states, avails;
+    char last_console[SYNC_ID_LEN + 1];
+    char last[256];
+    char card[256];   // this console's card ("" none)
+} grp;
+
+static size_t h_group(void *ctx, char *out, size_t cap)
+{
+    (void)ctx;
+    const int n = snprintf(out, cap, "%s", grp.card);
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+static void h_peer(void *ctx, const char *console, SyncPeerDoc what, const char *payload, size_t len)
+{
+    (void)ctx;
+    if (what == SyncPeerDoc_Group) grp.cards++;
+    else if (what == SyncPeerDoc_State) grp.states++;
+    else grp.avails++;
+    snprintf(grp.last_console, sizeof(grp.last_console), "%s", console);
+    snprintf(grp.last, sizeof(grp.last), "%.*s", (int)len, payload);
+}
+
+static void publish_text(const char *topic, const char *payload)
+{
+    broker_publish(topic, payload, strlen(payload), true);
+}
+
+static void test_group(void)
+{
+    setup(T0, 0);
+    memset(&grp, 0, sizeof(grp));
+    snprintf(grp.card, sizeof(grp.card), "{\"schema\":1,\"name\":\"Living room\",\"members\":[]}");
+    char topic[160], own[160];
+    // Two other consoles are on the broker; this console's own card of before is there too.
+    snprintf(topic, sizeof(topic), "%s/0b0b0b0b/playguard/group", conf.topic_prefix);
+    publish_text(topic, "{\"schema\":1,\"name\":\"Bedroom\"}");
+    snprintf(topic, sizeof(topic), "%s/0c0c0c0c/playguard/group", conf.topic_prefix);
+    publish_text(topic, "{\"schema\":1,\"name\":\"Kitchen\"}");
+    snprintf(own, sizeof(own), "%s/0a1b2c3d/playguard/group", conf.topic_prefix);
+    publish_text(own, "{\"schema\":1,\"name\":\"Old name\"}");
+    snprintf(topic, sizeof(topic), "%s/0b0b0b0b/playguard/state", conf.topic_prefix);
+    publish_text(topic, "{\"schema\":1,\"timer\":{\"used_min\":35}}");
+    snprintf(topic, sizeof(topic), "%s/0b0b0b0b/availability", conf.topic_prefix);
+    publish_text(topic, "online");
+
+    const BlIo io = { NULL, io_open, io_write, io_read, io_close };
+    const SyncHost h = { .state = h_state, .order = h_order, .now_posix = h_posix, .group = h_group, .peer = h_peer };
+    sync_engine_init(&eng, &conf, io, &h, clock_ms, "agent", "test");
+    state_ts = 1;
+    turns(6);
+    CHECK(sync_engine_online(&eng));
+    // Every other console's card came, not this console's own; nobody is followed yet.
+    CHECK(grp.cards == 2 && grp.states == 0 && grp.avails == 0);
+    // This console's card is on the broker, retained.
+    const Message *m = find_retained(own);
+    CHECK(m && m->len == strlen(grp.card) && !memcmp(m->payload, grp.card, m->len));
+    // The same card is not sent again at each state; a changed one is.
+    const size_t sent = count_logged(own);
+    sync_engine_state_changed(&eng);
+    turns(3);
+    CHECK(count_logged(own) == sent);
+    snprintf(grp.card, sizeof(grp.card), "{\"schema\":1,\"name\":\"Living room\",\"id\":\"g1\",\"members\":[{\"id\":\"0b0b0b0b\",\"state\":\"asked\"}]}");
+    sync_engine_group_changed(&eng);
+    turns(3);
+    CHECK(count_logged(own) == sent + 1);
+    m = find_retained(own);
+    CHECK(m && strstr(m->payload, "\"asked\""));
+
+    // A card that changes while connected comes at once.
+    snprintf(topic, sizeof(topic), "%s/0b0b0b0b/playguard/group", conf.topic_prefix);
+    publish_text(topic, "{\"schema\":1,\"id\":\"g1\",\"members\":[{\"id\":\"0a1b2c3d\",\"state\":\"linked\"}]}");
+    turns(2);
+    CHECK(grp.cards == 3 && !strcmp(grp.last_console, "0b0b0b0b") && strstr(grp.last, "\"linked\""));
+
+    // The linked console is followed: its state and availability come (retained), and then live.
+    const char ids[1][SYNC_ID_LEN + 1] = { "0b0b0b0b" };
+    sync_engine_group_follow(&eng, ids, 1);
+    turns(3);
+    CHECK(grp.states == 1 && grp.avails == 1);
+    sync_engine_group_follow(&eng, ids, 1);   // the same: nothing subscribed again
+    turns(2);
+    CHECK(grp.states == 1 && grp.avails == 1);
+    snprintf(topic, sizeof(topic), "%s/0b0b0b0b/availability", conf.topic_prefix);
+    publish_text(topic, "offline");
+    turns(2);
+    CHECK(grp.avails == 2 && !strcmp(grp.last, "offline"));
+    // A console not followed is not listened to beyond its card.
+    snprintf(topic, sizeof(topic), "%s/0c0c0c0c/playguard/state", conf.topic_prefix);
+    publish_text(topic, "{\"schema\":1}");
+    snprintf(topic, sizeof(topic), "%s/0c0c0c0c/availability", conf.topic_prefix);
+    publish_text(topic, "online");
+    turns(2);
+    CHECK(grp.states == 1 && grp.avails == 2);
+    // Orders still arrive beside the group's topics.
+    snprintf(topic, sizeof(topic), "%s/0a1b2c3d/playguard/stop_today/set", conf.topic_prefix);
+    retained_order(topic, "PRESS");
+    turns(4);
+    CHECK(host.orders == 1);
+
+    // A new connection subscribes to the followed consoles again and publishes the card again.
+    const int cards = grp.cards, states = grp.states;
+    reconnect();
+    turns(6);
+    CHECK(sync_engine_online(&eng));
+    CHECK(grp.cards == cards + 2 && grp.states == states + 1);
+    CHECK(count_logged(own) == sent + 2);
+
+    // A broker whose access list refuses the cards keeps the link.
+    snprintf(broker.deny, sizeof(broker.deny), "%s/+/playguard/group", conf.topic_prefix);
+    const int before = grp.cards;
+    reconnect();
+    turns(6);
+    CHECK(sync_engine_online(&eng) && grp.cards == before);
+    broker.deny[0] = '\0';
+
+    // Without PlayGuard's module the card leaves the broker and nobody is listened to.
+    sync_engine_set_module(&eng, false);
+    turns(4);
+    CHECK(cleared(own));
+    const int quiet = grp.cards;
+    snprintf(topic, sizeof(topic), "%s/0c0c0c0c/playguard/group", conf.topic_prefix);
+    publish_text(topic, "{\"schema\":1,\"name\":\"Kitchen again\"}");
+    turns(2);
+    CHECK(grp.cards == quiet);
+    state_ts = 0;
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -565,5 +696,6 @@ int main(void)
     test_lost_while_told();
     test_done_before_a_restart();
     test_restarted_engine();
+    test_group();
     return CHECK_DONE("engine: order expiry assertions passed");
 }
