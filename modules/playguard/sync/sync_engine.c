@@ -175,7 +175,9 @@ int sync_engine_publish(SyncEngine *e, const char *sub, const char *payload, siz
         return -1;
     }
     const int rc = bl_session_publish(&e->session, rel, payload, len, retained);
-    BL_TRACE(rc == 0 ? BL_LOG_VERBOSE : BL_LOG_DEBUG, "sync", "published %.40s (%u B)%s", sub, (unsigned)len, rc == 0 ? "" : ": not sent");
+    // With its module: a console's id in it (what one console tells another)
+    // then follows "playguard/", which the journal's filter hides.
+    BL_TRACE(rc == 0 ? BL_LOG_VERBOSE : BL_LOG_DEBUG, "sync", "published %.60s (%u B)%s", rel, (unsigned)len, rc == 0 ? "" : ": not sent");
     mirror(e);
     return rc;
 }
@@ -334,6 +336,15 @@ void sync_engine_done_parse(SyncEngine *e, BlKvFile *f, const char *text, size_t
     if (f->schema != SYNC_DONE_SCHEMA) memset(e->done, 0, sizeof(e->done));
 }
 
+// SYNC_ID_LEN lower-case hex digits at `p` (not '\0' ended).
+static bool sync_group_console_ok_n(const char *p)
+{
+    char id[SYNC_ID_LEN + 1];
+    memcpy(id, p, SYNC_ID_LEN);
+    id[SYNC_ID_LEN] = '\0';
+    return sync_group_console_ok(id);
+}
+
 // `<prefix>/<another console>/…`: a card, a state or an availability of
 // another console of the broker, for the group. true: it was one (taken or
 // not); this console's own topics are not.
@@ -354,19 +365,40 @@ static bool peer_message(SyncEngine *e, const MqttPublish *msg)
     static const struct {
         const char *rest;
         SyncPeerDoc what;
+        bool        below;   // the topic goes on after `rest` (a date)
     } DOCS[] = {
-        { SYNC_MODULE "/" SYNC_GROUP_TOPIC, SyncPeerDoc_Group },
-        { SYNC_MODULE "/state", SyncPeerDoc_State },
-        { "availability", SyncPeerDoc_Availability },
+        { SYNC_MODULE "/" SYNC_GROUP_TOPIC, SyncPeerDoc_Group, false },
+        { SYNC_MODULE "/state", SyncPeerDoc_State, false },
+        { "availability", SyncPeerDoc_Availability, false },
+        { SYNC_MODULE "/activity", SyncPeerDoc_Activity, false },
+        { SYNC_MODULE "/activity/", SyncPeerDoc_Day, true },
+        { SYNC_MODULE "/names", SyncPeerDoc_Names, false },
     };
+    // What that console asks or answers this one: `playguard/<this console>/want` and `…/days`.
+    const char *self = e->base + pl + 1;
+    const size_t ml = strlen(SYNC_MODULE) + 1;
+    if (rl > ml + SYNC_ID_LEN + 1 && !memcmp(rest, SYNC_MODULE "/", ml) && rest[ml + SYNC_ID_LEN] == '/' && sync_group_console_ok_n(rest + ml)) {
+        const char *word = rest + ml + SYNC_ID_LEN + 1;
+        const size_t wl = rl - (ml + SYNC_ID_LEN + 1);
+        const bool want = wl == 4 && !memcmp(word, "want", 4), days = wl == 4 && !memcmp(word, "days", 4);
+        if ((want || days) && !memcmp(rest + ml, self, SYNC_ID_LEN) && !e->no_module && e->host.peer) {
+            BL_TRACE(BL_LOG_VERBOSE, "group", "%s of console ..%s for this one came (%u B%s)", want ? "a request" : "an answer", SYNC_GROUP_TAIL(id),
+                     (unsigned)msg->payload_len, msg->retain ? ", retained" : "");
+            e->host.peer(e->host.ctx, id, want ? SyncPeerDoc_Want : SyncPeerDoc_Days, (const char *)msg->payload, msg->payload_len);
+        } else {
+            BL_TRACE(BL_LOG_VERBOSE, "group", "what console ..%s tells another one: not read", SYNC_GROUP_TAIL(id));
+        }
+        return true;
+    }
     for (size_t i = 0; i < sizeof(DOCS) / sizeof(DOCS[0]); i++) {
-        if (rl != strlen(DOCS[i].rest) || memcmp(rest, DOCS[i].rest, rl)) continue;
+        const size_t dl = strlen(DOCS[i].rest);
+        if (DOCS[i].below ? rl <= dl || memcmp(rest, DOCS[i].rest, dl) : rl != dl || memcmp(rest, DOCS[i].rest, rl)) continue;
         if (e->no_module || !e->host.peer) {
             BL_TRACE(BL_LOG_VERBOSE, "group", "%s of console ..%s ignored: %s", DOCS[i].rest, SYNC_GROUP_TAIL(id), e->no_module ? "PlayGuard's module is off" : "no group here");
             return true;
         }
-        BL_TRACE(BL_LOG_VERBOSE, "group", "%s of console ..%s came (%u B%s)", DOCS[i].rest, SYNC_GROUP_TAIL(id), (unsigned)msg->payload_len,
-                 msg->retain ? ", retained" : "");
+        BL_TRACE(BL_LOG_VERBOSE, "group", "%.*s of console ..%s came (%u B%s)", (int)(DOCS[i].what == SyncPeerDoc_Day ? rl : dl), rest, SYNC_GROUP_TAIL(id),
+                 (unsigned)msg->payload_len, msg->retain ? ", retained" : "");
         e->host.peer(e->host.ctx, id, DOCS[i].what, (const char *)msg->payload, msg->payload_len);
         return true;
     }
@@ -1096,27 +1128,40 @@ static void relay_filter(const SyncEngine *e, size_t i, char *out, size_t cap)
     snprintf(out, cap, "%s/%s/+/set", e->base, e->relay_modules[i]);
 }
 
-// The group's filters: every console's card (`with_cards`), and the state and
-// availability of the consoles followed from `first` on. All optional. -1 when
+// The group's filters: every console's card (`with_cards`), and what is read
+// of the consoles followed from `first` on. All optional. -1 when
 // the connection failed on it.
 static int subscribe_group(SyncEngine *e, size_t first, bool with_cards)
 {
     if (!e->host.peer || e->no_module) return 0;
-    char filters[1 + 2 * SYNC_GROUP_MEMBERS_MAX][160];
-    const char *topics[1 + 2 * SYNC_GROUP_MEMBERS_MAX];
-    uint8_t qos[1 + 2 * SYNC_GROUP_MEMBERS_MAX];
+    // Five filters a console followed: its state, its availability, its play
+    // time (today's and the finished days: `activity/#` is both), its names,
+    // and what it asks or answers this console (`<this console>/+`).
+    // One SUBSCRIBE a console, so that the packet stays small.
+    char filters[5][160];
+    const char *topics[5];
+    static const uint8_t qos[5] = { 1, 1, 1, 1, 1 };
+    for (size_t i = 0; i < 5; i++) topics[i] = filters[i];
+    const char *self = e->base + strlen(e->conf.topic_prefix) + 1;
     size_t count = 0;
-    if (with_cards) snprintf(filters[count++], sizeof(filters[0]), "%s/+/" SYNC_MODULE "/" SYNC_GROUP_TOPIC, e->conf.topic_prefix);
-    for (size_t i = first; i < e->n_followed; i++) {
-        snprintf(filters[count++], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/state", e->conf.topic_prefix, e->followed[i]);
-        snprintf(filters[count++], sizeof(filters[0]), "%s/%s/availability", e->conf.topic_prefix, e->followed[i]);
+    int refused = 0;
+    if (with_cards) {
+        snprintf(filters[0], sizeof(filters[0]), "%s/+/" SYNC_MODULE "/" SYNC_GROUP_TOPIC, e->conf.topic_prefix);
+        refused = bl_session_subscribe(&e->session, topics, qos, 1, 0);
+        count = 1;
+    }
+    for (size_t i = first; refused >= 0 && i < e->n_followed; i++) {
+        const char *id = e->followed[i];
+        snprintf(filters[0], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/state", e->conf.topic_prefix, id);
+        snprintf(filters[1], sizeof(filters[0]), "%s/%s/availability", e->conf.topic_prefix, id);
+        snprintf(filters[2], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/activity/#", e->conf.topic_prefix, id);
+        snprintf(filters[3], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/names", e->conf.topic_prefix, id);
+        snprintf(filters[4], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/%.*s/+", e->conf.topic_prefix, id, SYNC_ID_LEN, self);
+        const int r = bl_session_subscribe(&e->session, topics, qos, 5, 0);
+        refused = r < 0 ? -1 : refused + r;
+        count += 5;
     }
     if (!count) return 0;
-    for (size_t i = 0; i < count; i++) {
-        topics[i] = filters[i];
-        qos[i] = 1;
-    }
-    const int refused = bl_session_subscribe(&e->session, topics, qos, count, 0);
     BL_TRACE(refused != 0 ? BL_LOG_WARN : BL_LOG_DEBUG, "group", "subscribed to %u filter(s) of the group (%u console(s) followed): %s (%d refused)",
              (unsigned)count, (unsigned)(e->n_followed - first), refused < 0 ? "failed" : "ok", refused < 0 ? 0 : refused);
     if (refused > 0) logf_(e, "remote link: the broker refused %s filter(s) of the linked consoles: they are not seen", refused == (int)count ? "the" : "some", NULL);

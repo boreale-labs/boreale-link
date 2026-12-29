@@ -16,7 +16,10 @@
 extern "C" {
 #endif
 
-#define BL_RX_SIZE            4096
+// The largest packet received. A linked console reads another one's finished
+// days and names (about 48 bytes a game played, 47 a name): 4096 held some 75
+// games a day, 8192 holds the largest day a console publishes.
+#define BL_RX_SIZE            8192
 #define BL_KEEPALIVE_S        30
 #define BL_CONNECT_TIMEOUT_MS 8000
 #define BL_BACKOFF_MIN_MS     5000ULL

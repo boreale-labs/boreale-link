@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Two host agents on a real Mosquitto, linked as a group: each publishes its
 # card, a request shows on the other console, the link holds once both list
-# each other, and unlinking on one side cleans both. PlayGuard's part (it
+# each other, the play time of one is taken by the other (its history asked
+# for and answered a day a message, a finished day read from the broker), and
+# unlinking on one side cleans both. PlayGuard's part (it
 # writes group.json behind the PIN, then closes) is played by hand here.
 # Needs mosquitto and mosquitto-clients; the agent built (make -C agent/host).
 # Exit 0 when every check passed.
@@ -56,6 +58,9 @@ if ! kill -0 "${PIDS[0]}" 2>/dev/null; then
 fi
 mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/group" -F '%t %r %p' > "$WORK/cards" 2>&1 &
 PIDS+=($!)
+# What the linked consoles ask and answer each other about their play time.
+mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/+/want" -t "boreale/+/playguard/+/days" -F '%t %r %p' > "$WORK/asks" 2>&1 &
+PIDS+=($!)
 
 # console <dir> <id> <name>: an SD card with the broker and PlayGuard installed.
 console() {
@@ -84,6 +89,33 @@ console a "$A" "Living room"
 console b "$B" "Bedroom"
 NAND_A="$WORK/a/sdmc:/config/playguard/nand/sysmmc"
 NAND_B="$WORK/b/sdmc:/config/playguard/nand/sysmmc"
+
+# A's dated history, as its PlayGuard keeps it; B's parent chose to take all of it.
+mkdir -p "$NAND_A/activity"
+cat > "$NAND_A/activity/2025.json" <<JSON
+{
+ "schema": 1,
+ "source": "PlayGuard",
+ "rows": [
+  {"date":"2025-12-30","name":"Star Meadow","seconds":1200,"source":"console","title_id":"0100aaaabbbbcccc"},
+  {"account":"Ana","date":"2025-12-30","name":"Star Meadow","seconds":900,"source":"console","title_id":"0100aaaabbbbcccc"},
+  {"date":"2025-12-31","name":"Pebble Kart","seconds":600,"source":"console","title_id":"0100ddddeeeeffff"}
+ ]
+}
+JSON
+cat > "$NAND_A/activity/2026.json" <<JSON
+{
+ "schema": 1,
+ "source": "PlayGuard",
+ "rows": [
+  {"date":"2026-01-02","name":"Star Meadow","seconds":300,"source":"console","title_id":"0100aaaabbbbcccc"},
+  {"date":"2026-01-02","name":"Old Save","seconds":7200,"source":"import:old.csv:2026-01-05"},
+  {"date":"2026-01-05","name":"Pebble Kart","seconds":60,"source":"console","title_id":"0100ddddeeeeffff"}
+ ]
+}
+JSON
+printf '{"schema":1,"consoles":[{"id":"%s","mode":"all"}]}\n' "$A" > "$NAND_B/group_history.json"
+PEER_A="$NAND_B/sync/peers/$A"
 
 mkfifo "$WORK/in_a" "$WORK/in_b"
 exec 3<>"$WORK/in_a" 4<>"$WORK/in_b"
@@ -120,13 +152,28 @@ check "A's view: linked, online" "$NAND_A/sync/group_view.json" "\"active\":true
 check "B's view: linked, online" "$NAND_B/sync/group_view.json" "\"active\":true,.*\"id\":\"$A\",.*\"status\":\"linked\",\"online\":true"
 check "A reads B's play time" "$WORK/a/sdmc:/config/boreale/agent.log" "linked console .* min played"
 
+# B takes A's play time: its whole history, asked for and answered a day a message.
+check "B asks A for its whole history" "$WORK/asks" "^boreale/$B/playguard/$A/want 0 \{\"schema\":1,\"seq\":[0-9]+,\"from\":null,"
+check "A answers a day a message, with the progress" "$WORK/asks" "^boreale/$A/playguard/$B/days 0 \{\"schema\":1,\"seq\":[0-9]+,\"date\":\"2025-12-30\",\"page\":0,\"n\":1,\"of\":4,"
+check "A says when it has sent everything" "$WORK/asks" "^boreale/$A/playguard/$B/days 0 \{\"schema\":1,\"seq\":[0-9]+,\"done\":true,\"n\":4,\"of\":4,\"first\":\"2025-12-30\",\"through\":\"2026-01-05\"\}"
+check "B puts A's history away, a file a year" "$PEER_A/2025.json" "\{\"date\":\"2025-12-30\",\"title_id\":\"0100aaaabbbbcccc\",\"name\":\"Star Meadow\",\"account\":\"Ana\",\"seconds\":900\}"
+check "B has the next year too" "$PEER_A/2026.json" "\"date\":\"2026-01-05\",.*\"name\":\"Pebble Kart\""
+if grep -q "Old Save" "$PEER_A/2026.json" 2>/dev/null; then echo "FAIL a row A had imported from a file was sent"; FAILED=1; else echo "ok   what A imported from a file stays on A"; fi
+check "B's index: the days held and the answer over" "$PEER_A/index.json" "\"covered\":\[\[\"2025-12-30\",\"2026-01-05\"\]\],\"days\":7,.*\"floor\":\{\"done\":true,\"from\":null\},.*\"state\":\"done\""
+check "B's request leaves the broker" "$WORK/asks" "^boreale/$B/playguard/$A/want 0 \$"
+# A finished day A keeps on the broker (published by hand here) is taken as it comes.
+mosquitto_pub -p "$PORT" -r -t "boreale/$A/playguard/activity/2026-01-06" -m '{"schema":1,"source":"agent","ts":1791000000,"local_date":"2026-01-06","final":true,"total_s":720,"homebrew_s":0,"per_app":[{"app_id":"0100AAAABBBBCCCC","s":720,"min":12}],"per_account":null}'
+check "B takes a finished day from the broker" "$PEER_A/2026.json" "\{\"date\":\"2026-01-06\",\"title_id\":\"0100aaaabbbbcccc\",\"seconds\":720,\"via\":\"broker\"\}" 30
+check "B's index counts it" "$PEER_A/index.json" "\"covered\":\[\[\"2025-12-30\",\"2026-01-06\"\]\],\"days\":8"
+if [ -e "$NAND_A/sync/peers/$B/2026.json" ]; then echo "FAIL A kept days B never gave"; FAILED=1; else echo "ok   A keeps nothing B did not give"; fi
+
 # The quota changed on B (a new revision) reaches A.
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":2,\"quota_min\":90,\"members\":[{\"id\":\"$A\",\"state\":\"linked\"}]}"
 check "A takes the group's new quota" "$NAND_A/group.json" "\"rev\":2,\"quota_min\":90"
 
 # B goes away without a word (its process killed): A knows it is lost.
 exec 4>&-
-kill "${PIDS[3]}" 2>/dev/null
+kill "${PIDS[4]}" 2>/dev/null
 check "A sees B offline, still linked" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"status\":\"linked\",\"online\":false" 90
 exec 4<>"$WORK/in_b"
 : > "$WORK/b.out"
@@ -139,20 +186,23 @@ check "B is back, linked" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"stat
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":2,\"quota_min\":90,\"members\":[{\"id\":\"$A\",\"state\":\"left\"}]}"
 gone "A drops the link: its group.json is removed" "$NAND_A/group.json"
 gone "B's own entry goes once A has seen it: its group.json is removed" "$NAND_B/group.json"
+gone "B erases what A gave of its play time" "$PEER_A"
+gone "A erases what it kept of B" "$NAND_A/sync/peers/$B"
 if tac "$WORK/cards" | grep -m1 "^boreale/$A/" | grep -q '"id":null,.*"members":\[\]'; then echo "ok   A's last card: no group"; else echo "FAIL A's last card still has a group"; FAILED=1; fi
 if tac "$WORK/cards" | grep -m1 "^boreale/$B/" | grep -q '"id":null,.*"members":\[\]'; then echo "ok   B's last card: no group"; else echo "FAIL B's last card still has a group"; FAILED=1; fi
 check "A sees B as a console of the broker again" "$NAND_A/sync/group_view.json" "\"active\":false,.*\"id\":\"$B\",.*\"status\":\"seen\""
 
-if grep -nE "$A|$B|127\.0\.0\.1" "$WORK/a/sdmc:/config/boreale/agent.log" | head -n 5 | grep .; then
-    echo "FAIL the journal holds the broker's address or a console id"; FAILED=1
+if grep -nE "$A|$B|127\.0\.0\.1|Ana|Star Meadow" "$WORK/a/sdmc:/config/boreale/agent.log" "$WORK/b/sdmc:/config/boreale/agent.log" | head -n 5 | grep .; then
+    echo "FAIL a journal holds the broker's address, a console id, an account or a game"; FAILED=1
 else
-    echo "ok   the journal holds no address and no id"
+    echo "ok   the journals hold no address, no id, no account and no game"
 fi
 
 if [ "$FAILED" -ne 0 ]; then
     echo "--- A"; tail -n 5 "$WORK/a.out"; grep -a "group" "$WORK/a/sdmc:/config/boreale/agent.log" | tail -n 40
     echo "--- B"; tail -n 5 "$WORK/b.out"; grep -a "group" "$WORK/b/sdmc:/config/boreale/agent.log" | tail -n 40
     echo "--- cards"; cut -c1-260 "$WORK/cards" | tail -n 20
+    echo "--- play time"; cut -c1-200 "$WORK/asks" | tail -n 12; grep -a "gact" "$WORK/a/sdmc:/config/boreale/agent.log" | tail -n 15; grep -a "gact" "$WORK/b/sdmc:/config/boreale/agent.log" | tail -n 25
     echo "--- views"; cat "$NAND_A/sync/group_view.json" "$NAND_B/sync/group_view.json" 2>/dev/null
 fi
 exit "$FAILED"

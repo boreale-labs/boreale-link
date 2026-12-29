@@ -60,6 +60,12 @@ typedef enum {
     SyncPeerDoc_Group,          // its group card
     SyncPeerDoc_State,          // its state document
     SyncPeerDoc_Availability,   // "online" or "offline"
+    // The play time the linked consoles give each other (sync_group_activity.h).
+    SyncPeerDoc_Activity,       // today's activity
+    SyncPeerDoc_Day,            // a finished day (`activity/<date>`)
+    SyncPeerDoc_Names,          // its names table
+    SyncPeerDoc_Want,           // its request for this console's history (`<this console>/want`)
+    SyncPeerDoc_Days,           // its answer to this console's request (`<this console>/days`)
 } SyncPeerDoc;
 
 typedef struct {
@@ -117,7 +123,8 @@ typedef struct {
     size_t (*group)(void *ctx, char *out, size_t cap);
     // What another console of the same broker published: `console` is its id,
     // `payload` as it came (not NUL-terminated; len 0: cleared). Its card comes
-    // for every console; its state and availability only for the ones followed
+    // for every console; its state, its availability, its play time and what
+    // it asks or answers this console only for the ones followed
     // (sync_engine_group_follow). May be NULL.
     void (*peer)(void *ctx, const char *console, SyncPeerDoc what, const char *payload, size_t len);
 } SyncHost;
