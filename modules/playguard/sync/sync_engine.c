@@ -146,7 +146,7 @@ void sync_engine_sync_now(SyncEngine *e)
     e->want_state = e->want_activity = e->want_discovery = e->want_names = e->want_clear = true;
     e->want_capabilities = true;
     e->notices_hash = 0;
-    e->state_hash = e->system_hash = 0;
+    e->state_hash = e->system_hash = e->group_hash = 0;
     // "online" again: another client of the same console (PlayGuard's own
     // session, handing over to the agent) may have left "offline" behind.
     e->want_online = true;
@@ -334,6 +334,46 @@ void sync_engine_done_parse(SyncEngine *e, BlKvFile *f, const char *text, size_t
     if (f->schema != SYNC_DONE_SCHEMA) memset(e->done, 0, sizeof(e->done));
 }
 
+// `<prefix>/<another console>/…`: a card, a state or an availability of
+// another console of the broker, for the group. true: it was one (taken or
+// not); this console's own topics are not.
+static bool peer_message(SyncEngine *e, const MqttPublish *msg)
+{
+    const size_t pl = strlen(e->conf.topic_prefix);
+    if (msg->topic_len < pl + 1 + SYNC_ID_LEN + 2 || memcmp(msg->topic, e->conf.topic_prefix, pl) || msg->topic[pl] != '/' ||
+        msg->topic[pl + 1 + SYNC_ID_LEN] != '/')
+        return false;
+    char id[SYNC_ID_LEN + 1];
+    memcpy(id, msg->topic + pl + 1, SYNC_ID_LEN);
+    id[SYNC_ID_LEN] = '\0';
+    const size_t bl = strlen(e->base);
+    if (bl == pl + 1 + SYNC_ID_LEN && !memcmp(msg->topic, e->base, bl)) return false;   // this console
+    if (!sync_group_console_ok(id)) return false;
+    const char *rest = msg->topic + pl + 1 + SYNC_ID_LEN + 1;
+    const size_t rl = msg->topic_len - (pl + 1 + SYNC_ID_LEN + 1);
+    static const struct {
+        const char *rest;
+        SyncPeerDoc what;
+    } DOCS[] = {
+        { SYNC_MODULE "/" SYNC_GROUP_TOPIC, SyncPeerDoc_Group },
+        { SYNC_MODULE "/state", SyncPeerDoc_State },
+        { "availability", SyncPeerDoc_Availability },
+    };
+    for (size_t i = 0; i < sizeof(DOCS) / sizeof(DOCS[0]); i++) {
+        if (rl != strlen(DOCS[i].rest) || memcmp(rest, DOCS[i].rest, rl)) continue;
+        if (e->no_module || !e->host.peer) {
+            BL_TRACE(BL_LOG_VERBOSE, "group", "%s of console ..%s ignored: %s", DOCS[i].rest, SYNC_GROUP_TAIL(id), e->no_module ? "PlayGuard's module is off" : "no group here");
+            return true;
+        }
+        BL_TRACE(BL_LOG_VERBOSE, "group", "%s of console ..%s came (%u B%s)", DOCS[i].rest, SYNC_GROUP_TAIL(id), (unsigned)msg->payload_len,
+                 msg->retain ? ", retained" : "");
+        e->host.peer(e->host.ctx, id, DOCS[i].what, (const char *)msg->payload, msg->payload_len);
+        return true;
+    }
+    BL_TRACE(BL_LOG_VERBOSE, "group", "a topic of console ..%s that is not followed: dropped", SYNC_GROUP_TAIL(id));
+    return true;
+}
+
 static void on_message(void *user, const MqttPublish *msg)
 {
     SyncEngine *e = (SyncEngine *)user;
@@ -346,6 +386,8 @@ static void on_message(void *user, const MqttPublish *msg)
         if (msg->payload_len == 6 && !memcmp(msg->payload, "online", 6)) sync_engine_sync_now(e);
         return;
     }
+
+    if (peer_message(e, msg)) return;
 
     // <base>/integration: the Home Assistant integration says which version runs.
     const size_t bl = strlen(e->base);
@@ -833,7 +875,7 @@ static void clear_unpublished(SyncEngine *e)
         // documents and the console's discovery as the agent published them.
         // The finished days (activity/<date>) are PlayGuard's to clear, which
         // knows their dates.
-        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report" };
+        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report", SYNC_GROUP_TOPIC };
         for (size_t i = 0; i < sizeof(OWN) / sizeof(OWN[0]); i++) sync_engine_publish(e, OWN[i], "", 0, true);
         char topic[160];
         if (sync_discovery_topic(&e->conf, topic, sizeof(topic))) bl_session_publish_topic(&e->session, topic, "", 0, true);
@@ -973,6 +1015,21 @@ static void publish_changed(SyncEngine *e, const char *sub, uint32_t *last_hash,
     }
 }
 
+// This console's group card, with the state: what the other consoles read to
+// list it, to see a request and to confirm a link.
+static void publish_group(SyncEngine *e, uint64_t now)
+{
+    if (!e->host.group || e->no_module || !bl_session_online(&e->session)) return;
+    const size_t n = e->host.group(e->host.ctx, e->scratch, sizeof(e->scratch));
+    if (!n) {
+        BL_TRACE(BL_LOG_VERBOSE, "group", "no card to publish now");
+        return;
+    }
+    const uint32_t before = e->group_hash;
+    publish_changed(e, SYNC_GROUP_TOPIC, &e->group_hash, &e->group_pub_ms, now, n);
+    if (e->group_hash != before) BL_TRACE(BL_LOG_DEBUG, "group", "card published (%u B)", (unsigned)n);
+}
+
 static void publish_due(SyncEngine *e)
 {
     const uint64_t now = e->now_ms();
@@ -1013,6 +1070,7 @@ static void publish_due(SyncEngine *e)
             n = e->host.system && bl_session_online(&e->session) ? e->host.system(e->host.ctx, e->scratch, sizeof(e->scratch)) : 0;
             if (n) publish_changed(e, "system", &e->system_hash, &e->system_pub_ms, now, n);
             publish_shared_bell(e);
+            publish_group(e, now);
             if (n && e->host.device && e->conf.ha_discovery && !e->no_module) {
                 SyncDevice dev;
                 e->host.device(e->host.ctx, &dev);
@@ -1036,6 +1094,67 @@ static void publish_due(SyncEngine *e)
 static void relay_filter(const SyncEngine *e, size_t i, char *out, size_t cap)
 {
     snprintf(out, cap, "%s/%s/+/set", e->base, e->relay_modules[i]);
+}
+
+// The group's filters: every console's card (`with_cards`), and the state and
+// availability of the consoles followed from `first` on. All optional. -1 when
+// the connection failed on it.
+static int subscribe_group(SyncEngine *e, size_t first, bool with_cards)
+{
+    if (!e->host.peer || e->no_module) return 0;
+    char filters[1 + 2 * SYNC_GROUP_MEMBERS_MAX][160];
+    const char *topics[1 + 2 * SYNC_GROUP_MEMBERS_MAX];
+    uint8_t qos[1 + 2 * SYNC_GROUP_MEMBERS_MAX];
+    size_t count = 0;
+    if (with_cards) snprintf(filters[count++], sizeof(filters[0]), "%s/+/" SYNC_MODULE "/" SYNC_GROUP_TOPIC, e->conf.topic_prefix);
+    for (size_t i = first; i < e->n_followed; i++) {
+        snprintf(filters[count++], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/state", e->conf.topic_prefix, e->followed[i]);
+        snprintf(filters[count++], sizeof(filters[0]), "%s/%s/availability", e->conf.topic_prefix, e->followed[i]);
+    }
+    if (!count) return 0;
+    for (size_t i = 0; i < count; i++) {
+        topics[i] = filters[i];
+        qos[i] = 1;
+    }
+    const int refused = bl_session_subscribe(&e->session, topics, qos, count, 0);
+    BL_TRACE(refused != 0 ? BL_LOG_WARN : BL_LOG_DEBUG, "group", "subscribed to %u filter(s) of the group (%u console(s) followed): %s (%d refused)",
+             (unsigned)count, (unsigned)(e->n_followed - first), refused < 0 ? "failed" : "ok", refused < 0 ? 0 : refused);
+    if (refused > 0) logf_(e, "remote link: the broker refused %s filter(s) of the linked consoles: they are not seen", refused == (int)count ? "the" : "some", NULL);
+    return refused < 0 ? -1 : 0;
+}
+
+void sync_engine_group_follow(SyncEngine *e, const char (*ids)[SYNC_ID_LEN + 1], size_t n)
+{
+    if (n > SYNC_GROUP_MEMBERS_MAX) n = SYNC_GROUP_MEMBERS_MAX;
+    // The ones kept stay in their order, the new ones follow: only these are subscribed to now.
+    char next[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
+    size_t kept = 0, total = 0;
+    memset(next, 0, sizeof(next));
+    for (size_t i = 0; i < e->n_followed; i++)
+        for (size_t k = 0; k < n; k++)
+            if (!strcmp(e->followed[i], ids[k])) {
+                memcpy(next[total++], e->followed[i], SYNC_ID_LEN + 1);
+                break;
+            }
+    kept = total;
+    for (size_t k = 0; k < n; k++) {
+        if (!sync_group_console_ok(ids[k])) continue;
+        bool have = false;
+        for (size_t i = 0; i < total; i++) have = have || !strcmp(next[i], ids[k]);
+        if (!have) memcpy(next[total++], ids[k], SYNC_ID_LEN + 1);
+    }
+    if (kept == e->n_followed && total == kept) return;   // the same consoles
+    BL_TRACE(BL_LOG_INFO, "group", "following %u linked console(s) (%u before, %u new)", (unsigned)total, (unsigned)e->n_followed,
+             (unsigned)(total - kept));
+    memcpy(e->followed, next, sizeof(next));
+    e->n_followed = total;
+    if (total > kept && bl_session_online(&e->session) && subscribe_group(e, kept, false) < 0) bl_session_lost(&e->session);
+}
+
+void sync_engine_group_changed(SyncEngine *e)
+{
+    e->group_hash = 0;
+    e->want_state = true;
 }
 
 static int subscribe(SyncEngine *e)
@@ -1072,7 +1191,8 @@ static int subscribe(SyncEngine *e)
         logf_(e, "remote link: the broker refused %s%s, the integration's version stays unknown", integration, NULL);
     else if (refused > 0)
         logf_(e, "remote link: the broker refused %s or an order topic of another homebrew", integration, NULL);
-    return refused < 0 ? -1 : 0;
+    if (refused < 0) return -1;
+    return subscribe_group(e, 0, true);
 }
 
 // The module's place in the engine's list, adding (and subscribing to) it when

@@ -63,6 +63,7 @@
 #include "sync_notices.h"
 #include "sync_owners.h"
 #include "sync_rules.h"
+#include "sync_group.h"
 #include "sync_seen.h"
 #include "sync_titles.h"
 #include "sync_watch.h"
@@ -97,7 +98,8 @@ static char g_system_dir[64];
 static char NRO_STATE[96], AGENT_STATE[96], AGENT_EVENTS[96], NAMES[96], INTEGRATION[96], AGENT_WATCHDOG[96];
 static char ICONS[96], AGENT_ICONS[96], TITLES[96];
 static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
-static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];   // the local rules: PlayGuard's, and the agent's record
+static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];
+static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard's list, and the agent's view for it   // the local rules: PlayGuard's, and the agent's record
 static bool g_emummc;
 
 #define ACTIVITY_EVERY_MS (5 * 60 * 1000ULL)
@@ -488,6 +490,8 @@ static void system_paths(void)
     snprintf(OWNERS_JSON, sizeof(OWNERS_JSON), "%s/homebrew_owners.json", g_system_dir);
     snprintf(RULES_JSON, sizeof(RULES_JSON), "%s/rules.json", g_system_dir);
     snprintf(RULES_STATE, sizeof(RULES_STATE), "%s/sync/rules_state.txt", g_system_dir);
+    snprintf(GROUP_JSON, sizeof(GROUP_JSON), "%s/group.json", g_system_dir);
+    snprintf(GROUP_VIEW, sizeof(GROUP_VIEW), "%s/sync/group_view.json", g_system_dir);
     snprintf(WEEK_LEDGER, sizeof(WEEK_LEDGER), "%s/sync/week_ledger.txt", g_system_dir);
     snprintf(APP_SEEN, sizeof(APP_SEEN), "%s/sync/app_seen.txt", g_system_dir);
     snprintf(ORDERS_DONE, sizeof(ORDERS_DONE), "%s/sync/orders_done.txt", g_system_dir);
@@ -1624,10 +1628,225 @@ static void host_relay(void *ctx, const char *rel, const void *payload, size_t l
     mutexUnlock(&g_lock);
 }
 
+// ---- the linked consoles ----
+//
+// The group this console forms with others of the same broker (sync_group.h).
+// PlayGuard keeps the list in group.json, behind the PIN; the agent publishes
+// it as the console's card, reads the cards of the others, and brings the
+// list in line with them: a console asked for that accepted becomes linked,
+// one that left is dropped. It writes group.json for that only, never while
+// PlayGuard is open (the list is then PlayGuard's to change), and tells
+// PlayGuard what it sees in sync/group_view.json. Everything here runs on the
+// loop's thread (the engine calls host_peer from sync_engine_step).
+#define GROUP_EVERY_MS 60000ULL
+#define GROUP_TOKENS   512
+static SyncGroup      g_group;
+static SyncGroupPeers g_peers;
+static bool           g_group_news;         // a card came: the list is looked at now, not at the next minute
+static bool           g_group_view_dirty;
+static uint64_t       g_group_at;
+static uint32_t       g_group_view_hash;    // the view last written (0: none)
+static bool           g_group_newer_said, g_group_was_online;
+static BlJTok         g_group_toks[GROUP_TOKENS];   // another console's state document
+static char           g_group_text[SYNC_GROUP_FILE_MAX];
+
+static void group_self(char id[SYNC_ID_LEN + 1])
+{
+    sync_conf_device_id(&g_conf, id);
+}
+
+static unsigned group_linked(const SyncGroup *g)
+{
+    unsigned n = 0;
+    for (size_t i = 0; i < g->n_members; i++) n += g->members[i].state == SyncMember_Linked ? 1u : 0u;
+    return n;
+}
+
+// This console's card: the group as group.json last said it, the console's name and model.
+static size_t host_group(void *ctx, char *out, size_t cap)
+{
+    (void)ctx;
+    SyncDevice dev;
+    host_device(NULL, &dev);
+    const size_t n = sync_group_card_build(&g_group, dev.nickname, console_model_name(dev.model), out, cap);
+    ALOG(BL_LOG_VERBOSE, "group", "card built: %u B, group %s, %u member(s)", (unsigned)n, g_group.id[0] ? "set" : "none",
+         (unsigned)g_group.n_members);
+    return n;
+}
+
+// What another console published: its card (every console's), its state and
+// availability (the linked ones').
+static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const char *payload, size_t len)
+{
+    (void)ctx;
+    char self[SYNC_ID_LEN + 1];
+    group_self(self);
+    bool changed = false;
+    switch (what) {
+    case SyncPeerDoc_Group:
+        changed = sync_group_peers_card(&g_peers, &g_group, self, console, payload, len);
+        if (changed) {
+            const SyncGroupPeer *q = sync_group_peer(&g_peers, console);
+            g_group_news = true;
+            ALOG(BL_LOG_DEBUG, "group", "card of console ..%s: %s, group %s, %u member(s); it is \"%s\" to this console", SYNC_GROUP_TAIL(console),
+                 !q ? "gone from the broker" : q->card ? "read" : "not readable (cleared, or a newer version's)", q && q->card && q->group.id[0] ? "set" : "none",
+                 (unsigned)(q && q->card ? q->group.n_members : 0), sync_peer_status_name(sync_group_status(&g_group, self, &g_peers, console)));
+        } else {
+            ALOG(BL_LOG_VERBOSE, "group", "card of console ..%s: nothing new (%u B)", SYNC_GROUP_TAIL(console), (unsigned)len);
+        }
+        break;
+    case SyncPeerDoc_Availability:
+        changed = sync_group_peers_availability(&g_peers, &g_group, self, console, payload, len, bl_now_ms());
+        if (changed) {
+            const SyncGroupPeer *q = sync_group_peer(&g_peers, console);
+            ALOG(BL_LOG_INFO, "group", "linked console ..%s is %s", SYNC_GROUP_TAIL(console), q && q->online == 1 ? "online" : q && q->online == 0 ? "offline" : "of unknown availability");
+        }
+        break;
+    case SyncPeerDoc_State:
+        changed = sync_group_peers_state(&g_peers, &g_group, self, console, payload, len, g_group_toks, GROUP_TOKENS, bl_now_ms());
+        if (changed) {
+            const SyncGroupPeer *q = sync_group_peer(&g_peers, console);
+            if (q && q->state_ok)
+                ALOG(BL_LOG_DEBUG, "group", "linked console ..%s on %s: %d min played, limit %d, %d left (play log %d min)", SYNC_GROUP_TAIL(console),
+                     q->local_date[0] ? q->local_date : "an unknown day", (int)q->used_min, (int)q->limit_today_min, (int)q->remaining_min, (int)q->activity_min);
+            else
+                ALOG(BL_LOG_WARN, "group", "state of linked console ..%s not readable (%u B): its play time is not known", SYNC_GROUP_TAIL(console), (unsigned)len);
+        } else {
+            ALOG(BL_LOG_VERBOSE, "group", "state of console ..%s: %s (%u B)", SYNC_GROUP_TAIL(console), sync_group_member(&g_group, console) ? "nothing new" : "not a member, ignored", (unsigned)len);
+        }
+        break;
+    }
+    if (changed) g_group_view_dirty = true;
+}
+
+static uint32_t group_hash(const char *s, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 16777619u;
+    return h ? h : 1;
+}
+
+// sync/group_view.json, when what it says changed. With no group and no other
+// console seen there is nothing to tell: the file goes.
+static void group_view_save(const char *self)
+{
+    g_group_view_dirty = false;
+    if (sync_group_empty(&g_group) && sync_group_peers_count(&g_peers) == 0) {
+        if (g_group_view_hash) {
+            remove(GROUP_VIEW);
+            ALOG(BL_LOG_DEBUG, "group", "no group and no other console: the view is removed");
+        }
+        g_group_view_hash = 0;
+        return;
+    }
+    static char view[SYNC_GROUP_FILE_MAX];
+    const size_t n = sync_group_view_build(&g_group, self, &g_peers, view, sizeof(view));
+    if (!n) {
+        ALOG(BL_LOG_WARN, "group", "the view does not fit %u B: not written", (unsigned)sizeof(view));
+        return;
+    }
+    const uint32_t h = group_hash(view, n);
+    if (h == g_group_view_hash) {
+        ALOG(BL_LOG_VERBOSE, "group", "the view did not change (%u B)", (unsigned)n);
+        return;
+    }
+    if (write_file(GROUP_VIEW, view, n)) g_group_view_hash = h;
+}
+
+// group.json after the cards changed the list. false: not saved, the list is as the file has it.
+static bool group_save(const SyncGroup *g)
+{
+    if (sync_group_empty(g)) {
+        remove(GROUP_JSON);
+        ALOG(BL_LOG_INFO, "group", "no member left: group.json removed");
+        return true;
+    }
+    static char text[SYNC_GROUP_FILE_MAX];
+    size_t len = 0;
+    const size_t was = read_file(GROUP_JSON, g_group_text, sizeof(g_group_text));
+    if (!sync_group_rewrite(g_group_text, was, g, text, sizeof(text), &len)) {
+        ALOG(BL_LOG_ERROR, "group", "group.json cannot be written again (%u B read): the list stays as it is", (unsigned)was);
+        return false;
+    }
+    return write_file(GROUP_JSON, text, len);
+}
+
+static void group_tick(uint64_t now, bool app_front)
+{
+    if (!g_module_on || g_stopped || !GROUP_JSON[0]) return;
+    const bool online = g_engine_on && sync_engine_online(&g_engine);
+    if (g_group_was_online && !online && sync_group_peers_link_lost(&g_peers, now)) {
+        g_group_view_dirty = true;
+        ALOG(BL_LOG_DEBUG, "group", "the broker is gone: the other consoles' availability is not known any more");
+    }
+    g_group_was_online = online;
+    // PlayGuard just closed: what it wrote is read now.
+    static bool was_front;
+    const bool closed = was_front && !app_front;
+    was_front = app_front;
+    const bool due = closed || !g_group_at || now - g_group_at >= GROUP_EVERY_MS;
+    if (!due && !g_group_news && !g_group_view_dirty) return;
+    char self[SYNC_ID_LEN + 1];
+    group_self(self);
+    if (due || g_group_news) {
+        g_group_at = now ? now : 1;
+        g_group_news = false;
+        const SyncGroup was = g_group;
+        const size_t n = read_file(GROUP_JSON, g_group_text, sizeof(g_group_text));
+        sync_group_parse(&g_group, g_group_text, n);
+        if (g_group.newer && !g_group_newer_said)
+            ALOG(BL_LOG_WARN, "group", "group.json is of a newer version (%u B): no group for this agent, the file is left alone", (unsigned)n);
+        g_group_newer_said = g_group.newer;
+        if (n && !g_group.valid && !g_group.newer) ALOG(BL_LOG_DEBUG, "group", "group.json not readable (%u B): no group", (unsigned)n);
+        bool card_changed = memcmp(&was, &g_group, sizeof(was)) != 0;
+        if (card_changed)
+            ALOG(BL_LOG_INFO, "group", "group.json read: group %s, %u member(s) of which %u linked, quota %u min, revision %u, %u categor%s kept the same",
+                 g_group.id[0] ? "set" : "none", (unsigned)g_group.n_members, group_linked(&g_group), (unsigned)g_group.quota_min,
+                 (unsigned)g_group.rev, (unsigned)g_group.n_sync, g_group.n_sync == 1 ? "y" : "ies");
+        else
+            ALOG(BL_LOG_VERBOSE, "group", "tick: group %s, %u member(s), %u console(s) seen on the broker", g_group.id[0] ? "set" : "none",
+                 (unsigned)g_group.n_members, (unsigned)sync_group_peers_count(&g_peers));
+        if (app_front) {
+            ALOG(BL_LOG_VERBOSE, "group", "PlayGuard is open: the list is its to change, the cards are only read");
+        } else if (g_group.valid) {
+            const SyncGroup read = g_group;
+            SyncGroupEvent ev[SYNC_GROUP_EVENTS_MAX];
+            const size_t n_ev = sync_group_settle(&g_group, self, &g_peers, ev);
+            for (size_t i = 0; i < n_ev; i++) {
+                switch (ev[i].kind) {
+                case SyncGroupEvent_Linked:    ALOG(BL_LOG_INFO, "group", "console ..%s accepted: linked", SYNC_GROUP_TAIL(ev[i].console)); break;
+                case SyncGroupEvent_Refused:   ALOG(BL_LOG_INFO, "group", "console ..%s refused the link: the request is dropped", SYNC_GROUP_TAIL(ev[i].console)); break;
+                case SyncGroupEvent_Unlinked:  ALOG(BL_LOG_INFO, "group", "console ..%s left the group: unlinked here too", SYNC_GROUP_TAIL(ev[i].console)); break;
+                case SyncGroupEvent_Forgotten: ALOG(BL_LOG_DEBUG, "group", "console ..%s has seen it was left: its entry is dropped", SYNC_GROUP_TAIL(ev[i].console)); break;
+                case SyncGroupEvent_Settings:  ALOG(BL_LOG_INFO, "group", "the group's settings taken from console ..%s: quota %u min, revision %u", SYNC_GROUP_TAIL(ev[i].console),
+                                                    (unsigned)g_group.quota_min, (unsigned)g_group.rev); break;
+                case SyncGroupEvent_Dissolved: ALOG(BL_LOG_INFO, "group", "the group is over: this console is linked to none"); break;
+                }
+            }
+            if (n_ev && !group_save(&g_group)) {
+                g_group = read;   // tried again at the next tick
+                ALOG(BL_LOG_WARN, "group", "the list could not be saved: %u change(s) tried again later", (unsigned)n_ev);
+            } else if (n_ev) {
+                card_changed = true;
+            }
+        }
+        // Unlinked: what that console told of its day is not kept.
+        if (sync_group_peers_prune(&g_peers, &g_group)) ALOG(BL_LOG_DEBUG, "group", "what a console no longer linked had told is erased");
+        if (card_changed && g_engine_on) sync_engine_group_changed(&g_engine);
+        if (g_engine_on) {
+            char ids[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
+            const size_t n_ids = sync_group_followed(&g_group, ids);
+            sync_engine_group_follow(&g_engine, (const char (*)[SYNC_ID_LEN + 1])ids, n_ids);
+        }
+        g_group_view_dirty = true;
+    }
+    if (g_group_view_dirty) group_view_save(self);
+}
+
 static const SyncHost HOST = {
     NULL, host_state, host_activity, host_order, host_report, host_profiles, host_conf_changed,
     host_read_only, host_now_posix, host_log, host_integration, host_system, host_device, host_notices,
-    host_relay,
+    host_relay, host_group, host_peer,
 };
 
 
@@ -2649,6 +2868,7 @@ static void rules_tick(uint64_t now, bool app_front)
 
 static void reload(bool force)
 {
+    if (force) g_group_at = 0;   // PlayGuard saved: group.json is read at the next turn, not at the next minute
     if (!s_sd_mounted) {   // not there at boot: tried again here
         if (!wait_for_sd(1)) return;
         make_dirs();
@@ -3199,6 +3419,7 @@ int agent_run(void)
             }
             relay_pump();   // the homebrews are told that the link is off
             rules_tick(now, front);
+            group_tick(now, front);   // the list is read without a broker too
             publish_status();
             phase("waiting (link off)");
             svcSleepThread(1000000000ULL);
@@ -3228,6 +3449,8 @@ int agent_run(void)
         }
         relay_pump();
         rules_tick(now, front);
+        phase("the linked consoles");
+        group_tick(now, front);
         phase(PHASE_LINK);
         const int sleep_ms = sync_engine_step(&g_engine, 500);
         g_link_up = sync_engine_online(&g_engine);

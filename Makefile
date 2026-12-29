@@ -32,13 +32,14 @@ week_SRC    := source/bl_kv.c modules/playguard/sync/sync_week.c tests/week/test
 owners_SRC  := source/bl_jread.c modules/playguard/sync/sync_owners.c modules/playguard/util/playlog.c tests/owners/test.c
 apply_SRC   := modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_conf.c source/bl_kv.c source/bl_link_conf.c source/bl_jread.c tests/apply/test.c
 orders_SRC  := modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_conf.c source/bl_kv.c source/bl_link_conf.c source/bl_jread.c tests/orders/test.c
-engine_SRC  := source/bl_trace.c source/bl_net.c source/mqtt_packet.c source/mqtt_client.c source/bl_session.c source/bl_kv.c source/bl_link_conf.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_records.c modules/playguard/sync/sync_engine.c tests/engine/test.c
+engine_SRC  := source/bl_trace.c source/bl_net.c source/mqtt_packet.c source/mqtt_client.c source/bl_session.c source/bl_kv.c source/bl_link_conf.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_records.c modules/playguard/sync/sync_engine.c modules/playguard/sync/sync_group.c tests/engine/test.c
 seen_SRC    := source/bl_kv.c modules/playguard/sync/sync_seen.c tests/seen/test.c
 agent_SRC    := agent/source/agent_core.c agent/source/agent_relay.c source/bl_relay.c source/bl_app.c source/bl_kv.c source/bl_log.c source/bl_trace.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_records.c tests/agent/test.c
 system_SRC  := source/bl_json.c source/bl_jread.c source/bl_kv.c source/bl_link_conf.c source/bl_latest.c modules/playguard/core/console_info_pure.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_system.c modules/playguard/sync/sync_discovery.c modules/playguard/sync/sync_entities.c tests/system/test.c
 compat_SRC  := modules/playguard/core/fw_compat.c tests/compat/test.c
 rescue_SRC  := modules/playguard/core/rescue.c tests/rescue/test.c
-TESTS       := hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system
+group_SRC   := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c tests/group/test.c
+TESTS       := hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group
 
 .PHONY: test clean
 test: $(addprefix $(OUT)/,$(TESTS))

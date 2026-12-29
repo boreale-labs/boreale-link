@@ -21,6 +21,7 @@ and pure code; `agent/KIT_REF` names the commit).
 ```sh
 make -C agent/host                      # -> agent/host/out/boreale-link-host
 agent/host/smoke.sh                     # needs mosquitto and mosquitto-clients
+agent/host/smoke-group.sh               # two agents linked as a group, on the same broker
 agent/host/out/boreale-link-host <dir> [<commands>]
 ```
 

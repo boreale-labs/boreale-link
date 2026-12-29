@@ -21,6 +21,7 @@
 #include "sync_conf.h"
 #include "sync_discovery.h"
 #include "sync_exec.h"
+#include "sync_group.h"
 #include "sync_notice.h"
 #include "sync_relay.h"
 
@@ -53,6 +54,13 @@ typedef struct {
     uint32_t      connects, publishes, orders, rejected, dropped;
     char          last_result[SYNC_ENTITY_MAX + 40];   // "limit_mon: applied"
 } SyncStatus;
+
+// What another console published (SyncHost.peer).
+typedef enum {
+    SyncPeerDoc_Group,          // its group card
+    SyncPeerDoc_State,          // its state document
+    SyncPeerDoc_Availability,   // "online" or "offline"
+} SyncPeerDoc;
 
 typedef struct {
     void *ctx;
@@ -102,6 +110,16 @@ typedef struct {
     // bl_relay decides whether the module may relay). May be NULL: nothing
     // of the kind is subscribed to.
     void (*relay)(void *ctx, const char *rel, const void *payload, size_t len, bool retained);
+    // This console's group card (sync_group_card_build), retained on
+    // `<base>/playguard/group` and published with the state when it changed.
+    // 0: nothing now. May be NULL: no card, and the other consoles are not
+    // listened to.
+    size_t (*group)(void *ctx, char *out, size_t cap);
+    // What another console of the same broker published: `console` is its id,
+    // `payload` as it came (not NUL-terminated; len 0: cleared). Its card comes
+    // for every console; its state and availability only for the ones followed
+    // (sync_engine_group_follow). May be NULL.
+    void (*peer)(void *ctx, const char *console, SyncPeerDoc what, const char *payload, size_t len);
 } SyncHost;
 
 #define SYNC_RELAY_MODULES    4
@@ -177,6 +195,13 @@ typedef struct {
     bool        relay_open[SYNC_RELAY_MODULES];   // its session is open: it is in `capabilities`
     size_t      n_relay_modules;
 
+    // The group: this console's card as last published, and the linked
+    // consoles whose state and availability are subscribed to.
+    uint32_t    group_hash;
+    uint64_t    group_pub_ms;
+    char        followed[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
+    size_t      n_followed;
+
     SyncStatus  status;
     char        profiles[16][SYNC_PROFILE_MAX];
     char        scratch[SYNC_SCRATCH_SIZE];
@@ -222,6 +247,16 @@ void sync_engine_set_module(SyncEngine *e, bool on);
 // version changed. PlayGuard's own module, an unusable name or no room for one
 // more leaves that module out. Called each turn, cheap when nothing changed.
 void sync_engine_relay_sync(SyncEngine *e, const SyncRelayModule *open, size_t n_open);
+// The consoles linked to this one (sync_group_followed), `n` of them: the state
+// and the availability of each are subscribed to (now when connected, and at
+// each connection) and come through SyncHost.peer; every console's card does
+// whoever is followed. A console no longer followed is not listened to from
+// the next connection on. The filters are optional: a broker whose access
+// list refuses them keeps the link, and the group sees nobody. Called each
+// turn, cheap when nothing changed.
+void sync_engine_group_follow(SyncEngine *e, const char (*ids)[SYNC_ID_LEN + 1], size_t n);
+// The card changed (group.json was written): published at the next turn.
+void sync_engine_group_changed(SyncEngine *e);
 // Publishes `<base>/<rel>` for another homebrew's module (`rel` is
 // `<module>/<sub>`, already checked by the relay). PlayGuard's own level and
 // the console's are refused: -1.
