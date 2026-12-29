@@ -143,6 +143,14 @@ void sync_group_parse(SyncGroup *g, const char *text, size_t len)
             if (bl_jread_int(text, &t[val], &v) && v >= 0 && v <= 0x7FFFFFFF) r.rev = (uint32_t)v;
         } else if (bl_jread_eq(text, &t[key], "quota_min")) {
             if (bl_jread_int(text, &t[val], &v) && v > 0) r.quota_min = (uint16_t)(v > SYNC_GROUP_QUOTA_MAX ? SYNC_GROUP_QUOTA_MAX : v);
+        } else if (bl_jread_eq(text, &t[key], "offline_cap_min")) {
+            // Not a whole number from 0: not said, the default holds.
+            if (bl_jread_int(text, &t[val], &v) && v >= 0) {
+                r.cap_set = true;
+                r.offline_cap_min = (uint16_t)(v > SYNC_GROUP_QUOTA_MAX ? SYNC_GROUP_QUOTA_MAX : v);
+            }
+        } else if (bl_jread_eq(text, &t[key], "reserved_min")) {
+            if (bl_jread_int(text, &t[val], &v) && v > 0) r.reserved_min = (uint16_t)(v > SYNC_GROUP_QUOTA_MAX ? SYNC_GROUP_QUOTA_MAX : v);
         } else if (bl_jread_eq(text, &t[key], "name")) {
             if (!bl_jread_str(text, &t[val], r.name, sizeof(r.name))) r.name[0] = '\0';
         } else if (bl_jread_eq(text, &t[key], "model")) {
@@ -177,6 +185,11 @@ const SyncGroupMember *sync_group_member(const SyncGroup *g, const char *console
 {
     const int i = g ? member_index(g, console) : -1;
     return i < 0 ? NULL : &g->members[i];
+}
+
+uint16_t sync_group_offline_cap(const SyncGroup *g)
+{
+    return g && g->cap_set ? g->offline_cap_min : SYNC_GROUP_OFFLINE_CAP_DEFAULT;
 }
 
 bool sync_group_active(const SyncGroup *g)
@@ -215,6 +228,9 @@ static void take_settings(SyncGroup *g, const SyncGroup *from)
 {
     g->rev = from->rev;
     g->quota_min = from->quota_min;
+    g->cap_set = from->cap_set;
+    g->offline_cap_min = from->offline_cap_min;
+    g->reserved_min = from->reserved_min;
     memcpy(g->sync, from->sync, sizeof(g->sync));
     g->n_sync = from->n_sync;
 }
@@ -224,6 +240,9 @@ static void no_group(SyncGroup *g)
     memset(g->id, 0, sizeof(g->id));
     g->rev = 0;
     g->quota_min = 0;
+    g->cap_set = false;
+    g->offline_cap_min = 0;
+    g->reserved_min = 0;
     memset(g->sync, 0, sizeof(g->sync));
     g->n_sync = 0;
 }
@@ -288,6 +307,23 @@ bool sync_group_set_quota(SyncGroup *g, uint16_t quota_min)
 {
     if (g->newer || !g->id[0] || quota_min > SYNC_GROUP_QUOTA_MAX || quota_min == g->quota_min) return false;
     g->quota_min = quota_min;
+    g->rev++;
+    return true;
+}
+
+bool sync_group_set_offline_cap(SyncGroup *g, uint16_t cap_min)
+{
+    if (g->newer || !g->id[0] || cap_min > SYNC_GROUP_QUOTA_MAX || (g->cap_set && cap_min == g->offline_cap_min)) return false;
+    g->cap_set = true;
+    g->offline_cap_min = cap_min;
+    g->rev++;
+    return true;
+}
+
+bool sync_group_set_reserved(SyncGroup *g, uint16_t reserved_min)
+{
+    if (g->newer || !g->id[0] || reserved_min > SYNC_GROUP_QUOTA_MAX || reserved_min == g->reserved_min) return false;
+    g->reserved_min = reserved_min;
     g->rev++;
     return true;
 }
@@ -423,7 +459,8 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
     }
     W w = { out, cap, 0, false, true };
     char num[48];
-    bool did_schema = false, did_id = false, did_rev = false, did_quota = false, did_sync = false, did_members = false;
+    bool did_schema = false, did_id = false, did_rev = false, did_quota = false, did_cap = false, did_reserved = false, did_sync = false,
+         did_members = false;
     put(&w, "{", 1);
     for (int i = 1, k = 0; !fresh && k < t[0].size && i + 1 < nt; k++) {
         const int key = i, val = i + 1;
@@ -445,6 +482,18 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
             did_quota = true;
             comma(&w);
             snprintf(num, sizeof(num), "\"quota_min\":%u", (unsigned)g->quota_min);
+            puts_(&w, num);
+        } else if (bl_jread_eq(text, &t[key], "offline_cap_min")) {
+            if (did_cap || !g->cap_set) continue;
+            did_cap = true;
+            comma(&w);
+            snprintf(num, sizeof(num), "\"offline_cap_min\":%u", (unsigned)g->offline_cap_min);
+            puts_(&w, num);
+        } else if (bl_jread_eq(text, &t[key], "reserved_min")) {
+            if (did_reserved || !g->reserved_min) continue;
+            did_reserved = true;
+            comma(&w);
+            snprintf(num, sizeof(num), "\"reserved_min\":%u", (unsigned)g->reserved_min);
             puts_(&w, num);
         } else if (bl_jread_eq(text, &t[key], "sync")) {
             if (did_sync || !g->n_sync) continue;
@@ -484,6 +533,16 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
         snprintf(num, sizeof(num), "\"quota_min\":%u", (unsigned)g->quota_min);
         puts_(&w, num);
     }
+    if (!did_cap && g->cap_set) {
+        comma(&w);
+        snprintf(num, sizeof(num), "\"offline_cap_min\":%u", (unsigned)g->offline_cap_min);
+        puts_(&w, num);
+    }
+    if (!did_reserved && g->reserved_min) {
+        comma(&w);
+        snprintf(num, sizeof(num), "\"reserved_min\":%u", (unsigned)g->reserved_min);
+        puts_(&w, num);
+    }
     if (!did_sync && g->n_sync) {
         comma(&w);
         put_sync(&w, g);
@@ -509,6 +568,9 @@ static void group_keys(BlJson *j, const SyncGroup *g)
     bl_json_kstr_or_null(j, "id", has ? g->id : NULL);
     bl_json_kint(j, "rev", has ? (int64_t)g->rev : 0);
     bl_json_kint(j, "quota_min", has ? (int64_t)g->quota_min : 0);
+    // Null: the group does not say one, the default holds.
+    bl_json_kint_or_null(j, "offline_cap_min", has && g->cap_set, has ? (int64_t)g->offline_cap_min : 0);
+    bl_json_kint(j, "reserved_min", has ? (int64_t)g->reserved_min : 0);
     bl_json_key(j, "sync");
     bl_json_arr(j);
     for (size_t i = 0; has && i < g->n_sync; i++) bl_json_str(j, g->sync[i]);
@@ -545,7 +607,7 @@ static void peer_init(SyncGroupPeer *q, const char *console)
     memset(q, 0, sizeof(*q));
     snprintf(q->id, sizeof(q->id), "%s", console);
     q->online = -1;
-    q->used_min = q->limit_today_min = q->remaining_min = q->activity_min = -1;
+    q->used_min = q->spent_min = q->limit_today_min = q->remaining_min = q->activity_min = -1;
 }
 
 void sync_group_peers_clear(SyncGroupPeers *p)
@@ -704,7 +766,7 @@ bool sync_group_peers_state(SyncGroupPeers *p, const SyncGroup *mine, const char
     r.state_ok = false;
     r.state_ts = 0;
     r.local_date[0] = '\0';
-    r.used_min = r.limit_today_min = r.remaining_min = r.activity_min = -1;
+    r.used_min = r.spent_min = r.limit_today_min = r.remaining_min = r.activity_min = -1;
     r.state_at_ms = 0;
     const int n = text && len ? bl_jread_parse(text, len, toks, n_toks) : 0;
     if (n >= 1 && toks[0].type == BlJ_Obj) {
@@ -720,6 +782,7 @@ bool sync_group_peers_state(SyncGroupPeers *p, const SyncGroup *mine, const char
             const int timer = member_of(text, toks, n, 0, "timer");
             if (timer >= 0) {
                 if ((at = member_of(text, toks, n, timer, "used_min")) >= 0) r.used_min = minutes_of(text, &toks[at]);
+                if ((at = member_of(text, toks, n, timer, "spent_raw_min")) >= 0) r.spent_min = minutes_of(text, &toks[at]);
                 if ((at = member_of(text, toks, n, timer, "limit_today_min")) >= 0) r.limit_today_min = minutes_of(text, &toks[at]);
                 if ((at = member_of(text, toks, n, timer, "remaining_min")) >= 0) r.remaining_min = minutes_of(text, &toks[at]);
             }
@@ -729,7 +792,7 @@ bool sync_group_peers_state(SyncGroupPeers *p, const SyncGroup *mine, const char
     }
     // The same day told again is no news: when it came does not count.
     const bool same = r.state_ok == q->state_ok && r.state_ts == q->state_ts && !strcmp(r.local_date, q->local_date) &&
-                      r.used_min == q->used_min && r.limit_today_min == q->limit_today_min &&
+                      r.used_min == q->used_min && r.spent_min == q->spent_min && r.limit_today_min == q->limit_today_min &&
                       r.remaining_min == q->remaining_min && r.activity_min == q->activity_min;
     *q = r;
     return !same;

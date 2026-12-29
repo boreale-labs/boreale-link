@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "bl_trace.h"
+#include "sync_common.h"
 #include "sync_discovery.h"
 #include "sync_entities.h"
 #include "sync_state.h"
@@ -146,7 +147,7 @@ void sync_engine_sync_now(SyncEngine *e)
     e->want_state = e->want_activity = e->want_discovery = e->want_names = e->want_clear = true;
     e->want_capabilities = true;
     e->notices_hash = 0;
-    e->state_hash = e->system_hash = e->group_hash = 0;
+    e->state_hash = e->system_hash = e->group_hash = e->common_hash = 0;
     // "online" again: another client of the same console (PlayGuard's own
     // session, handing over to the agent) may have left "offline" behind.
     e->want_online = true;
@@ -875,7 +876,7 @@ static void clear_unpublished(SyncEngine *e)
         // documents and the console's discovery as the agent published them.
         // The finished days (activity/<date>) are PlayGuard's to clear, which
         // knows their dates.
-        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report", SYNC_GROUP_TOPIC };
+        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report", SYNC_GROUP_TOPIC, SYNC_COMMON_TOPIC };
         for (size_t i = 0; i < sizeof(OWN) / sizeof(OWN[0]); i++) sync_engine_publish(e, OWN[i], "", 0, true);
         char topic[160];
         if (sync_discovery_topic(&e->conf, topic, sizeof(topic))) bl_session_publish_topic(&e->session, topic, "", 0, true);
@@ -1030,6 +1031,21 @@ static void publish_group(SyncEngine *e, uint64_t now)
     if (e->group_hash != before) BL_TRACE(BL_LOG_DEBUG, "group", "card published (%u B)", (unsigned)n);
 }
 
+// What this console works out of the time its group shares: what Home
+// Assistant shows of the household, and how it learns a console is lost.
+static void publish_common(SyncEngine *e, uint64_t now)
+{
+    if (!e->host.common || e->no_module || !bl_session_online(&e->session)) return;
+    const size_t n = e->host.common(e->host.ctx, e->scratch, sizeof(e->scratch));
+    if (!n) {
+        BL_TRACE(BL_LOG_VERBOSE, "common", "no common time to publish now");
+        return;
+    }
+    const uint32_t before = e->common_hash;
+    publish_changed(e, SYNC_COMMON_TOPIC, &e->common_hash, &e->common_pub_ms, now, n);
+    if (e->common_hash != before) BL_TRACE(BL_LOG_DEBUG, "common", "common time published (%u B)", (unsigned)n);
+}
+
 static void publish_due(SyncEngine *e)
 {
     const uint64_t now = e->now_ms();
@@ -1071,6 +1087,7 @@ static void publish_due(SyncEngine *e)
             if (n) publish_changed(e, "system", &e->system_hash, &e->system_pub_ms, now, n);
             publish_shared_bell(e);
             publish_group(e, now);
+            publish_common(e, now);
             if (n && e->host.device && e->conf.ha_discovery && !e->no_module) {
                 SyncDevice dev;
                 e->host.device(e->host.ctx, &dev);
@@ -1149,6 +1166,12 @@ void sync_engine_group_follow(SyncEngine *e, const char (*ids)[SYNC_ID_LEN + 1],
     memcpy(e->followed, next, sizeof(next));
     e->n_followed = total;
     if (total > kept && bl_session_online(&e->session) && subscribe_group(e, kept, false) < 0) bl_session_lost(&e->session);
+}
+
+void sync_engine_common_changed(SyncEngine *e)
+{
+    e->common_hash = 0;
+    e->want_state = true;
 }
 
 void sync_engine_group_changed(SyncEngine *e)

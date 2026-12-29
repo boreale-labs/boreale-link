@@ -39,7 +39,8 @@ system_SRC  := source/bl_json.c source/bl_jread.c source/bl_kv.c source/bl_link_
 compat_SRC  := modules/playguard/core/fw_compat.c tests/compat/test.c
 rescue_SRC  := modules/playguard/core/rescue.c tests/rescue/test.c
 group_SRC   := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c tests/group/test.c
-TESTS       := hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group
+common_SRC  := source/bl_kv.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_common.c tests/common/test.c
+TESTS       := hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common
 
 .PHONY: test clean
 test: $(addprefix $(OUT)/,$(TESTS))

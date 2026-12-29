@@ -37,6 +37,13 @@
 //              revisions change nothing.
 //   quota_min: the play time the group shares in a day, minutes 1..1440; 0 or
 //              absent: none.
+//   offline_cap_min: the offline buffer, minutes 0..1440: what a console that
+//              lost the others may still play of the quota, set aside for it
+//              on the others meanwhile (sync_common.h). Absent: 15. It follows
+//              `rev` like the quota.
+//   reserved_min: the part of the quota kept for a console that never comes
+//              online (it has its own fixed limit), minutes 0..1440; 0 or
+//              absent: none. Follows `rev` too.
 //   sync:      the categories of settings the group keeps the same, as words
 //              ([a-z0-9_-], "all" for every one); this file only carries them.
 //   members:   the other consoles (never this one), by console id (8 hex
@@ -71,6 +78,8 @@ extern "C" {
 #define SYNC_GROUP_NAME_MAX    64
 #define SYNC_GROUP_MODEL_MAX   16
 #define SYNC_GROUP_QUOTA_MAX   1440
+// The offline buffer when the group does not say one.
+#define SYNC_GROUP_OFFLINE_CAP_DEFAULT 15
 // The most group.json is rewritten to, and a card or a view built to.
 #define SYNC_GROUP_FILE_MAX    2048
 // The consoles of the broker kept in mind; the members always are.
@@ -101,6 +110,9 @@ typedef struct {
     char     id[SYNC_GROUP_ID_MAX];   // "": no group
     uint32_t rev;
     uint16_t quota_min;               // 0: none
+    bool     cap_set;                 // the group says its offline buffer (else the default)
+    uint16_t offline_cap_min;         // meaningful when `cap_set`; sync_group_offline_cap() gives the one in effect
+    uint16_t reserved_min;            // 0: none
     char     sync[SYNC_GROUP_SYNC_MAX][SYNC_GROUP_WORD_MAX];
     size_t   n_sync;
     SyncGroupMember members[SYNC_GROUP_MEMBERS_MAX];
@@ -121,6 +133,8 @@ bool sync_group_console_ok(const char *id);   // a console id: SYNC_ID_LEN lower
 bool sync_group_word_ok(const char *word);    // a category of `sync`
 
 const SyncGroupMember *sync_group_member(const SyncGroup *g, const char *console);
+// The offline buffer in effect, minutes: the group's, or the default.
+uint16_t sync_group_offline_cap(const SyncGroup *g);
 // At least one member is `linked`: the group holds for this console.
 bool sync_group_active(const SyncGroup *g);
 // No member at all: nothing to keep, group.json goes.
@@ -140,8 +154,11 @@ bool sync_group_accept(SyncGroup *g, const char *self, const char *console, cons
 // Unlink `console`, take a request back, or refuse one: the entry becomes
 // `left` (added when there was none) until its card shows it has seen it.
 bool sync_group_leave(SyncGroup *g, const char *self, const char *console);
-// The group's own settings; each change is a new revision the others take.
+// The group's own settings (the quota, the offline buffer, the reserved part,
+// the categories); each change is a new revision the others take.
 bool sync_group_set_quota(SyncGroup *g, uint16_t quota_min);
+bool sync_group_set_offline_cap(SyncGroup *g, uint16_t cap_min);     // 0..SYNC_GROUP_QUOTA_MAX
+bool sync_group_set_reserved(SyncGroup *g, uint16_t reserved_min);   // 0: none
 bool sync_group_set_sync(SyncGroup *g, const char (*words)[SYNC_GROUP_WORD_MAX], size_t n);
 
 // group.json for `g`, from the file as it is (`text`, `len`; 0: none yet):
@@ -167,6 +184,7 @@ typedef struct {
     int64_t   state_ts;              // its clock, POSIX seconds (0 not known)
     char      local_date[11];        // "YYYY-MM-DD" or ""
     int32_t   used_min;              // timer.used_min, -1 not known
+    int32_t   spent_min;             // timer.spent_raw_min (the console's own count of today), -1 not known
     int32_t   limit_today_min;       // timer.limit_today_min (1440: none), -1 not known
     int32_t   remaining_min;         // timer.remaining_min, -1 not known
     int32_t   activity_min;          // activity_today.used_min, -1 not known

@@ -105,6 +105,72 @@ static SyncRulesPlan plan(const SyncRules *r, const SyncRulesState *s, const uin
     return p;
 }
 
+// The time shared with the linked consoles (sync_common.h) is today's ceiling:
+// lowered at once, raised again when the others' count goes down (a new day,
+// a console back), never above the parent's week, and extra time stays on top.
+static void test_common_time(void)
+{
+    const SyncRules r = parse("{\"schema\":1,\"nominal\":[90,90,90,90,90,90,90]}");
+    SyncRulesInput in = input(3, true, 1200, "2026-12-02", false, 0);
+    uint16_t eff[7];
+    in.common_ok = true;
+    in.common_min = 50;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == 50 && eff[2] == 90 && eff[4] == 90);   // today only
+    SyncRulesState s;
+    sync_rules_state_clear(&s);
+    uint16_t console[7] = { 90, 90, 90, 90, 90, 90, 90 };
+    SyncRulesPlan p = plan(&r, &s, console, true, eff);
+    CHECK(p.write && p.mask == (1u << 3) && p.days[3] == 50 && !strcmp(p.why, "lower"));
+    sync_rules_wrote(&s, &r, &p);
+    console[3] = 50;
+    // The other console came back with less than was set aside for it: raised, since the 50 was the agent's.
+    in.common_min = 65;
+    sync_rules_effective(&r, &in, NULL, eff);
+    p = plan(&r, &s, console, true, eff);
+    CHECK(p.write && p.days[3] == 65 && !strcmp(p.why, "raise"));
+    // More left to the group than the parent's day: the day is the parent's.
+    in.common_min = 120;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == 90);
+    // Nothing left: 0, and the extra time given on this console is still played.
+    in.common_min = 0;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == 0);
+    in.extra_min = 20;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == 20);
+    in.extra_min = 0;
+    // A day without a limit gets the group's.
+    const SyncRules free_day = parse("{\"schema\":1,\"nominal\":[60,60,60,1440,60,60,60]}");
+    in.common_min = 70;
+    sync_rules_effective(&free_day, &in, NULL, eff);
+    CHECK(eff[3] == 70);
+    // Not known (no group, or nothing heard yet), the rules off, or the weekday not known: the week as it is.
+    in.common_ok = false;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == 90);
+    in.common_ok = true;
+    const SyncRules off = parse("{\"schema\":1,\"active\":false,\"nominal\":[90,90,90,90,90,90,90]}");
+    sync_rules_effective(&off, &in, NULL, eff);
+    CHECK(eff[3] == 90);
+    in.weekday = -1;
+    sync_rules_effective(&r, &in, NULL, eff);
+    for (int d = 0; d < 7; d++) CHECK(eff[d] == 90);
+    // With a weekly budget, the lower of the two holds.
+    const SyncRules both = parse("{\"schema\":1,\"nominal\":[90,90,90,90,90,90,90],\"week_budget_min\":40}");
+    in = input(3, true, 600, "2026-12-02", false, 0);
+    sync_rules_effective(&both, &in, NULL, eff);
+    const uint16_t by_week = eff[3];
+    in.common_ok = true;
+    in.common_min = 25;
+    sync_rules_effective(&both, &in, NULL, eff);
+    CHECK(by_week > 25 ? eff[3] == 25 : eff[3] == by_week);
+    in.common_min = 80;
+    sync_rules_effective(&both, &in, NULL, eff);
+    CHECK(eff[3] == by_week);
+}
+
 // Extra time given today stays on top of the rules: the next reading must not
 // take it back (weekday 3 = Wednesday, the limit 60 raised to 90).
 static void test_extra_time_kept(void)
@@ -718,6 +784,7 @@ int main(void)
     test_unusable();
     test_effective_not_above_nominal();
     test_extra_time_kept();
+    test_common_time();
     test_breaks_parse();
     test_breaks_effective();
     test_breaks_off_cases();
