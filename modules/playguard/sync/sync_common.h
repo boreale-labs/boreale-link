@@ -5,6 +5,9 @@
 //     this console's limit today = quota - what the other consoles count for,
 //                                  never below 0 nor above the quota
 //
+// (the quota plus the extra time the group was given for today, `extra_min`
+// of sync_group.h: one amount for the whole group, never one per console)
+//
 // and hands it to the local rules (sync_rules.h), which lower the day's limit
 // with it as they do for the weekly budget. A single writer per console, no
 // console ever writes another one's limit.
@@ -34,7 +37,7 @@
 //
 // Two consoles at the same revision with different settings (both changed at
 // once): the stricter one applies on each (the lower quota, the lower buffer,
-// the higher reserve) and the document says `conflict`, until the parent
+// the higher reserve, the lower extra time) and the document says `conflict`, until the parent
 // saves the group again.
 //
 // Nobody is locked out by what is not known: a day that cannot be told, a
@@ -47,7 +50,7 @@
 // `nand/<system>/sync/common.json` for PlayGuard), schema 1:
 //     {"schema":1,"group":"7f3a9c21","active":true,"status":"degraded",
 //      "local_date":"2026-12-29","quota_min":120,"offline_cap_min":15,
-//      "reserved_min":0,"conflict":false,"applied":true,"limit_min":70,
+//      "reserved_min":0,"extra_min":0,"conflict":false,"applied":true,"limit_min":70,
 //      "own_min":40,"others_min":50,"played_min":90,"left_min":30,
 //      "members":[{"id":"1a2b3c4d","online":false,"how":"away",
 //                  "used_min":35,"buffer_min":15,"counted_min":50}]}
@@ -58,6 +61,8 @@
 //           once back, the other consoles say it meanwhile).
 //   how:    "live", "away", "stale" (its state is of another day), "unknown"
 //           (online, no state read).
+//   extra_min: the extra time the group has today (0: none); `limit_min` and
+//              `left_min` count it, `quota_min` stays the group's setting.
 //   limit_min: this console's ceiling today, before any extra time given on it.
 //   left_min:  what this console may still play of the common time.
 //   own_min, played_min, left_min: null when this console's own count is not known.
@@ -153,6 +158,7 @@ typedef struct {
     uint16_t quota_min;        // the settings in effect (the stricter ones on a conflict)
     uint16_t offline_cap_min;
     uint16_t reserved_min;
+    uint16_t extra_min;        // the group's extra time today (the lower one on a conflict), 0: none
     bool     conflict;
     int32_t  own_min;          // -1 not known
     int32_t  others_min;       // -1 not known (waiting with nothing remembered)

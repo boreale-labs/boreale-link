@@ -173,6 +173,123 @@ static void test_common_time(void)
 
 // Extra time given today stays on top of the rules: the next reading must not
 // take it back (weekday 3 = Wednesday, the limit 60 raised to 90).
+// The group's extra time: today is lifted above the parent's week as far as
+// the group's ceiling allows, written even though the day was not the
+// agent's, and put back when it is over.
+static void test_common_extra_time(void)
+{
+    const SyncRules r = parse("{\"schema\":1,\"nominal\":[90,90,90,90,90,90,90]}");
+    SyncRulesInput in = input(3, true, 5400, "2026-12-02", false, 0);
+    uint16_t eff[7], base[7];
+    SyncRulesState s;
+    sync_rules_state_clear(&s);
+    uint16_t console[7] = { 90, 90, 90, 90, 90, 90, 90 };
+    // 120 shared plus 30, nothing played elsewhere: the ceiling is 150, the day 90 + 30.
+    in.common_ok = true;
+    in.common_min = 150;
+    sync_rules_effective(&r, &in, NULL, base);
+    in.common_extra_min = 30;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(base[3] == 90 && eff[3] == 120 && eff[2] == 90 && eff[4] == 90);   // today only
+    SyncRulesPlan p = plan(&r, &s, console, true, eff);
+    CHECK(!p.write);   // not a day the agent wrote: the plain plan leaves it
+    sync_rules_plan_common_extra(&r, console, true, 3, base, eff, &p);
+    CHECK(p.write && p.mask == (1u << 3) && p.days[3] == 120 && strstr(p.why, "extra time"));
+    sync_rules_wrote(&s, &r, &p);
+    console[3] = 120;
+    CHECK(s.written[3] == 120);
+    // Nothing more to write; a console's own extra time still comes on top.
+    p = plan(&r, &s, console, true, eff);
+    sync_rules_plan_common_extra(&r, console, true, 3, base, eff, &p);
+    CHECK(!p.write);
+    in.extra_min = 15;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == 135);
+    in.extra_min = 0;
+    // The other console plays the extra time: the ceiling comes down, and this console with it.
+    in.common_min = 100;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == 100);
+    p = plan(&r, &s, console, true, eff);
+    CHECK(p.write && p.days[3] == 100 && !strcmp(p.why, "lower"));
+    sync_rules_wrote(&s, &r, &p);
+    console[3] = 100;
+    // More extra time for the group: raised, the day is the agent's now.
+    in.common_min = 130;
+    in.common_extra_min = 60;
+    sync_rules_effective(&r, &in, NULL, eff);
+    p = plan(&r, &s, console, true, eff);
+    CHECK(eff[3] == 130 && p.write && p.days[3] == 130 && !strcmp(p.why, "raise"));
+    sync_rules_wrote(&s, &r, &p);
+    console[3] = 130;
+    // The next day: yesterday's limit goes back to the parent's week, and is the parent's again.
+    in = input(4, true, 0, "2026-12-03", false, 0);
+    in.common_ok = true;
+    in.common_min = 120;
+    sync_rules_effective(&r, &in, NULL, eff);
+    p = plan(&r, &s, console, true, eff);
+    CHECK(p.write && p.mask == (1u << 3) && p.days[3] == 90 && !strcmp(p.why, "lower"));
+    sync_rules_wrote(&s, &r, &p);
+    CHECK(s.written[3] == NO);
+
+    // A limit someone else set (not where the rules keep it) is never lifted.
+    sync_rules_state_clear(&s);
+    const uint16_t other[7] = { 90, 90, 90, 45, 90, 90, 90 };
+    in = input(3, true, 0, "2026-12-02", false, 0);
+    in.common_ok = true;
+    in.common_min = 150;
+    sync_rules_effective(&r, &in, NULL, base);
+    in.common_extra_min = 30;
+    sync_rules_effective(&r, &in, NULL, eff);
+    p = plan(&r, &s, other, true, eff);
+    sync_rules_plan_common_extra(&r, other, true, 3, base, eff, &p);
+    CHECK(!p.write);
+    // Nor a console that was not read, a day that is not known, rules that are off or not there.
+    p = plan(&r, &s, console, false, eff);
+    sync_rules_plan_common_extra(&r, console, false, 3, base, eff, &p);
+    CHECK(!p.write);
+    const uint16_t at_nominal[7] = { 90, 90, 90, 90, 90, 90, 90 };
+    memset(&p, 0, sizeof(p));
+    sync_rules_plan_common_extra(&r, at_nominal, true, -1, base, eff, &p);
+    sync_rules_plan_common_extra(&r, at_nominal, true, 7, base, eff, &p);
+    CHECK(!p.write);
+    const SyncRules off = parse("{\"schema\":1,\"active\":false,\"nominal\":[90,90,90,90,90,90,90]}");
+    sync_rules_effective(&off, &in, NULL, eff);
+    CHECK(eff[3] == 90);   // rules off: no common time, no extra time of the group's
+    sync_rules_plan_common_extra(&off, at_nominal, true, 3, base, eff, &p);
+    SyncRules bad;
+    sync_rules_clear(&bad);
+    sync_rules_plan_common_extra(&bad, at_nominal, true, 3, base, eff, &p);
+    CHECK(!p.write);
+    // The console lock is not lifted by it.
+    const uint16_t locked[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    sync_rules_effective(&r, &in, NULL, eff);
+    p = plan(&r, &s, locked, true, eff);
+    sync_rules_plan_common_extra(&r, locked, true, 3, base, eff, &p);
+    sync_rules_plan_locked(&p, locked);
+    CHECK(!p.write);
+    // A day without a limit stays without one; the ceiling alone holds it.
+    const SyncRules free_day = parse("{\"schema\":1,\"nominal\":[90,90,90,1440,90,90,90]}");
+    sync_rules_effective(&free_day, &in, NULL, eff);
+    CHECK(eff[3] == 150);
+    // Never as far as "no limit".
+    in.common_min = 1440;
+    in.common_extra_min = 1440;
+    sync_rules_effective(&r, &in, NULL, eff);
+    CHECK(eff[3] == SYNC_RULES_WIRE_NOLIMIT - 1);
+
+    // The rules turned off while the agent's limit is above the parent's week: put back.
+    sync_rules_state_clear(&s);
+    s.written[3] = 120;
+    const uint16_t raised[7] = { 90, 90, 90, 120, 90, 150, 90 };   // Friday above: the parent's own
+    in = input(3, false, 0, "", false, 0);
+    sync_rules_effective(&off, &in, NULL, eff);
+    p = plan(&off, &s, raised, true, eff);
+    CHECK(p.write && p.mask == (1u << 3) && p.days[3] == 90);
+    sync_rules_wrote(&s, &off, &p);
+    CHECK(s.written[3] == NO);
+}
+
 static void test_extra_time_kept(void)
 {
     const SyncRules r = parse("{\"schema\":1,\"nominal\":[60,60,60,60,60,60,60],\"week_budget_min\":300}");
@@ -783,6 +900,7 @@ int main(void)
     test_parse();
     test_unusable();
     test_effective_not_above_nominal();
+    test_common_extra_time();
     test_extra_time_kept();
     test_common_time();
     test_breaks_parse();

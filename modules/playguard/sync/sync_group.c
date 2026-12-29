@@ -151,6 +151,11 @@ void sync_group_parse(SyncGroup *g, const char *text, size_t len)
             }
         } else if (bl_jread_eq(text, &t[key], "reserved_min")) {
             if (bl_jread_int(text, &t[val], &v) && v > 0) r.reserved_min = (uint16_t)(v > SYNC_GROUP_QUOTA_MAX ? SYNC_GROUP_QUOTA_MAX : v);
+        } else if (bl_jread_eq(text, &t[key], "extra_min")) {
+            if (bl_jread_int(text, &t[val], &v) && v > 0) r.extra_min = (uint16_t)(v > SYNC_GROUP_EXTRA_MAX ? SYNC_GROUP_EXTRA_MAX : v);
+        } else if (bl_jread_eq(text, &t[key], "extra_date")) {
+            if (!bl_jread_str(text, &t[val], r.extra_date, sizeof(r.extra_date)) || !sync_group_date_ok(r.extra_date))
+                memset(r.extra_date, 0, sizeof(r.extra_date));
         } else if (bl_jread_eq(text, &t[key], "name")) {
             if (!bl_jread_str(text, &t[val], r.name, sizeof(r.name))) r.name[0] = '\0';
         } else if (bl_jread_eq(text, &t[key], "model")) {
@@ -171,6 +176,11 @@ void sync_group_parse(SyncGroup *g, const char *text, size_t len)
             }
         }
         i = bl_jread_skip(t, n, val);
+    }
+    // Extra time without its day, or a day without minutes: none.
+    if (!r.extra_min || !r.extra_date[0]) {
+        r.extra_min = 0;
+        memset(r.extra_date, 0, sizeof(r.extra_date));
     }
     if (schema < 1) return;
     if (schema > SYNC_GROUP_SCHEMA) {   // read by nobody but its own version
@@ -231,6 +241,8 @@ static void take_settings(SyncGroup *g, const SyncGroup *from)
     g->cap_set = from->cap_set;
     g->offline_cap_min = from->offline_cap_min;
     g->reserved_min = from->reserved_min;
+    g->extra_min = from->extra_min;
+    memcpy(g->extra_date, from->extra_date, sizeof(g->extra_date));
     memcpy(g->sync, from->sync, sizeof(g->sync));
     g->n_sync = from->n_sync;
 }
@@ -243,6 +255,8 @@ static void no_group(SyncGroup *g)
     g->cap_set = false;
     g->offline_cap_min = 0;
     g->reserved_min = 0;
+    g->extra_min = 0;
+    memset(g->extra_date, 0, sizeof(g->extra_date));
     memset(g->sync, 0, sizeof(g->sync));
     g->n_sync = 0;
 }
@@ -326,6 +340,65 @@ bool sync_group_set_reserved(SyncGroup *g, uint16_t reserved_min)
     g->reserved_min = reserved_min;
     g->rev++;
     return true;
+}
+
+bool sync_group_date_ok(const char *date)
+{
+    if (!date || strlen(date) != 10) return false;
+    for (int i = 0; i < 10; i++) {
+        const bool dash = i == 4 || i == 7;
+        if (dash ? date[i] != '-' : (date[i] < '0' || date[i] > '9')) return false;
+    }
+    return true;
+}
+
+uint16_t sync_group_extra(const SyncGroup *g, const char *today)
+{
+    return g && g->extra_min && sync_group_date_ok(today) && !strcmp(g->extra_date, today) ? g->extra_min : 0;
+}
+
+bool sync_group_add_extra(SyncGroup *g, const char *today, uint16_t minutes)
+{
+    if (g->newer || !g->id[0] || !minutes || !sync_group_date_ok(today)) return false;
+    const uint32_t had = sync_group_extra(g, today);
+    if (had >= SYNC_GROUP_EXTRA_MAX) return false;
+    const uint32_t v = had + minutes;
+    g->extra_min = (uint16_t)(v > SYNC_GROUP_EXTRA_MAX ? SYNC_GROUP_EXTRA_MAX : v);
+    memset(g->extra_date, 0, sizeof(g->extra_date));
+    memcpy(g->extra_date, today, 10);
+    g->rev++;
+    return true;
+}
+
+SyncReason sync_group_order(SyncGroup *g, const SyncIntent *in, const char *today, bool *changed)
+{
+    if (changed) *changed = false;
+    // (Not sync_intent_is_group: this file only takes sync_apply.h's types, so
+    // that it builds without the order parser.)
+    if (in->kind != SyncIntent_GroupQuota && in->kind != SyncIntent_GroupOfflineCap && in->kind != SyncIntent_GroupBonusTime)
+        return SyncReason_UnknownEntity;
+    if (g->newer) return SyncReason_Unsupported;
+    if (!g->valid || !g->id[0] || !sync_group_active(g)) return SyncReason_NoGroup;
+    bool did = false;
+    switch (in->kind) {
+    case SyncIntent_GroupQuota:
+        if (in->minutes > SYNC_GROUP_QUOTA_MAX) return SyncReason_OutOfRange;
+        did = sync_group_set_quota(g, in->minutes);
+        break;
+    case SyncIntent_GroupOfflineCap:
+        if (in->minutes > SYNC_GROUP_QUOTA_MAX) return SyncReason_OutOfRange;
+        did = sync_group_set_offline_cap(g, in->minutes);
+        break;
+    default:   // SyncIntent_GroupBonusTime
+        if (!g->quota_min) return SyncReason_NoCommonLimit;
+        if (!sync_group_date_ok(today)) return SyncReason_ClockUnknown;
+        if (!in->minutes) return SyncReason_Invalid;
+        if (!sync_group_add_extra(g, today, in->minutes)) return SyncReason_OutOfRange;
+        did = true;
+        break;
+    }
+    if (changed) *changed = did;
+    return SyncReason_None;
 }
 
 bool sync_group_set_sync(SyncGroup *g, const char (*words)[SYNC_GROUP_WORD_MAX], size_t n)
@@ -459,7 +532,7 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
     }
     W w = { out, cap, 0, false, true };
     char num[48];
-    bool did_schema = false, did_id = false, did_rev = false, did_quota = false, did_cap = false, did_reserved = false, did_sync = false,
+    bool did_schema = false, did_id = false, did_rev = false, did_quota = false, did_cap = false, did_reserved = false, did_extra = false, did_extra_date = false, did_sync = false,
          did_members = false;
     put(&w, "{", 1);
     for (int i = 1, k = 0; !fresh && k < t[0].size && i + 1 < nt; k++) {
@@ -494,6 +567,18 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
             did_reserved = true;
             comma(&w);
             snprintf(num, sizeof(num), "\"reserved_min\":%u", (unsigned)g->reserved_min);
+            puts_(&w, num);
+        } else if (bl_jread_eq(text, &t[key], "extra_min")) {
+            if (did_extra || !g->extra_min) continue;
+            did_extra = true;
+            comma(&w);
+            snprintf(num, sizeof(num), "\"extra_min\":%u", (unsigned)g->extra_min);
+            puts_(&w, num);
+        } else if (bl_jread_eq(text, &t[key], "extra_date")) {
+            if (did_extra_date || !g->extra_min) continue;
+            did_extra_date = true;
+            comma(&w);
+            snprintf(num, sizeof(num), "\"extra_date\":\"%s\"", g->extra_date);
             puts_(&w, num);
         } else if (bl_jread_eq(text, &t[key], "sync")) {
             if (did_sync || !g->n_sync) continue;
@@ -543,6 +628,16 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
         snprintf(num, sizeof(num), "\"reserved_min\":%u", (unsigned)g->reserved_min);
         puts_(&w, num);
     }
+    if (!did_extra && g->extra_min) {
+        comma(&w);
+        snprintf(num, sizeof(num), "\"extra_min\":%u", (unsigned)g->extra_min);
+        puts_(&w, num);
+    }
+    if (!did_extra_date && g->extra_min) {
+        comma(&w);
+        snprintf(num, sizeof(num), "\"extra_date\":\"%s\"", g->extra_date);
+        puts_(&w, num);
+    }
     if (!did_sync && g->n_sync) {
         comma(&w);
         put_sync(&w, g);
@@ -571,6 +666,9 @@ static void group_keys(BlJson *j, const SyncGroup *g)
     // Null: the group does not say one, the default holds.
     bl_json_kint_or_null(j, "offline_cap_min", has && g->cap_set, has ? (int64_t)g->offline_cap_min : 0);
     bl_json_kint(j, "reserved_min", has ? (int64_t)g->reserved_min : 0);
+    // The group's extra time and the day it is for (null: none).
+    bl_json_kint(j, "extra_min", has ? (int64_t)g->extra_min : 0);
+    bl_json_kstr_or_null(j, "extra_date", has && g->extra_min ? g->extra_date : NULL);
     bl_json_key(j, "sync");
     bl_json_arr(j);
     for (size_t i = 0; has && i < g->n_sync; i++) bl_json_str(j, g->sync[i]);

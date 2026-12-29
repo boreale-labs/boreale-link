@@ -44,6 +44,11 @@
 //   reserved_min: the part of the quota kept for a console that never comes
 //              online (it has its own fixed limit), minutes 0..1440; 0 or
 //              absent: none. Follows `rev` too.
+//   extra_min, extra_date: extra time for the whole group on one day, minutes
+//              1..1440 and the day ("YYYY-MM-DD", as the console that gave it
+//              tells it): that day the quota is that much higher, counted
+//              once for the group (sync_common.h). Absent, or of another
+//              day: none. Follows `rev` too.
 //   sync:      the categories of settings the group keeps the same, as words
 //              ([a-z0-9_-], "all" for every one); this file only carries them.
 //   members:   the other consoles (never this one), by console id (8 hex
@@ -54,6 +59,12 @@
 // seen on the broker with what it is to this one (`seen`, `request`,
 // `waiting`, `linked`, `left`).
 //
+// Home Assistant sets the quota and the offline buffer and gives the group
+// extra time with orders (sync_apply.h: `group_quota`, `group_offline_cap`,
+// `group_add_bonus_time`), sent to any one console of the group: its agent
+// writes them here as a new revision (sync_group_order), and the others take
+// it as they take PlayGuard's.
+//
 // No allocation, no console call, no clock.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #pragma once
@@ -63,6 +74,7 @@
 #include <stdint.h>
 
 #include "bl_jread.h"
+#include "sync_apply.h"
 #include "sync_conf.h"
 
 #ifdef __cplusplus
@@ -78,6 +90,7 @@ extern "C" {
 #define SYNC_GROUP_NAME_MAX    64
 #define SYNC_GROUP_MODEL_MAX   16
 #define SYNC_GROUP_QUOTA_MAX   1440
+#define SYNC_GROUP_EXTRA_MAX   1440  // the extra time a day may add up to
 // The offline buffer when the group does not say one.
 #define SYNC_GROUP_OFFLINE_CAP_DEFAULT 15
 // The most group.json is rewritten to, and a card or a view built to.
@@ -113,6 +126,8 @@ typedef struct {
     bool     cap_set;                 // the group says its offline buffer (else the default)
     uint16_t offline_cap_min;         // meaningful when `cap_set`; sync_group_offline_cap() gives the one in effect
     uint16_t reserved_min;            // 0: none
+    uint16_t extra_min;               // extra time for the group on `extra_date`; 0: none
+    char     extra_date[11];          // "YYYY-MM-DD"; "" when `extra_min` is 0
     char     sync[SYNC_GROUP_SYNC_MAX][SYNC_GROUP_WORD_MAX];
     size_t   n_sync;
     SyncGroupMember members[SYNC_GROUP_MEMBERS_MAX];
@@ -160,6 +175,30 @@ bool sync_group_set_quota(SyncGroup *g, uint16_t quota_min);
 bool sync_group_set_offline_cap(SyncGroup *g, uint16_t cap_min);     // 0..SYNC_GROUP_QUOTA_MAX
 bool sync_group_set_reserved(SyncGroup *g, uint16_t reserved_min);   // 0: none
 bool sync_group_set_sync(SyncGroup *g, const char (*words)[SYNC_GROUP_WORD_MAX], size_t n);
+// Extra time for the whole group on `today` ("YYYY-MM-DD"): added to what the
+// day already has (SYNC_GROUP_EXTRA_MAX at most), another day's is replaced.
+// A new revision too. false: no group, a date that is not one, 0 minutes, or
+// the day is already at its most.
+bool sync_group_add_extra(SyncGroup *g, const char *today, uint16_t minutes);
+// The group's extra time on `today`, minutes; 0 when it has none, when what it
+// has is of another day, or when the day is not known.
+uint16_t sync_group_extra(const SyncGroup *g, const char *today);
+bool sync_group_date_ok(const char *date);   // "YYYY-MM-DD"
+
+// An order for the group (sync_intent_is_group) carried out on `g`, this
+// console's list as just read: the quota (0: none), the offline buffer, or
+// extra time on `today` ("" or NULL: the day is not known). None when it is
+// done, with *changed telling whether `g` is to be saved (the value it
+// already had changes nothing, and makes no revision). Otherwise `g` is
+// untouched:
+//   NoGroup        no group here, or no linked console (an order sets nothing
+//                  up: linking is the parent's, on the consoles);
+//   Unsupported    group.json is of a newer schema: not ours to write;
+//   NoCommonLimit  extra time for a group that has no quota;
+//   ClockUnknown   extra time, and the day cannot be told;
+//   OutOfRange     the day's extra time is already at its most;
+//   UnknownEntity  not an order for the group.
+SyncReason sync_group_order(SyncGroup *g, const SyncIntent *in, const char *today, bool *changed);
 
 // group.json for `g`, from the file as it is (`text`, `len`; 0: none yet):
 // every key and member this version does not know is kept as written. false

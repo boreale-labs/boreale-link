@@ -447,7 +447,7 @@ static void test_card_and_view(void)
     char out[SYNC_GROUP_FILE_MAX];
     // No group: the card still says who the console is.
     size_t n = sync_group_card_build(NULL, "Léa's \"Switch\"", "switch2", out, sizeof(out));
-    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Léa's \\\"Switch\\\"\",\"model\":\"switch2\",\"id\":null,\"rev\":0,\"quota_min\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"sync\":[],\"members\":[]}"));
+    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Léa's \\\"Switch\\\"\",\"model\":\"switch2\",\"id\":null,\"rev\":0,\"quota_min\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[],\"members\":[]}"));
     SyncGroup back = parse(out);
     CHECK(back.valid && !strcmp(back.name, "Léa's \"Switch\"") && sync_group_empty(&back));
     n = sync_group_card_build(NULL, NULL, "", out, sizeof(out));
@@ -455,7 +455,7 @@ static void test_card_and_view(void)
     SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"sync\":[\"all\"],\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},"
                            "{\"id\":\"" C "\",\"state\":\"asked\"}]}");
     n = sync_group_card_build(&mine, "Living room", "icosa", out, sizeof(out));
-    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Living room\",\"model\":\"icosa\",\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"offline_cap_min\":null,\"reserved_min\":0,\"sync\":[\"all\"],"
+    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Living room\",\"model\":\"icosa\",\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[\"all\"],"
                             "\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},{\"id\":\"" C "\",\"state\":\"asked\"}]}"));
     back = parse(out);
     CHECK(back.valid && back.n_members == 2 && back.quota_min == 120 && !strcmp(back.sync[0], "all"));
@@ -474,7 +474,7 @@ static void test_card_and_view(void)
     sync_group_peers_availability(&p, &mine, A, B, "online", 6, 700);
     n = sync_group_view_build(&mine, A, &p, out, sizeof(out));
     CHECK(n && !strcmp(out,
-                       "{\"schema\":1,\"console\":\"" A "\",\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"offline_cap_min\":null,\"reserved_min\":0,\"sync\":[\"all\"],\"active\":true,\"consoles\":["
+                       "{\"schema\":1,\"console\":\"" A "\",\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[\"all\"],\"active\":true,\"consoles\":["
                        "{\"id\":\"" B "\",\"name\":\"Bedroom\",\"model\":\"switch2\",\"status\":\"linked\",\"online\":true,\"group\":\"g1\",\"quota_min\":120},"
                        "{\"id\":\"0d0d0d0d\",\"name\":\"Kitchen\",\"model\":null,\"status\":\"request\",\"online\":null,\"group\":\"g9\",\"quota_min\":45},"
                        "{\"id\":\"0e0e0e0e\",\"name\":\"Attic\",\"model\":null,\"status\":\"seen\",\"online\":null,\"group\":null,\"quota_min\":null},"
@@ -483,7 +483,7 @@ static void test_card_and_view(void)
     sync_group_clear(&none);
     sync_group_peers_clear(&p);
     n = sync_group_view_build(&none, A, &p, out, sizeof(out));
-    CHECK(n && !strcmp(out, "{\"schema\":1,\"console\":\"" A "\",\"id\":null,\"rev\":0,\"quota_min\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"sync\":[],\"active\":false,\"consoles\":[]}"));
+    CHECK(n && !strcmp(out, "{\"schema\":1,\"console\":\"" A "\",\"id\":null,\"rev\":0,\"quota_min\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[],\"active\":false,\"consoles\":[]}"));
     CHECK(sync_group_view_build(&mine, A, &p, tiny, sizeof(tiny)) == 0);
 }
 
@@ -570,6 +570,153 @@ static void test_buffer_and_reserved(void)
     CHECK(sync_group_peers_state(&p, &mine, A, B, st, strlen(st), toks, 64, 400) && sync_group_peer(&p, B)->spent_min == -1);
 }
 
+// ---- the group's extra time, and the orders ----
+
+#define TODAY     "2026-12-29"
+#define YESTERDAY "2026-12-28"
+
+static SyncIntent intent(SyncIntentKind kind, uint16_t minutes)
+{
+    SyncIntent in;
+    memset(&in, 0, sizeof(in));
+    in.kind = kind;
+    in.minutes = minutes;
+    return in;
+}
+
+static void test_extra(void)
+{
+    char out[SYNC_GROUP_FILE_MAX];
+    size_t n = 0;
+    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
+    SyncGroup g = parse(file);
+    CHECK(g.extra_min == 0 && !g.extra_date[0] && sync_group_extra(&g, TODAY) == 0 && sync_group_extra(NULL, TODAY) == 0);
+    // Given for a day: added up that day, a revision each time.
+    CHECK(sync_group_add_extra(&g, TODAY, 30) && g.rev == 3 && g.extra_min == 30 && !strcmp(g.extra_date, TODAY));
+    CHECK(sync_group_add_extra(&g, TODAY, 15) && g.rev == 4 && sync_group_extra(&g, TODAY) == 45);
+    // Of another day, or a day that is not known: none.
+    CHECK(sync_group_extra(&g, YESTERDAY) == 0 && sync_group_extra(&g, "") == 0 && sync_group_extra(&g, NULL) == 0);
+    CHECK(sync_group_extra(&g, "2026-12-2") == 0 && sync_group_extra(&g, "29/12/2026") == 0);
+    CHECK(!sync_group_add_extra(&g, "", 30) && !sync_group_add_extra(&g, "today", 30) && !sync_group_add_extra(&g, TODAY, 0) && g.rev == 4);
+    CHECK(sync_group_date_ok(TODAY) && !sync_group_date_ok("2026-12-29 ") && !sync_group_date_ok(NULL));
+    // Written, read back, the unknown key kept.
+    CHECK(sync_group_rewrite(file, strlen(file), &g, out, sizeof(out), &n));
+    CHECK(!strcmp(out, "{\"schema\":1,\"id\":\"g1\",\"rev\":4,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}],"
+                       "\"extra_min\":45,\"extra_date\":\"" TODAY "\"}\n"));
+    SyncGroup back = parse(out);
+    CHECK(back.valid && !memcmp(&back, &g, sizeof(g)));
+    // A new day replaces the old one's, in place in the file.
+    char again[SYNC_GROUP_FILE_MAX];
+    CHECK(sync_group_add_extra(&g, "2026-12-30", 20) && g.extra_min == 20 && sync_group_extra(&g, TODAY) == 0);
+    CHECK(sync_group_rewrite(out, n, &g, again, sizeof(again), &n));
+    CHECK(strstr(again, "\"extra_min\":20,\"extra_date\":\"2026-12-30\"}") && !strstr(again, TODAY));
+    // A day holds a day of it at most.
+    CHECK(sync_group_add_extra(&g, "2026-12-30", 1440) && g.extra_min == SYNC_GROUP_EXTRA_MAX);
+    CHECK(!sync_group_add_extra(&g, "2026-12-30", 5));
+    SyncGroup none;
+    sync_group_clear(&none);
+    CHECK(!sync_group_add_extra(&none, TODAY, 30));
+
+    // What a file may say: minutes without their day, a day without minutes, a date that is not one, are none.
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"extra_min\":30,\"members\":[]}");
+    CHECK(g.valid && g.extra_min == 0);
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"extra_date\":\"" TODAY "\",\"members\":[]}");
+    CHECK(g.valid && g.extra_min == 0 && !g.extra_date[0]);
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"extra_min\":30,\"extra_date\":\"tomorrow\",\"members\":[]}");
+    CHECK(g.valid && g.extra_min == 0 && !g.extra_date[0]);
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"extra_min\":-30,\"extra_date\":\"" TODAY "\",\"members\":[]}");
+    CHECK(g.valid && g.extra_min == 0 && !g.extra_date[0]);
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"extra_min\":9000,\"extra_date\":\"" TODAY "\",\"members\":[]}");
+    CHECK(g.valid && g.extra_min == SYNC_GROUP_EXTRA_MAX);
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"extra_min\":null,\"extra_date\":null,\"members\":[]}");   // as a card without one says it
+    CHECK(g.valid && g.extra_min == 0);
+
+    // The card carries it, and a console takes it with a member's newer revision: once, whoever gave it.
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":7,\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" TODAY "\",\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}");
+    n = sync_group_card_build(&g, "Bedroom", "switch2", out, sizeof(out));
+    CHECK(n && strstr(out, "\"reserved_min\":0,\"extra_min\":30,\"extra_date\":\"" TODAY "\","));
+    SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":6,\"quota_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    SyncGroupPeers p;
+    sync_group_peers_clear(&p);
+    sync_group_peers_card(&p, &mine, A, B, out, n);
+    SyncGroupEvent ev[SYNC_GROUP_EVENTS_MAX];
+    CHECK(sync_group_settle(&mine, A, &p, ev) == 1 && ev[0].kind == SyncGroupEvent_Settings);
+    CHECK(mine.rev == 7 && sync_group_extra(&mine, TODAY) == 30);
+    CHECK(sync_group_settle(&mine, A, &p, ev) == 0 && sync_group_extra(&mine, TODAY) == 30);   // the same card again adds nothing
+    n = sync_group_view_build(&mine, A, &p, out, sizeof(out));
+    CHECK(n && strstr(out, "\"extra_min\":30,\"extra_date\":\"" TODAY "\","));
+    // The group over: nothing of it stays.
+    CHECK(sync_group_leave(&mine, A, B));
+    const char *left = "{\"schema\":1,\"members\":[]}";
+    sync_group_peers_card(&p, &mine, A, B, left, strlen(left));
+    CHECK(sync_group_settle(&mine, A, &p, ev) >= 1 && !mine.id[0] && mine.extra_min == 0 && !mine.extra_date[0]);
+}
+
+static void test_orders(void)
+{
+    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
+    SyncGroup g = parse(file);
+    bool changed = false;
+    SyncIntent in = intent(SyncIntent_GroupQuota, 90);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && changed && g.quota_min == 90 && g.rev == 3);
+    // The value it has: done, nothing to save, no revision.
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && !changed && g.rev == 3);
+    in = intent(SyncIntent_GroupOfflineCap, 0);
+    CHECK(sync_group_order(&g, &in, "", &changed) == SyncReason_None && changed && g.cap_set && sync_group_offline_cap(&g) == 0 && g.rev == 4);
+    in = intent(SyncIntent_GroupOfflineCap, 15);   // the default, said: a setting like another
+    CHECK(sync_group_order(&g, &in, NULL, &changed) == SyncReason_None && changed && g.rev == 5);
+    in = intent(SyncIntent_GroupBonusTime, 30);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && changed && sync_group_extra(&g, TODAY) == 30 && g.rev == 6);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && changed && sync_group_extra(&g, TODAY) == 60 && g.rev == 7);
+    CHECK(sync_group_order(&g, &in, TODAY, NULL) == SyncReason_None && sync_group_extra(&g, TODAY) == 90);
+    // Who is in the group is never an order's: the members are as they were.
+    CHECK(g.n_members == 1 && g.members[0].state == SyncMember_Linked && !strcmp(g.id, "g1"));
+
+    // Refused, and the group untouched each time.
+    const SyncGroup was = g;
+    in = intent(SyncIntent_GroupBonusTime, 30);
+    CHECK(sync_group_order(&g, &in, "", &changed) == SyncReason_ClockUnknown && !changed);     // the day is not known
+    CHECK(sync_group_order(&g, &in, NULL, &changed) == SyncReason_ClockUnknown);
+    CHECK(sync_group_order(&g, &in, "2026-13", &changed) == SyncReason_ClockUnknown);
+    in = intent(SyncIntent_GroupBonusTime, 0);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_Invalid);
+    in = intent(SyncIntent_GroupQuota, 1441);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_OutOfRange);
+    in = intent(SyncIntent_GroupOfflineCap, 1441);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_OutOfRange);
+    in = intent(SyncIntent_BonusTime, 30);   // a console's own extra time is not the group's
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_UnknownEntity);
+    in = intent(SyncIntent_WeekBudget, 300);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_UnknownEntity);
+    CHECK(!memcmp(&was, &g, sizeof(g)));
+    // The day's extra time at its most.
+    in = intent(SyncIntent_GroupBonusTime, 180);
+    g.extra_min = SYNC_GROUP_EXTRA_MAX;
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_OutOfRange && !changed && g.rev == was.rev);
+
+    // The quota taken off: no common limit, and no extra time to give without one.
+    g = was;
+    in = intent(SyncIntent_GroupQuota, 0);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && changed && g.quota_min == 0);
+    in = intent(SyncIntent_GroupBonusTime, 30);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_NoCommonLimit && !changed);
+
+    // No group, a request not answered yet, a member that left: an order sets nothing up.
+    const SyncIntent quota = intent(SyncIntent_GroupQuota, 60);
+    SyncGroup none;
+    sync_group_clear(&none);
+    CHECK(sync_group_order(&none, &quota, TODAY, &changed) == SyncReason_NoGroup && !changed && !none.valid && none.rev == 0);
+    g = parse("{\"schema\":1,\"members\":[]}");
+    CHECK(sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_NoGroup);
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"members\":[{\"id\":\"" B "\",\"state\":\"asked\"}]}");
+    CHECK(sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_NoGroup && g.quota_min == 0 && g.rev == 2);
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"members\":[{\"id\":\"" B "\",\"state\":\"left\"}]}");
+    CHECK(sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_NoGroup);
+    // A newer group.json is not this version's to write.
+    g = parse("{\"schema\":2,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    CHECK(g.newer && sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_Unsupported && !changed);
+}
+
 int main(void)
 {
     test_parse();
@@ -583,6 +730,8 @@ int main(void)
     test_nothing_unlinks_without_a_card();
     test_accept_rules();
     test_peers();
+    test_extra();
+    test_orders();
     test_card_and_view();
     test_buffer_and_reserved();
     return CHECK_DONE("group: linked consoles");

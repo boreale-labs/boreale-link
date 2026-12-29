@@ -12,7 +12,8 @@
 //   - rules.json read with the `schema` rule (docs/contributing/formats.md of
 //     PlayGuard): a missing, malformed or newer file is "no rules", never an
 //     error and never written over (the agent only reads it);
-//   - the effective week, never above the nominal one;
+//   - the effective week, never above the nominal one (but for extra time:
+//     a console's own, and the group's, on the day they are for);
 //   - what to write: only the days that differ, a limit is lowered at once,
 //     and raised again only when the agent itself had lowered it, so that a
 //     limit someone else set is left alone;
@@ -139,6 +140,9 @@ typedef struct {
     // this console, when `common_ok`. Extra time stays on top of it.
     bool        common_ok;
     uint16_t    common_min;
+    // The extra time the group was given today (already in `common_min`): it
+    // lifts today's limit above the parent's week, as far as the ceiling allows.
+    uint16_t    common_extra_min;
 } SyncRulesInput;
 
 // More was played than the day has lasted: the console has not put its counter
@@ -170,6 +174,13 @@ typedef struct {
 // not touch `state`: sync_rules_wrote() after a write that succeeded.
 void sync_rules_plan(const SyncRules *r, const SyncRulesState *state, const uint16_t console[7], bool console_ok,
                      const uint16_t effective[7], SyncRulesPlan *out);
+// The group's extra time lifts today above the week the parent set, which
+// sync_rules_plan does only for a day the agent wrote. `base`: the effective
+// week without that extra time (`common_extra_min` 0, no pauses). Today is
+// added to the plan when the console holds exactly `base` (the limit is where
+// the rules keep it: nobody else set it) and `effective` is above it.
+void sync_rules_plan_common_extra(const SyncRules *r, const uint16_t console[7], bool console_ok, int weekday,
+                                  const uint16_t base[7], const uint16_t effective[7], SyncRulesPlan *p);
 // The console lock (every limit at 0) is not the rules' to lift, even on a
 // day whose 0 was the agent's own: a plan may then only lower.
 void sync_rules_plan_locked(SyncRulesPlan *p, const uint16_t console[7]);
