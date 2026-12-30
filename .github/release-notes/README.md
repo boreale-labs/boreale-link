@@ -18,5 +18,5 @@ gives the version), and merge it before that one:
 - In English, without links or HTML. The console keeps the first 16 KB of the page.
 
 A release without a file has the lists alone. For a summary merged or changed after its
-release, run `agent-release` by hand on `main` with the tag: it also builds and
-attaches the files again.
+release, run `agent-release` by hand on `main` with the tag: the files of a
+published release stay as they are.
