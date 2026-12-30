@@ -275,8 +275,8 @@ reloaded.
 
 ## The oldest kaiHEN supported
 
-**kaiHEN 1.0.0** (ouncebrew/kaihen, the original). SeanHeuc's fork has stopped;
-other forks are named but not promised. `console_kaihen_support_read()` (and
+**kaiHEN 1.0.0**, the original being ouncebrew/kaihen; forks are named when the
+release tells them apart, and are not promised. `console_kaihen_support_read()` (and
 `ConsoleLive.kaihen_support`) tells a homebrew which case it is in, to say so;
 it keeps running either way:
 
@@ -311,12 +311,13 @@ it beside the release. The plugin and the relay use only what the forks share.
 |---|---|
 | `okaihen` | its running HEN answers a command only it has (it reads its notification setting, changes nothing) |
 | `sean` | the card's release is one only SeanHeuc/kaihen published |
-| `ouncebrew` | the card's release is numbered `X.Y.Z` (1.0.0 on), or a dated one only ouncebrew/kaihen (the original) published |
-| `unknown` | anything else: a date both published, a local build |
+| `ouncebrew` | the card's release is one only ouncebrew/kaihen (the original) published |
+| `unknown` | anything else: a release both published (1.0.0 among them), a newer one, a local build |
 
 Sean's fork and the original answer HEN the same way, so only the release tells
-them apart: the dated ones are listed in `KAIHEN_RELEASES`
-(`modules/playguard/core/console_info_pure.c`).
+them apart: the list is `KAIHEN_RELEASES` in
+`modules/playguard/core/console_info_pure.c`, and a new release reads as
+`unknown` until it is added there.
 
 It reads and writes as on a Switch 1, under the same rule: it changes the
 console only when `nro_state.txt` says read-only is off for this firmware,

@@ -96,10 +96,8 @@ static void test_kaihen_fork(void)
     CHECK(!strcmp(console_kaihen_fork(false, "20261201.1"), "unknown"));   // both released it
     CHECK(!strcmp(console_kaihen_fork(false, "dev"), "unknown"));
     CHECK(!strcmp(console_kaihen_fork(false, ""), "unknown"));
-    // Semver releases are the original's, Sean's fork having stopped on dates.
-    CHECK(!strcmp(console_kaihen_fork(false, "1.0.0"), "ouncebrew"));
-    CHECK(!strcmp(console_kaihen_fork(false, "1.2.10"), "ouncebrew"));
-    CHECK(!strcmp(console_kaihen_fork(false, "1.0"), "unknown"));
+    // 1.0.0 was published by both, with the same code: it names nobody.
+    CHECK(!strcmp(console_kaihen_fork(false, "1.0.0"), "unknown"));
 }
 
 static void test_kaihen_support(void)

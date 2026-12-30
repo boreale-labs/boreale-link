@@ -121,9 +121,9 @@ bool console_kaihen_version(const char *json, size_t len, char out[32]);
 bool console_kaihen(const char *sd_root, char out[32]);
 
 // Whose kaiHEN runs: "okaihen" when its HEN answered a command only it has,
-// else "ouncebrew" for a release numbered X.Y.Z (the original since 1.0.0),
-// else the fork that alone published this dated release, else "unknown": a
-// date two of them used, or one not listed, names nobody.
+// else the fork that alone published this release, else "unknown". The forks
+// share HEN's other commands: a number two of them used (1.0.0 among them), or
+// one not listed, names nobody.
 const char *console_kaihen_fork(bool okaihen_answers, const char *version);
 // Whether the kaiHEN is one the homebrews support. `hen_protocol` is the
 // running HEN's (0: not asked or no answer) and decides; `version` is the
