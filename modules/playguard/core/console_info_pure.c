@@ -147,9 +147,42 @@ static const struct {
     { "20261208.1", "sean" },      { "20261219.1", "sean" },
 };
 
+// The major number of a release numbered X.Y.Z, else -1. The older releases are
+// dates ("20261219.1"): compared as numbers they would pass for newer.
+static int semver_major(const char *version)
+{
+    int major = 0, part = 0, digits = 0;
+    for (const char *c = version; c && *c; c++) {
+        if (*c >= '0' && *c <= '9') {
+            if (++digits > 4) return -1;
+            if (part == 0) major = major * 10 + (*c - '0');
+        } else if (*c == '.' && digits && part < 2) {
+            part++;
+            digits = 0;
+        } else return -1;
+    }
+    return part == 2 && digits ? major : -1;
+}
+
+static bool dated(const char *version)
+{
+    size_t n = 0;
+    while (version && version[n] >= '0' && version[n] <= '9') n++;
+    return n == 8 && (!version[n] || version[n] == '.');
+}
+
+ConsoleKaihen console_kaihen_support(uint32_t hen_protocol, const char *version)
+{
+    if (hen_protocol >= CONSOLE_KAIHEN_MIN_PROTOCOL) return ConsoleKaihen_Ok;
+    const int major = semver_major(version);
+    if (hen_protocol) return major >= 1 ? ConsoleKaihen_Restart : ConsoleKaihen_Old;
+    return dated(version) || major == 0 ? ConsoleKaihen_Old : ConsoleKaihen_Unknown;
+}
+
 const char *console_kaihen_fork(bool okaihen_answers, const char *version)
 {
     if (okaihen_answers) return "okaihen";
+    if (semver_major(version) >= 1) return "ouncebrew";
     for (size_t i = 0; version && i < sizeof(KAIHEN_RELEASES) / sizeof(KAIHEN_RELEASES[0]); i++)
         if (!strcmp(version, KAIHEN_RELEASES[i].version)) return KAIHEN_RELEASES[i].fork;
     return "unknown";

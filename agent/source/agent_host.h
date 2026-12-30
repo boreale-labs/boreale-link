@@ -11,9 +11,9 @@
 int agent_run(void);
 
 #ifdef __SWITCH2__
-// Private requests on a plugin's control session, as SeanHeuc's kaiHEN
-// 20261219.1 sends them (its libkaihen/include/kaihen/protocol.h; the devkit's
-// header does not declare them).
+// Private requests on a plugin's control session, as kaiHEN 1.0.0 sends them
+// (HEN_PLUGIN_CONTROL_* in its libkaihen/include/kaihen/protocol.h; declared
+// here since the devkit's header may be older).
 #define AGENT_HEN_CREATE_SESSION 0
 #define AGENT_HEN_REQUEST_EXIT   1
 #define AGENT_HEN_APPLICATION    2
