@@ -309,10 +309,11 @@ the parental PIN:
 | Key | Meaning |
 |---|---|
 | `id` | The group's id, 1 to 16 of `[0-9a-z_-]`, made by the console that asked first. |
-| `rev` | The revision of the group's own settings (`quota_min`, `offline_cap_min`, `reserved_min`, `sync`). The highest among the linked members is taken by the others; equal revisions change nothing. |
+| `rev` | The revision of the group's own settings (`quota_min`, `offline_cap_min`, `reserved_min`, `extra_min` and `extra_date`, `sync`). The highest among the linked members is taken by the others; equal revisions change nothing. |
 | `quota_min` | The play time the group shares in a day, 1 to 1440 minutes; 0 or absent: none. |
 | `offline_cap_min` | The **offline buffer**, 0 to 1440 minutes: what a console that lost the others may still play of the quota, set aside for it on the others meanwhile. Absent: 15 (`null` on the card). |
 | `reserved_min` | The part of the quota kept for a console that never comes online and has its own fixed limit, 0 to 1440 minutes; 0 or absent: none. |
+| `extra_min`, `extra_date` | **Extra time for the whole group** on one day: 1 to 1440 minutes and the day (`YYYY-MM-DD`, as the console that gave it tells it). That day the group shares that much more, counted once whichever console plays it. Absent, or of another day: none (`0` and `null` on the card). |
 | `sync` | The categories of settings kept the same, as words (`[a-z0-9_-]`, `all` for every one); at most 12, carried as written, known or not. |
 | `members` | The **other** consoles, by console id, each `asked`, `linked` or `left`. At most 7. |
 
@@ -393,7 +394,63 @@ callbacks, `group` (this console's card), `peer` (what another console
 published) and `common` (the common time, below); each may be NULL, and
 nothing is then published or subscribed to. PlayGuard sets the group's
 settings with `sync_group_set_quota`, `sync_group_set_offline_cap` and
-`sync_group_set_reserved` (each a new revision), then `sync_group_rewrite`.
+`sync_group_set_reserved`, and gives the group extra time with
+`sync_group_add_extra` (each a new revision), then `sync_group_rewrite`.
+The card and the view carry `extra_min` and `extra_date` beside the other
+settings.
+
+### Orders for the group
+
+Home Assistant, or anything that publishes on the broker, sets the group
+through **one** of its consoles, on that console's order topics
+(`<base>/playguard/<entity>/set`, plain text or the stamped envelope, answered
+on `<base>/playguard/event` like every order):
+
+| Entity | Payload | What it does |
+|---|---|---|
+| `group_quota` | minutes, 0 to 1440 | The play time the group shares in a day; 0 takes the common limit off. A setting: it may stay retained. |
+| `group_offline_cap` | minutes, 0 to 1440 | The offline buffer. A setting too. |
+| `group_add_bonus_time` | minutes, 5 to 180 | Extra time for the whole group today, added to what the day already has (1440 at most). A one-shot: a retained one expires like a console's own extra time. |
+| `group_add_bonus_time_15`, `_30`, `_60` | `PRESS` | The same, the amount in the name. |
+
+The agent of the console that gets the order writes it to `group.json` as a
+new revision (`sync_group_order`); its card carries it, and every other linked
+console takes it at its next look, exactly as it takes a change made in
+PlayGuard. So an order is sent to **one** console, whichever is online: sent
+to two at once it makes two consoles reach the same revision with different
+settings, which is the conflict below (the stricter applies) until an order
+or PlayGuard saves the group again. The value the group already has is
+`command_applied` and makes no revision.
+
+The extra time is **one amount for the group**, not one per console: with 120
+minutes shared, 60 played on each of two consoles and 30 minutes given, each
+console may play 30 more, and what one plays of them is no longer there for
+the other. It lifts today's limit above the week the parent set on a console
+(by at most the extra time), then the group's ceiling holds the total. A
+console's own extra time (`add_bonus_time`) is unchanged: it stays that
+console's, on top.
+
+They are orders like the others: refused when the link only publishes
+(`policy_off`), without `remote_timer_writes` (`timer_writes_disabled`), in
+read-only mode (`read_only`), and out of their bounds (`out_of_range`,
+`invalid`). Under the policy `ask` they wait (`command_waiting`): they are
+only carried out under `auto`, by the agent itself, PlayGuard open or not
+(they are never handed to PlayGuard, whose `group.json` the agent writes with
+the same care as for the cards: nothing is written if the file changed since
+it was read, and the order is then `busy`, to be sent again). Their own
+refusals:
+
+| Reason | When |
+|---|---|
+| `no_group` | The console is linked to none (no `group.json`, a request not answered, a member that left). An order never makes, joins or leaves a group: there is no order for the members. |
+| `unsupported` | `group.json` is of a newer schema: not this version's to write. |
+| `no_common_limit` | Extra time for a group that has no quota. |
+| `clock_unknown` | Extra time, and the console cannot tell the day it would be for. |
+| `out_of_range` | The day's extra time is already at its most. |
+
+Nothing an order refuses is written, so nobody's limit moves on what is not
+known. The native discovery offers `group_quota`, `group_offline_cap` (numbers
+over the `common` document) and the three buttons, disabled by default.
 
 ### The time the group shares
 
@@ -405,6 +462,9 @@ this console's limit today = quota - what the other consoles count for
                              (never below 0, never above the quota)
 ```
 
+where the quota is `quota_min` plus the group's extra time of today
+(`extra_min` when `extra_date` is this console's day), a day at most.
+
 The agent does it with the local rules (`rules_tick`, every minute, and within
 5 seconds of a linked console telling something new) and hands the result to
 `sync_rules_effective` as today's ceiling: the day's limit is lowered at once,
@@ -412,7 +472,13 @@ and raised again only when the agent itself had lowered it, exactly as for
 the weekly budget. One writer per console; no console writes another one's
 limit. It needs PlayGuard's `rules.json` (the parent's week, `active`): without
 it the common time is told and nothing is lowered. Extra time given on a
-console stays on top of its ceiling, on that console.
+console stays on top of its ceiling, on that console. The group's extra time
+is part of the ceiling; it also lifts today above the parent's week
+(`SyncRulesInput.common_extra_min`), which the agent writes when the console
+holds what the rules keep without it (`sync_rules_plan_common_extra`: a limit
+someone else set is left alone, the console lock is not lifted). The day
+goes back to the parent's week at the next reading once the extra time is of
+another day, even with the rules switched off since.
 
 While PlayGuard is on screen the rules are PlayGuard's to apply and the agent
 writes no limit, but the common time is still worked out at the same pace
@@ -455,7 +521,7 @@ back; the record and the document are removed.
 
 **Two consoles at the same revision with different settings** (both changed
 at once): the stricter applies on each (the lower quota, the lower buffer, the
-higher reserve) and the document says `"conflict":true`, until the parent
+higher reserve, the lower extra time) and the document says `"conflict":true`, until the parent
 saves the group again (a new revision, which every console takes).
 
 **The document.** The agent publishes what it worked out, retained, on
@@ -466,7 +532,7 @@ says `"active":false`; it leaves the broker with PlayGuard's module):
 
 ```json
 {"schema":1,"group":"7f3a9c21","active":true,"status":"degraded","local_date":"2026-12-29",
- "quota_min":120,"offline_cap_min":15,"reserved_min":0,"conflict":false,
+ "quota_min":120,"offline_cap_min":15,"reserved_min":0,"extra_min":0,"conflict":false,
  "applied":true,"limit_min":70,"own_min":40,"others_min":50,"played_min":90,"left_min":30,
  "members":[{"id":"1a2b3c4d","online":false,"how":"away","used_min":35,"buffer_min":15,"counted_min":50}]}
 ```
@@ -475,6 +541,7 @@ says `"active":false`; it leaves the broker with PlayGuard's module):
 |---|---|
 | `status` | `off` (no linked console, or no quota), `waiting` (not known yet: the last limit known today stays, else none), `ok`, `degraded` (a member is away or told nothing of today: the common time may be off), `isolated` (this console lost the broker; it can only say so once back, the other consoles say `degraded` meanwhile). |
 | `quota_min`, `offline_cap_min`, `reserved_min` | The settings in effect (the stricter ones on a `conflict`). |
+| `extra_min` | The group's extra time today (0: none; the lower one on a `conflict`). `limit_min` and `left_min` count it; `quota_min` stays the setting. |
 | `applied`, `limit_min` | Whether the rules hold this console to `limit_min` today (before any extra time). |
 | `own_min`, `others_min`, `played_min`, `left_min` | Played here, counted elsewhere, their sum, and what this console may still play of the common time. `null` when not known. |
 | `members` | The linked consoles: `online` (`null` not known), `how`, `used_min` (what it told of today, `null` nothing), `buffer_min` set aside, `counted_min`. |
@@ -486,9 +553,14 @@ that console's `availability`.
 **Known limits.** Two consoles played at the same time use the quota twice as
 fast, and each learns the other's minutes with its state (a minute or so). A
 linked console whose counter has not gone back to zero just after its
-midnight is counted for a moment with yesterday's time. Extra time is a
-console's own: to give the whole group more, raise the quota or give the same
-extra time on each console.
+midnight is counted for a moment with yesterday's time. A console's own
+extra time (`add_bonus_time`) is that console's alone: for the whole group,
+give it with `group_add_bonus_time`. The group's extra time is for the day of
+the console that gave it: a console whose clock tells another day ignores it.
+While PlayGuard is on screen the agent writes no limit, so the group's extra
+time reaches that console's limit when PlayGuard leaves the screen. If the
+agent stops on a day lifted by the group's extra time, that weekday's limit
+stays above the parent's week until the agent runs again.
 
 ### The play time of the linked consoles
 

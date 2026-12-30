@@ -3,9 +3,11 @@
 # card, a request shows on the other console, the link holds once both list
 # each other, the group's quota is shared between the two (what one played is
 # taken off the other's day, a console lost has its offline buffer set aside,
-# a console alone keeps to its own), the play time of one is taken by the
-# other (its history asked for and answered a day a message, a finished day
-# read from the broker), and unlinking on one side cleans both. PlayGuard's part (it
+# a console alone keeps to its own), Home Assistant's orders set the common
+# limit and the offline buffer and give the group extra time through one
+# console, the play time of one is taken by the other (its history asked
+# for and answered a day a message, a finished day read from the broker),
+# and unlinking on one side cleans both. PlayGuard's part (it
 # writes group.json behind the PIN, then closes) is played by hand here.
 # Needs mosquitto and mosquitto-clients; the agent built (make -C agent/host).
 # Exit 0 when every check passed.
@@ -61,7 +63,7 @@ fi
 subscribers() {
     mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/group" -F '%t %r %p' >> "$WORK/cards" 2>&1 &
     PIDS+=($!)
-    mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/common" -t "boreale/+/playguard/state" -F '%t %r %p' >> "$WORK/topics" 2>&1 &
+    mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/common" -t "boreale/+/playguard/state" -t "boreale/+/playguard/event" -F '%t %r %p' >> "$WORK/topics" 2>&1 &
     PIDS+=($!)
     # What the linked consoles ask and answer each other about their play time.
     mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/+/want" -t "boreale/+/playguard/+/days" -F '%t %r %p' >> "$WORK/asks" 2>&1 &
@@ -89,7 +91,7 @@ CONF
     printf 'schema=1\nname=PlayGuard\nversion=1.5.0\nnro=switch/PlayGuard.nro\npublish=1\n' > "$sd/config/boreale/apps/playguard.conf"
     : > "$sd/switch/PlayGuard.nro"
     printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$sd/config/playguard/nand/sysmmc/sync/nro_state.txt"
-    printf 'schema=1\npolicy=auto\n' > "$sd/config/playguard/sync.conf"
+    printf 'schema=1\npolicy=auto\nremote_timer_writes=1\n' > "$sd/config/playguard/sync.conf"
     printf 'spent 2100\n' > "$WORK/$1.init"
 }
 console a "$A" "Living room"
@@ -195,7 +197,7 @@ check "the common time is told before the rules are there, nothing lowered" "$WO
 RULES='{"schema":1,"active":true,"nominal":[120,120,120,120,120,120,120]}'
 printf '%s\n' "$RULES" > "$NAND_A/rules.json"
 printf '%s\n' "$RULES" > "$NAND_B/rules.json"
-check "A: 90 shared, 35 played on B, 55 for this console" "$WORK/topics" "$CA.*\"group\":\"7f3a9c21\",\"active\":true,\"status\":\"ok\",.*\"quota_min\":90,\"offline_cap_min\":15,\"reserved_min\":0,\"conflict\":false,\"applied\":true,\"limit_min\":55,\"own_min\":35,\"others_min\":35,\"played_min\":70,\"left_min\":20,\"members\":\\[\\{\"id\":\"$B\",\"online\":true,\"how\":\"live\",\"used_min\":35,\"buffer_min\":0,\"counted_min\":35\\}\\]" 90
+check "A: 90 shared, 35 played on B, 55 for this console" "$WORK/topics" "$CA.*\"group\":\"7f3a9c21\",\"active\":true,\"status\":\"ok\",.*\"quota_min\":90,\"offline_cap_min\":15,\"reserved_min\":0,\"extra_min\":0,\"conflict\":false,\"applied\":true,\"limit_min\":55,\"own_min\":35,\"others_min\":35,\"played_min\":70,\"left_min\":20,\"members\":\\[\\{\"id\":\"$B\",\"online\":true,\"how\":\"live\",\"used_min\":35,\"buffer_min\":0,\"counted_min\":35\\}\\]" 90
 check "B: the same, seen from its side" "$WORK/topics" "$CB.*\"status\":\"ok\",.*\"limit_min\":55,\"own_min\":35,\"others_min\":35" 90
 check "A's limit of today is lowered to it" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":55," 30
 check "PlayGuard is told the same on A" "$NAND_A/sync/common.json" "\"status\":\"ok\",.*\"limit_min\":55"
@@ -259,6 +261,66 @@ check "A's record forgets the link lost" "$NAND_A/sync/common_state.txt" "^other
 if grep -q '^lost_at=' "$NAND_A/sync/common_state.txt"; then echo "FAIL A's record still says the link is lost"; FAILED=1; else echo "ok   A's record: no link lost"; fi
 check "A's limit is back to what the group leaves" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":55," 60
 
+# Home Assistant sets the group with orders, sent to one console: its agent
+# writes group.json as a new revision, the other console takes it. Here the
+# group is at revision 3 (90 min shared, 10 of buffer), 35 min played on each.
+order() { mosquitto_pub -p "$PORT" -t "boreale/$1/playguard/$2/set" -m "$3"; }
+EA="^boreale/$A/playguard/event 0 "
+EB="^boreale/$B/playguard/event 0 "
+order "$A" group_quota 200
+check "an order sets the common limit on A" "$WORK/topics" "$EA.*\"event_type\":\"command_applied\",\"entity\":\"group_quota\",\"payload\":\"200\""
+check "A's group.json: a new revision" "$NAND_A/group.json" "\"rev\":4,\"quota_min\":200"
+check "B takes it from A's card" "$NAND_B/group.json" "\"rev\":4,\"quota_min\":200" 30
+check "A: more is shared than the parent's day, the day stays the parent's" "$WORK/topics" "$CA.*\"quota_min\":200,.*\"extra_min\":0,.*\"limit_min\":165,\"own_min\":35,\"others_min\":35" 90
+check "A's limit is the parent's 120" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":120," 30
+order "$A" group_quota 200
+sleep 2
+if [ "$(grep -ac "$A/playguard/event 0 .*\"command_applied\",\"entity\":\"group_quota\",\"payload\":\"200\"" "$WORK/topics")" -ge 2 ] && grep -q '"rev":4,' "$NAND_A/group.json"; then
+    echo "ok   the same order again is applied and makes no revision"
+else
+    echo "FAIL the same order again made a revision, or was refused"; FAILED=1
+fi
+
+# Extra time for the whole group: given through A, it is one amount for both.
+order "$A" group_add_bonus_time 30
+check "an order gives the group extra time" "$WORK/topics" "$EA.*\"event_type\":\"command_applied\",\"entity\":\"group_add_bonus_time\",\"payload\":\"30\""
+check "A's group.json holds it, for a day" "$NAND_A/group.json" "\"rev\":5,.*\"extra_min\":30,\"extra_date\":\"[0-9]{4}-[0-9]{2}-[0-9]{2}\""
+check "B takes it: counted once, not given a second time" "$NAND_B/group.json" "\"rev\":5,.*\"extra_min\":30," 30
+check "A tells the extra time" "$WORK/topics" "$CA.*\"quota_min\":200,.*\"extra_min\":30,.*\"limit_min\":195," 90
+check "B tells the same extra time" "$WORK/topics" "$CB.*\"quota_min\":200,.*\"extra_min\":30,.*\"limit_min\":195," 90
+check "A's day is lifted above the parent's week by it" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":150," 90
+check "A's journal says why" "$WORK/a/sdmc:/config/boreale/agent.log" "raise \(the group's extra time\)"
+check "B's day is lifted too" "$WORK/topics" "^boreale/$B/playguard/state .*\"limit_today_min\":150," 90
+
+# The common limit lowered through B: the extra time stays on top of it, and
+# what B played is taken off A's day (100 + 30 - 35).
+order "$B" group_quota 100
+check "an order on B is carried out by B" "$WORK/topics" "$EB.*\"event_type\":\"command_applied\",\"entity\":\"group_quota\",\"payload\":\"100\""
+check "A takes B's revision" "$NAND_A/group.json" "\"rev\":6,\"quota_min\":100" 30
+check "A: 100 shared, 30 of extra time, 35 played on B" "$WORK/topics" "$CA.*\"quota_min\":100,.*\"extra_min\":30,.*\"limit_min\":95,\"own_min\":35,\"others_min\":35,\"played_min\":70,\"left_min\":60" 90
+check "A's limit follows" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":95," 60
+order "$B" group_offline_cap 20
+check "an order sets the offline buffer" "$WORK/topics" "$EB.*\"event_type\":\"command_applied\",\"entity\":\"group_offline_cap\",\"payload\":\"20\""
+check "A takes the buffer" "$NAND_A/group.json" "\"rev\":7,.*\"offline_cap_min\":20" 30
+check "A tells the buffer" "$WORK/topics" "$CA.*\"quota_min\":100,\"offline_cap_min\":20," 90
+
+# PlayGuard open on A: the order is the agent's all the same, PlayGuard reads the file again.
+printf 'pg open 1.5.0\npg foreground 1\n' >&3
+sleep 1.5
+order "$A" group_add_bonus_time_15 PRESS
+check "PlayGuard open on A: the group's extra time is given" "$WORK/topics" "$EA.*\"event_type\":\"command_applied\",\"entity\":\"group_add_bonus_time_15\""
+check "the day's extra time adds up" "$NAND_A/group.json" "\"rev\":8,.*\"extra_min\":45,"
+check "PlayGuard is told on A" "$NAND_A/sync/common.json" "\"extra_min\":45,.*\"limit_min\":110," 90
+printf 'pg foreground 0\npg close\n' >&3
+check "B has it too" "$WORK/topics" "$CB.*\"extra_min\":45,.*\"limit_min\":110," 90
+
+# What an order may not do.
+order "$A" group_quota 2000
+check "a common limit beyond a day is refused" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_quota\",\"payload\":\"2000\".*out_of_range"
+order "$A" group_add_bonus_time 500
+check "extra time beyond three hours is refused" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_add_bonus_time\",\"payload\":\"500\".*out_of_range"
+if grep -q '"rev":8,' "$NAND_A/group.json"; then echo "ok   a refused order writes nothing"; else echo "FAIL a refused order changed group.json"; FAILED=1; fi
+
 # B unlinks: both sides are cleaned.
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":90,\"offline_cap_min\":10,\"members\":[{\"id\":\"$A\",\"state\":\"left\"}]}"
 gone "A drops the link: its group.json is removed" "$NAND_A/group.json"
@@ -272,6 +334,11 @@ gone "A's record of it is removed" "$NAND_A/sync/common_state.txt" 30
 check "A tells there is no common time" "$WORK/topics" "$CA\\{\"schema\":1,\"group\":null,\"active\":false,\"status\":\"off\"" 30
 check "A's limit is the parent's again" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":120," 90
 check "A sees B as a console of the broker again" "$NAND_A/sync/group_view.json" "\"active\":false,.*\"id\":\"$B\",.*\"status\":\"seen\""
+
+# Without a group an order sets nothing up: linking is the parent's, on the consoles.
+order "$A" group_quota 60
+check "an order for the group on a console linked to none is refused" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_quota\",\"payload\":\"60\".*no_group"
+if [ -e "$NAND_A/group.json" ]; then echo "FAIL an order made a group"; FAILED=1; else echo "ok   an order makes no group"; fi
 
 if grep -nE "$A|$B|127\.0\.0\.1|Ana|Star Meadow" "$WORK/a/sdmc:/config/boreale/agent.log" "$WORK/b/sdmc:/config/boreale/agent.log" | head -n 5 | grep .; then
     echo "FAIL a journal holds the broker's address, a console id, an account or a game"; FAILED=1

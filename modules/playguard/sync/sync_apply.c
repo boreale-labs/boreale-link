@@ -231,6 +231,30 @@ SyncReason sync_apply_parse(const char *entity, const char *payload, size_t len,
         out->minutes = (uint16_t)v;
         return SyncReason_None;
     }
+    // The group's common limit (0: none) and its offline buffer, whole minutes.
+    if (!strcmp(entity, "group_quota") || !strcmp(entity, "group_offline_cap")) {
+        out->kind = entity[6] == 'q' ? SyncIntent_GroupQuota : SyncIntent_GroupOfflineCap;
+        uint32_t v = 0;
+        if (!bl_parse_uint(s, 0, 0xFFFFFFFFu, &v)) return SyncReason_Invalid;
+        if (v > 1440) return SyncReason_OutOfRange;
+        out->minutes = (uint16_t)v;
+        return SyncReason_None;
+    }
+    // Extra time for the whole group today, as add_bonus_time is for a console.
+    if (!strcmp(entity, "group_add_bonus_time") || !strcmp(entity, "group_add_bonus_time_15") ||
+        !strcmp(entity, "group_add_bonus_time_30") || !strcmp(entity, "group_add_bonus_time_60")) {
+        out->kind = SyncIntent_GroupBonusTime;
+        if (entity[20] == '_') {   // a button: the amount is in its name
+            if (!press(s)) return SyncReason_Invalid;
+            out->minutes = (uint16_t)(entity[21] == '1' ? 15 : entity[21] == '3' ? 30 : 60);
+            return SyncReason_None;
+        }
+        uint32_t v = 0;
+        if (!bl_parse_uint(s, 0, 0xFFFFFFFFu, &v)) return SyncReason_Invalid;
+        if (v < 5 || v > 180) return SyncReason_OutOfRange;
+        out->minutes = (uint16_t)v;
+        return SyncReason_None;
+    }
     if (!strcmp(entity, "restriction_level")) {
         out->kind = SyncIntent_Level;
         static const char *const names[5] = { "none", "custom", "young_child", "child", "teen" };
@@ -294,6 +318,9 @@ bool sync_intent_needs_timer_writes(SyncIntentKind kind)
     case SyncIntent_BreakInterval:
     case SyncIntent_BreakPause:
     case SyncIntent_WeekBudget:
+    case SyncIntent_GroupQuota:
+    case SyncIntent_GroupOfflineCap:
+    case SyncIntent_GroupBonusTime:
         return true;
     default:
         return false;
@@ -314,6 +341,11 @@ bool sync_intent_is_breaks(SyncIntentKind kind)
 bool sync_intent_is_week_budget(SyncIntentKind kind)
 {
     return kind == SyncIntent_WeekBudget;
+}
+
+bool sync_intent_is_group(SyncIntentKind kind)
+{
+    return kind == SyncIntent_GroupQuota || kind == SyncIntent_GroupOfflineCap || kind == SyncIntent_GroupBonusTime;
 }
 
 bool sync_intent_harmless(SyncIntentKind kind)
@@ -372,7 +404,7 @@ SyncReason sync_order_unwrap(const char *payload, size_t len, char *value, size_
 
 bool sync_intent_is_one_shot(SyncIntentKind kind)
 {
-    return kind == SyncIntent_BonusTime || kind == SyncIntent_StopToday || kind == SyncIntent_LockNow ||
+    return kind == SyncIntent_BonusTime || kind == SyncIntent_GroupBonusTime || kind == SyncIntent_StopToday || kind == SyncIntent_LockNow ||
            kind == SyncIntent_SyncNow || kind == SyncIntent_ExportReport;
 }
 
@@ -419,6 +451,8 @@ const char *sync_reason_name(SyncReason r)
         case SyncReason_ClockUnknown: return "clock_unknown";
         case SyncReason_ClockBehind: return "clock_behind";
         case SyncReason_AlarmNeeded: return "alarm_needed";
+        case SyncReason_NoGroup: return "no_group";
+        case SyncReason_NoCommonLimit: return "no_common_limit";
     }
     return "unknown";
 }

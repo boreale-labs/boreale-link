@@ -1280,6 +1280,7 @@ static void exec_with(const SyncIntent *in, bool order, SyncOutcome *out)
 
 static void exec_breaks(const SyncIntent *in, SyncOutcome *out);
 static void exec_week_budget(const SyncIntent *in, SyncOutcome *out);
+static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *out);
 
 static void exec_order(const SyncIntent *in, const char *entity, const char *payload, SyncOutcome *out)
 {
@@ -1300,6 +1301,23 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
                        bool retained, SyncOutcome *out)
 {
     (void)ctx;
+    // An order for the group of linked consoles (the common limit, the offline
+    // buffer, the group's extra time) is group.json's, which the agent writes
+    // PlayGuard open or not (group_save): never handed over, so that a
+    // PlayGuard that does not know these orders is not asked to carry them out.
+    if (sync_intent_is_group(intent->kind)) {
+        ALOG(BL_LOG_DEBUG, "order", "#%u %.40s%s: kind %d, for the group, the agent's own", (unsigned)id, entity, retained ? " (retained)" : "",
+             (int)intent->kind);
+        ALOG(BL_LOG_VERBOSE, "order", "#%u payload %.100s", (unsigned)id, payload);
+        if (g_conf.policy != SyncPolicy_Auto) {
+            ALOG(BL_LOG_INFO, "order", "#%u %.40s waits (policy ask): an order for the group is only carried out under \"auto\"", (unsigned)id, entity);
+            out->reason = SyncReason_Waiting;
+            return true;
+        }
+        exec_group(intent, entity, out);
+        ALOG(BL_LOG_INFO, "order", "%s: %s", entity, out->applied ? "applied" : sync_reason_name(out->reason));
+        return true;
+    }
     mutexLock(&g_lock);
     const bool front = agent_app_in_front(&g_shared);
     bool handed = false;
@@ -1882,8 +1900,8 @@ static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t 
              m->online == 1 ? "online" : m->online == 0 ? "offline" : "availability not known", sync_common_how_name(m->how), (int)m->used_min,
              (int)m->buffer_min, (int)m->counted_min);
     }
-    ALOG(BL_LOG_DEBUG, "common", "%s: quota %u min, offline buffer %u, reserved %u%s; own %d, others %d, limit %s%u min, %d left", sync_common_status_name(plan.status),
-         (unsigned)plan.quota_min, (unsigned)plan.offline_cap_min, (unsigned)plan.reserved_min, plan.conflict ? " (settings differ at the same revision: the stricter)" : "",
+    ALOG(BL_LOG_DEBUG, "common", "%s: quota %u min, extra time today %u, offline buffer %u, reserved %u%s; own %d, others %d, limit %s%u min, %d left", sync_common_status_name(plan.status),
+         (unsigned)plan.quota_min, (unsigned)plan.extra_min, (unsigned)plan.offline_cap_min, (unsigned)plan.reserved_min, plan.conflict ? " (settings differ at the same revision: the stricter)" : "",
          (int)plan.own_min, (int)plan.others_min, plan.apply ? "" : "not applied, ", (unsigned)plan.limit_min, (int)plan.left_min);
 
     // What changed, for the journal.
@@ -1911,9 +1929,16 @@ static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t 
         else if (w && w->how == SyncCommonHow_Away && m->how != SyncCommonHow_Away)
             ALOG(BL_LOG_INFO, "common", "linked console ..%s is back: its buffer returns to the group", SYNC_GROUP_TAIL(m->id));
     }
+    if (plan.extra_min != g_common.extra_min && plan.status != SyncCommon_Off) {
+        if (plan.extra_min)
+            ALOG(BL_LOG_INFO, "common", "the group has %u min of extra time today (%u before), on top of the %u shared: counted once, whichever console plays it",
+                 (unsigned)plan.extra_min, (unsigned)g_common.extra_min, (unsigned)plan.quota_min);
+        else
+            ALOG(BL_LOG_INFO, "common", "the group's extra time is over (%u min, of another day or taken back by a newer revision)", (unsigned)g_common.extra_min);
+    }
     if (plan.apply && (!g_common.apply || plan.limit_min != g_common.limit_min))
-        ALOG(BL_LOG_INFO, "common", "this console may play %u min today of the %u shared (%d counted elsewhere)", (unsigned)plan.limit_min, (unsigned)plan.quota_min,
-             (int)plan.others_min);
+        ALOG(BL_LOG_INFO, "common", "this console may play %u min today of the %u shared (%d counted elsewhere)", (unsigned)plan.limit_min,
+             (unsigned)plan.quota_min + plan.extra_min, (int)plan.others_min);
     else if (!plan.apply && g_common.apply)
         ALOG(BL_LOG_INFO, "common", "the common time no longer holds this console's limit");
 
@@ -1937,6 +1962,7 @@ static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t 
     if (in && plan.apply) {
         in->common_ok = true;
         in->common_min = plan.limit_min;
+        in->common_extra_min = plan.extra_min;
     }
 }
 
@@ -1946,6 +1972,7 @@ static void common_cached(SyncRulesInput *in, const char *date)
     if (!g_common.apply || !date || strcmp(g_common_date, date)) return;
     in->common_ok = true;
     in->common_min = g_common.limit_min;
+    in->common_extra_min = g_common.extra_min;
 }
 
 static bool common_due(uint64_t now)
@@ -2046,9 +2073,9 @@ static void group_tick(uint64_t now, bool app_front)
         if (n && !g_group.valid && !g_group.newer) ALOG(BL_LOG_DEBUG, "group", "group.json not readable (%u B): no group", (unsigned)n);
         bool card_changed = memcmp(&was, &g_group, sizeof(was)) != 0;
         if (card_changed)
-            ALOG(BL_LOG_INFO, "group", "group.json read: group %s, %u member(s) of which %u linked, quota %u min, revision %u, %u categor%s kept the same",
+            ALOG(BL_LOG_INFO, "group", "group.json read: group %s, %u member(s) of which %u linked, quota %u min, extra time %u min%s, revision %u, %u categor%s kept the same",
                  g_group.id[0] ? "set" : "none", (unsigned)g_group.n_members, group_linked(&g_group), (unsigned)g_group.quota_min,
-                 (unsigned)g_group.rev, (unsigned)g_group.n_sync, g_group.n_sync == 1 ? "y" : "ies");
+                 (unsigned)g_group.extra_min, g_group.extra_min ? " for a day" : "", (unsigned)g_group.rev, (unsigned)g_group.n_sync, g_group.n_sync == 1 ? "y" : "ies");
         else
             ALOG(BL_LOG_VERBOSE, "group", "tick: group %s, %u member(s), %u console(s) seen on the broker", g_group.id[0] ? "set" : "none",
                  (unsigned)g_group.n_members, (unsigned)sync_group_peers_count(&g_peers));
@@ -2094,6 +2121,80 @@ static void group_tick(uint64_t now, bool app_front)
         g_group_view_dirty = true;
     }
     if (g_group_view_dirty) group_view_save(self);
+}
+
+// An order from the broker for the group (sync_group_order): the common
+// limit, the offline buffer, or extra time for the whole group today. The
+// agent writes group.json as a new revision, which the other consoles take
+// from this one's card as they take PlayGuard's; the list is read again at
+// the next turn (the card, the view, the common time and the limit follow).
+// Nothing is written when the file changed since it was read (PlayGuard
+// saved): the order is told busy and tried again by its sender.
+static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *out)
+{
+    out->applied = false;
+    out->source = "remote_group";
+    if (!GROUP_JSON[0]) {
+        ALOG(BL_LOG_DEBUG, "group", "order %.40s: no group.json path on this console", entity);
+        out->reason = SyncReason_NoGroup;
+        return;
+    }
+    const size_t n = read_file(GROUP_JSON, g_group_text, sizeof(g_group_text));
+    const uint32_t read_hash = n ? group_hash(g_group_text, n) : 0;
+    SyncGroup g;
+    sync_group_parse(&g, g_group_text, n);
+    char today[11];
+    today_text(today, NULL);
+    const SyncGroup was = g;
+    bool changed = false;
+    ALOG(BL_LOG_VERBOSE, "group", "order %.40s: group.json read (%u B), group %s, revision %u, %u linked, day %s", entity, (unsigned)n,
+         g.id[0] ? "set" : "none", (unsigned)g.rev, group_linked(&g), today[0] ? "known" : "NOT known");
+    out->reason = sync_group_order(&g, in, today, &changed);
+    if (out->reason != SyncReason_None) {
+        // Refused on what is not there or not known: nothing was written, nobody's limit moves.
+        const int lvl = out->reason == SyncReason_Unsupported || out->reason == SyncReason_ClockUnknown ? BL_LOG_WARN : BL_LOG_INFO;
+        ALOG(lvl, "group", "order %.40s (%u min) refused: %s%s", entity, (unsigned)in->minutes, sync_reason_name(out->reason),
+             out->reason == SyncReason_NoGroup        ? " (this console is linked to none: linking is done on the consoles)"
+             : out->reason == SyncReason_Unsupported  ? " (group.json is of a newer version, left alone)"
+             : out->reason == SyncReason_ClockUnknown ? " (the day cannot be told: extra time is for a day)"
+             : out->reason == SyncReason_NoCommonLimit ? " (the group has no common limit to add to)"
+             : "");
+        return;
+    }
+    out->applied = true;
+    if (!changed) {
+        ALOG(BL_LOG_DEBUG, "group", "order %.40s: already so (%u min), nothing written, revision %u stays", entity, (unsigned)in->minutes, (unsigned)g.rev);
+        return;
+    }
+    const GroupSave saved = group_save(&g, read_hash);
+    if (saved != GroupSave_Done) {
+        out->applied = false;
+        out->reason = SyncReason_Busy;
+        if (saved == GroupSave_Failed)
+            ALOG(BL_LOG_ERROR, "group", "order %.40s: group.json could not be written, the group stays at revision %u", entity, (unsigned)was.rev);
+        else
+            ALOG(BL_LOG_WARN, "group", "order %.40s: group.json changed while it was read (PlayGuard saved): not written, to be sent again", entity);
+        return;
+    }
+    out->changed = true;
+    switch (in->kind) {
+    case SyncIntent_GroupQuota:
+        if (g.quota_min) ALOG(BL_LOG_INFO, "group", "common limit set to %u min by an order (was %u), revision %u", (unsigned)g.quota_min, (unsigned)was.quota_min, (unsigned)g.rev);
+        else             ALOG(BL_LOG_INFO, "group", "common limit taken off by an order (was %u min), revision %u", (unsigned)was.quota_min, (unsigned)g.rev);
+        break;
+    case SyncIntent_GroupOfflineCap:
+        ALOG(BL_LOG_INFO, "group", "offline buffer set to %u min by an order (was %u%s), revision %u", (unsigned)sync_group_offline_cap(&g),
+             (unsigned)sync_group_offline_cap(&was), was.cap_set ? "" : ", the default", (unsigned)g.rev);
+        break;
+    default:
+        ALOG(BL_LOG_INFO, "group", "%u min of extra time given to the group by an order: %u min today, revision %u", (unsigned)in->minutes,
+             (unsigned)sync_group_extra(&g, today), (unsigned)g.rev);
+        break;
+    }
+    ALOG(BL_LOG_DEBUG, "group", "the other linked consoles take revision %u from this console's card; the list is read again now", (unsigned)g.rev);
+    // The next turn reads the file: the card, the view, the common time and this console's limit follow at once.
+    g_group_at = 0;
+    g_rules_at = 0;
 }
 
 // ---- the play time the linked consoles give each other (sync_group_activity.h) ----
@@ -3378,6 +3479,19 @@ static void rules_tick(uint64_t now, bool app_front)
     }
     SyncRulesPlan plan;
     sync_rules_plan(&g_rules, &g_rules_state, pt.day_min, console_ok, effective, &plan);
+    if (in.common_ok && in.common_extra_min) {
+        // The group's extra time lifts today above the parent's week: written
+        // when the console holds what the rules keep without it.
+        SyncRulesInput plain = in;
+        plain.common_extra_min = 0;
+        uint16_t base[7];
+        sync_rules_effective(&g_rules, &plain, NULL, base);
+        const bool before = plan.write;
+        sync_rules_plan_common_extra(&g_rules, pt.day_min, console_ok, in.weekday, base, effective, &plan);
+        ALOG(BL_LOG_VERBOSE, "rules", "group's extra time %u min: today %d min without it, %d with it, the console holds %d%s", (unsigned)in.common_extra_min,
+             in.weekday >= 0 ? (int)base[in.weekday] : -1, in.weekday >= 0 ? (int)effective[in.weekday] : -1, in.weekday >= 0 ? (int)pt.day_min[in.weekday] : -1,
+             plan.write && !before ? ": lifted" : "");
+    }
     ALOG(BL_LOG_VERBOSE, "rules", "plan: %s (mask 0x%x), effective %d,%d,%d,%d,%d,%d,%d", plan.write ? "write" : "no write", (unsigned)plan.mask,
          (int)effective[0], (int)effective[1], (int)effective[2], (int)effective[3], (int)effective[4], (int)effective[5], (int)effective[6]);
     if (g_records.console_lock) sync_rules_plan_locked(&plan, pt.day_min);

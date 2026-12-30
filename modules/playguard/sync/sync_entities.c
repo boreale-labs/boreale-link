@@ -33,6 +33,7 @@
 #define T_HARDWARE "system", SyncPublish_Hardware
 #define T_SERIAL "system", SyncPublish_Serial
 #define T_GAMES "games", SyncPublish_Games
+#define T_COMMON "common", SyncPublish_Controls   // the time the linked consoles share (sync_common.h)
 
 static const SyncEntity ENTITIES[] = {
     // binary sensors
@@ -115,6 +116,15 @@ static const SyncEntity ENTITIES[] = {
     { "week_left", "sensor", SyncWrite_None, "Left this week", "{{ value_json.week.left_min }}",
       E_MEASURE ",\"ic\":\"mdi:calendar-end\"", D_STATE },
 
+    // The group of linked consoles (sync_group.h): the play time it shares in a
+    // day (0: none) and the offline buffer, as the common document tells them.
+    // An order goes to any one console of the group, the others take its
+    // revision. Off until asked for: most consoles are in no group.
+    { "group_quota", "number", SyncWrite_Timer, "Common limit", "{{ value_json.quota_min }}",
+      "\"min\":0,\"max\":1440,\"step\":5,\"mode\":\"box\"," E_MINUTES ",\"ent_cat\":\"config\",\"ic\":\"mdi:account-group\"" E_OFF, T_COMMON },
+    { "group_offline_cap", "number", SyncWrite_Timer, "Offline buffer", "{{ value_json.offline_cap_min }}",
+      "\"min\":0,\"max\":1440,\"step\":1,\"mode\":\"box\"," E_MINUTES ",\"ent_cat\":\"config\",\"ic\":\"mdi:wifi-off\"" E_OFF, T_COMMON },
+
     // switches
     { "console_lock", "switch", SyncWrite_Timer, "Block all games", "{{ value_json.timer.console_locked }}",
       E_SWITCH ",\"ic\":\"mdi:lock\"", D_STATE },
@@ -155,6 +165,10 @@ static const SyncEntity ENTITIES[] = {
     { "add_bonus_time_15", "button", SyncWrite_Timer, "Extra time +15 min", NULL, "\"ic\":\"mdi:timer-plus-outline\"", D_STATE },
     { "add_bonus_time_30", "button", SyncWrite_Timer, "Extra time +30 min", NULL, "\"ic\":\"mdi:timer-plus-outline\"", D_STATE },
     { "add_bonus_time_60", "button", SyncWrite_Timer, "Extra time +1 h", NULL, "\"ic\":\"mdi:timer-plus-outline\"", D_STATE },
+    // Extra time for the whole group today: counted once, whichever console plays it.
+    { "group_add_bonus_time_15", "button", SyncWrite_Timer, "Common extra time +15 min", NULL, "\"ic\":\"mdi:account-group\"" E_OFF, D_STATE },
+    { "group_add_bonus_time_30", "button", SyncWrite_Timer, "Common extra time +30 min", NULL, "\"ic\":\"mdi:account-group\"" E_OFF, D_STATE },
+    { "group_add_bonus_time_60", "button", SyncWrite_Timer, "Common extra time +1 h", NULL, "\"ic\":\"mdi:account-group\"" E_OFF, D_STATE },
     { "stop_today", "button", SyncWrite_Timer, "No more play today", NULL, "\"ic\":\"mdi:timer-off-outline\"", D_STATE },
     { "remove_limit", "button", SyncWrite_Timer, "Remove the limit", NULL, "\"ic\":\"mdi:timer-remove-outline\"", D_STATE },
 
