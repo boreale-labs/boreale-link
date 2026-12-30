@@ -781,6 +781,9 @@ bool sync_group_peers_card(SyncGroupPeers *p, const SyncGroup *mine, const char 
     }
     SyncGroupPeer *q = slot(p, mine, self, console, &card);
     if (!q) return false;
+    // It asks for a link: what it answered before is over.
+    const SyncGroupMember *asks = sync_group_member(&card, self);
+    if (asks && asks->state != SyncMember_Left) q->refused = false;
     if (q->card && !memcmp(&q->group, &card, sizeof(card))) return false;
     q->card = true;
     q->group = card;
@@ -819,12 +822,14 @@ bool sync_group_peers_prune(SyncGroupPeers *p, const SyncGroup *mine)
         SyncGroupPeer *q = &p->peers[i];
         if (!q->id[0]) continue;
         const SyncGroupMember *m = mine ? sync_group_member(mine, q->id) : NULL;
+        if (m) q->refused = false;   // asked again, or taken up otherwise: the old answer is over
         if (m && m->state == SyncMember_Linked) continue;
         if (q->online < 0 && !q->state_ok && !q->state_at_ms && !q->online_at_ms) continue;
         const SyncGroupPeer was = *q;
         peer_init(q, was.id);
         q->card = was.card;
         q->group = was.group;
+        q->refused = was.refused;
         erased = true;
     }
     return erased;
@@ -975,6 +980,12 @@ size_t sync_group_followed(const SyncGroup *g, char ids[SYNC_GROUP_MEMBERS_MAX][
     return n;
 }
 
+void sync_group_peers_refused(SyncGroupPeers *p, const char *console)
+{
+    SyncGroupPeer *q = find_peer(p, console);
+    if (q) q->refused = true;
+}
+
 // ---- the view ----
 
 static void view_console(BlJson *j, const SyncGroup *mine, const char *self, const SyncGroupPeers *p, const char *console)
@@ -993,6 +1004,7 @@ static void view_console(BlJson *j, const SyncGroup *mine, const char *self, con
     bl_json_kstr_or_null(j, "group", card ? q->group.id : NULL);
     // The revision of the play-time settings it tells (null: none told).
     bl_json_kint_or_null(j, "time_rev", card && q->group.time.set, card ? (int64_t)q->group.time.rev : 0);
+    if (status == SyncPeer_Seen && q && q->refused) bl_json_kbool(j, "refused", true);
     bl_json_obj_end(j);
 }
 

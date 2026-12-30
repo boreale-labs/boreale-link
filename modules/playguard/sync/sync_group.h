@@ -242,6 +242,7 @@ typedef struct {
     int32_t   remaining_min;         // timer.remaining_min, -1 not known
     int32_t   activity_min;          // activity_today.used_min, -1 not known
     uint64_t  state_at_ms;           // when it came, by this console's own uptime clock
+    bool      refused;               // it refused the link this console asked for (sync_group_peers_refused)
 } SyncGroupPeer;
 
 typedef struct {
@@ -275,6 +276,12 @@ bool sync_group_peers_link_lost(SyncGroupPeers *p, uint64_t now_ms);
 // to, the state and the availability are forgotten (its card stays, it is how
 // the console is listed). Returns whether anything was erased.
 bool sync_group_peers_prune(SyncGroupPeers *p, const SyncGroup *mine);
+
+// `console` refused the link this console asked for (a SyncGroupEvent_Refused,
+// once the list is saved): the view says so as long as the two are nothing to
+// each other. Kept in the table only, so a restart forgets it. It ends when
+// this console lists it again (the prune) or it asks for a link (its card).
+void sync_group_peers_refused(SyncGroupPeers *p, const char *console);
 
 // What another console is to this one.
 typedef enum {
@@ -321,7 +328,8 @@ size_t sync_group_followed(const SyncGroup *g, char ids[SYNC_GROUP_MEMBERS_MAX][
 // group_view.json: the group and every console known (the table's, and the
 // members never seen). 0 when it does not fit.
 // It also carries the play-time settings this console tells (`time`, as in the
-// card) and the revision each other console tells (`time_rev`).
+// card) and the revision each other console tells (`time_rev`). A console that
+// refused this one's request has `"refused":true` while it is only `seen`.
 size_t sync_group_view_build(const SyncGroup *mine, const char *self, const SyncGroupPeers *p, const SyncTime *time, char *out,
                              size_t cap);
 

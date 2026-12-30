@@ -2317,9 +2317,12 @@ static void group_tick(uint64_t now, bool app_front)
                 ALOG(BL_LOG_WARN, "group", "the list could not be saved: %u change(s) tried again later", (unsigned)n_ev);
             } else if (n_ev) {
                 card_changed = true;
-                // The console that asked gives its settings to the one that joins (time_tick).
-                for (size_t i = 0; i < n_ev; i++)
+                // The console that asked gives its settings to the one that joins (time_tick);
+                // a refusal is told in PlayGuard's view.
+                for (size_t i = 0; i < n_ev; i++) {
                     if (ev[i].kind == SyncGroupEvent_Linked) g_time_asked = true;
+                    if (ev[i].kind == SyncGroupEvent_Refused) sync_group_peers_refused(&g_peers, ev[i].console);
+                }
             }
         }
         // Unlinked: what that console told of its day is not kept.
