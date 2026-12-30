@@ -38,6 +38,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `modules/playguard/sync/sync_week.{h,c}` | The weekly play budget's rule: local dates, the day ledger (`week_ledger.txt`, `schema` 1) and the week to hold from the budget, what was played and the days to come. Pure, host-tested (`tests/week`); used by `sync_rules`. |
 | `modules/playguard/sync/sync_group.{h,c}` | The consoles linked to this one, on the same broker: `nand/<system>/group.json` (`schema` 1, PlayGuard's list of members, a newer one read as absent and never written over, unknown keys and members kept), the console's card on `<base>/playguard/group`, the link asked for and confirmed on both consoles, the other consoles as their cards, state and availability tell them, and `sync/group_view.json` for PlayGuard. Pure, host-tested (`tests/group`, and `tests/engine` for the topics). See [The linked consoles](#the-linked-consoles). |
 | `modules/playguard/sync/sync_group_activity.{h,c}` | The play time the linked consoles give each other: the other console's finished days, today's activity and names read from the broker, its older days asked for (`<base>/playguard/<other>/want`, retained) and answered from PlayGuard's dated history a day a message (`…/days`), as far back as PlayGuard chose in `group_history.json` (a date, everything, or nothing), kept apart in `nand/<system>/sync/peers/<console>/` (`activity-daily` year files and an index, `schema` 1) and erased on unlinking. Host-tested (`tests/group_activity`). See [The play time of the linked consoles](#the-play-time-of-the-linked-consoles). |
+| `modules/playguard/sync/sync_people.{h,c}` | Who plays on the linked consoles: which account of one is the same person as which of another (`people.json`, `schema` 1, written by PlayGuard), published on `<base>/playguard/people` and taken from a linked console when newer. Host-tested (`tests/people`). See [Who plays on the linked consoles](#who-plays-on-the-linked-consoles). |
 | `modules/playguard/sync/sync_time.{h,c}` | The play-time settings linked consoles keep the same (the limit of each day, the weekly limit, the breaks, the bedtime): what a console tells in its card under `time`, with a revision; the last change is taken by all, the asker's at the link, the stricter of each on two changes made at once; the record `sync/time_state.json`. Pure, host-tested (`tests/time`). See [The play-time settings of a group](#the-play-time-settings-of-a-group). |
 | `modules/playguard/sync/sync_common.{h,c}` | The play time a group shares in a day: what the day's limit, the same on every linked console, leaves this console (the others' play time, the offline buffer of a console away, a console alone), handed to the local rules as today's ceiling; the document on `<base>/playguard/common` and in `sync/common.json`, the agent's record `sync/common_state.txt`. See [The time the group shares](#the-time-the-group-shares). |
 | `modules/playguard/sync/sync_owners.{h,c}` | `nand/<system>/homebrew_owners.json` (`schema` 1, a newer one read as absent), PlayGuard's file of which account plays each homebrew, read by the agent to add their time to that account's (`util/playlog.h`, `playlog_owner_days`: never a launch in which the console opened an account). Never written. Pure, host-tested (`tests/owners`). |
@@ -397,7 +398,9 @@ more kinds of document (`SyncPeerDoc_Activity`, `_Day`, `_Names`, `_Want`,
 `bl_jread.c`): a build that lists its sources adds it. `SyncHost` has three more
 callbacks, `group` (this console's card), `peer` (what another console
 published) and `common` (the common time, below); each may be NULL, and
-nothing is then published or subscribed to. PlayGuard sets the group's
+nothing is then published or subscribed to. A fourth, `people`
+(who plays, below), may be NULL too: its topic is then left alone, and
+`SyncPeerDoc_People` may be passed over. PlayGuard sets the group's
 settings with `sync_group_set_offline_cap` and
 `sync_group_set_reserved`, and gives the group extra time with
 `sync_group_add_extra` (each a new revision), then `sync_group_rewrite`.
@@ -737,6 +740,37 @@ included; a damaged year file is put aside as `.bad`. Unlinking, or choosing
 `none`, erases the folder and takes the request off the broker; an agent
 that starts sweeps the folders of consoles no longer linked.
 
+### Who plays on the linked consoles
+
+An account id means nothing on another console, so which accounts are the same
+person is said by the parent, in PlayGuard, and the table is the same on every
+console of the group (`sync_people`). PlayGuard writes
+`nand/<system>/people.json` behind the parental PIN; the agent publishes it,
+retained, on `<base>/playguard/people`, and follows that topic of the linked
+consoles. Schema 1:
+
+```json
+{"schema":1,"group":"7f3a9c21","rev":3,"by":"1a2b3c4d",
+ "people":[{"id":"5be1c0de","name":"Ana","accounts":[
+   {"console":"1a2b3c4d","uid":"0123456789abcdef0123456789abcdef"},
+   {"console":"9c8d7e6f","uid":"fedcba9876543210fedcba9876543210"}]}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `group` | The group it belongs to. |
+| `rev`, `by` | Its revision, and the console that wrote it. |
+| `people` | At most 32, each with an `id` (1 to 16 of `[0-9a-z_-]`), the `name` the parent sees and its `accounts`: at most 64 in all, each a console id and the account's id on that console. An account is in one person at most. A person with a single account is one the parent said to keep apart; an account in no person is undecided. |
+
+A console takes the table of a linked one when it is of its group and newer:
+a higher `rev`, or the same `rev` written by the lower console id, so two
+tables saved at the same time end as one. The accounts of a console this one
+unlinked are taken out, and the file goes (and the topic is cleared) with the
+group. The file is at most 7168 bytes, follows the `schema` rule (a newer one
+is left alone and never written over) and keeps the keys this version does not
+know. An account's nickname is not in it: it is in the `names` of its console
+(`sync/peers/<console>/names.json`).
+
 ## The update check made for all
 
 `sd:/config/boreale/updates.conf` (`bl_updates`) keeps the newest release
@@ -786,7 +820,7 @@ shared cache of icons and names; `tests/prefs` the shared look;
 `tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
 the shared bell's files; `tests/relay` the relay's module and topic rules and its
 queue of orders; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
-broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto, shares a quota between them (a console lost, the broker gone, unlinking) and has one take the other's history. CI runs them under gcc and
+broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `tests/people` who plays (the schema rule, unknown keys kept, the changes, which of two tables wins); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto, shares a quota between them (a console lost, the broker gone, unlinking), passes who plays from one to the other and has one take the other's history. CI runs them under gcc and
 clang, and builds every source for the Switch in devkitPro's image.
 
 

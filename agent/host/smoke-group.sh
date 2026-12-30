@@ -67,6 +67,8 @@ subscribers() {
     PIDS+=($!)
     mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/common" -t "boreale/+/playguard/state" -t "boreale/+/playguard/event" -F '%t %r %p' >> "$WORK/topics" 2>&1 &
     PIDS+=($!)
+    mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/people" -F '%t %r %p' >> "$WORK/people" 2>&1 &
+    PIDS+=($!)
     # What the linked consoles ask and answer each other about their play time.
     mosquitto_sub -p "$PORT" -v -t "boreale/+/playguard/+/want" -t "boreale/+/playguard/+/days" -F '%t %r %p' >> "$WORK/asks" 2>&1 &
     PIDS+=($!)
@@ -247,10 +249,21 @@ playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"
 check "A takes the group's offline buffer" "$NAND_A/group.json" "\"rev\":3,.*\"offline_cap_min\":10"
 check "A's card carries it" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\"rev\":3,\"offline_cap_min\":10,\"reserved_min\":0"
 
+# Who plays: the parent says on B that an account of each console is the same
+# person; A takes the table, publishes it in turn, and it is kept as written.
+UA=11111111111111111111111111111111
+UB=22222222222222222222222222222222
+playguard 4 "$NAND_B/people.json" "{\"schema\":1,\"group\":\"7f3a9c21\",\"rev\":1,\"by\":\"$B\",\"people\":[{\"id\":\"p1\",\"name\":\"Ana\",\"accounts\":[{\"console\":\"$A\",\"uid\":\"$UA\"},{\"console\":\"$B\",\"uid\":\"$UB\"}]}]}"
+check "A takes who plays from B" "$NAND_A/people.json" "\"rev\":1,\"by\":\"$B\",\"people\":\[\{\"id\":\"p1\",\"name\":\"Ana\",.*\"uid\":\"$UA\".*\"uid\":\"$UB\"" 30
+check "B publishes it" "$WORK/people" "^boreale/$B/playguard/people [01] \{\"schema\":1,\"group\":\"7f3a9c21\",\"rev\":1," 30
+check "A publishes it in turn" "$WORK/people" "^boreale/$A/playguard/people [01] \{\"schema\":1,\"group\":\"7f3a9c21\",\"rev\":1," 30
+playguard 3 "$NAND_A/people.json" "{\"schema\":1,\"group\":\"7f3a9c21\",\"rev\":2,\"by\":\"$A\",\"people\":[{\"id\":\"p1\",\"name\":\"Ana\",\"accounts\":[{\"console\":\"$A\",\"uid\":\"$UA\"}]}]}"
+check "B takes A's newer table" "$NAND_B/people.json" "\"rev\":2,\"by\":\"$A\"" 30
+
 # B goes away without a word (its process killed): A knows it is lost, and
 # sets B's offline buffer aside on top of what B had played.
 exec 4>&-
-kill "${PIDS[5]}" 2>/dev/null
+kill "${PIDS[6]}" 2>/dev/null
 check "A sees B offline, still linked" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"status\":\"linked\",\"online\":false" 90
 check "A tells the group is degraded, B's buffer set aside" "$WORK/topics" "$CA.*\"status\":\"degraded\",.*\"limit_min\":30,\"own_min\":35,\"others_min\":60,.*\"online\":false,\"how\":\"away\",\"used_min\":50,\"buffer_min\":10,\"counted_min\":60" 90
 check "A's journal says so" "$WORK/a/sdmc:/config/boreale/agent.log" "linked console .* is lost: 10 min set aside"
@@ -364,6 +377,9 @@ playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"
 gone "A drops the link: its group.json is removed" "$NAND_A/group.json"
 gone "B's own entry goes once A has seen it: its group.json is removed" "$NAND_B/group.json"
 gone "B erases what A gave of its play time" "$PEER_A"
+gone "A forgets who plays with the group" "$NAND_A/people.json" 90
+gone "B forgets who plays with the group" "$NAND_B/people.json" 90
+check "A takes its table off the broker" "$WORK/people" "^boreale/$A/playguard/people 0 \$" 30
 gone "A erases what it kept of B" "$NAND_A/sync/peers/$B"
 if tac "$WORK/cards" | grep -m1 "^boreale/$A/" | grep -q '"id":null,.*"members":\[\]'; then echo "ok   A's last card: no group"; else echo "FAIL A's last card still has a group"; FAILED=1; fi
 if tac "$WORK/cards" | grep -m1 "^boreale/$B/" | grep -q '"id":null,.*"members":\[\]'; then echo "ok   B's last card: no group"; else echo "FAIL B's last card still has a group"; FAILED=1; fi

@@ -70,6 +70,7 @@
 #include "sync_rules.h"
 #include "sync_group.h"
 #include "sync_group_activity.h"
+#include "sync_people.h"
 #include "sync_common.h"
 #include "sync_seen.h"
 #include "sync_titles.h"
@@ -109,6 +110,7 @@ static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDE
 static char TIME_STATE[96];   // the play-time settings the linked consoles keep the same: the agent's record
 static char COMMON_JSON[96], COMMON_STATE[96];   // the time the linked consoles share: the agent's document for PlayGuard, and its record
 static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard's list, and the agent's view for it
+static char PEOPLE_JSON[96];   // who plays on the linked consoles
 static char GROUP_HISTORY[96], PEERS_DIR[96], ACTIVITY_DIR[96];   // their play time: PlayGuard's choice, what they gave, and this console's own history
 static bool g_emummc;
 
@@ -501,6 +503,7 @@ static void system_paths(void)
     snprintf(RULES_JSON, sizeof(RULES_JSON), "%s/rules.json", g_system_dir);
     snprintf(RULES_STATE, sizeof(RULES_STATE), "%s/sync/rules_state.txt", g_system_dir);
     snprintf(GROUP_JSON, sizeof(GROUP_JSON), "%s/group.json", g_system_dir);
+    snprintf(PEOPLE_JSON, sizeof(PEOPLE_JSON), "%s/people.json", g_system_dir);
     snprintf(GROUP_VIEW, sizeof(GROUP_VIEW), "%s/sync/group_view.json", g_system_dir);
     snprintf(GROUP_HISTORY, sizeof(GROUP_HISTORY), "%s/group_history.json", g_system_dir);
     snprintf(PEERS_DIR, sizeof(PEERS_DIR), "%s/sync/peers", g_system_dir);
@@ -1748,6 +1751,8 @@ static size_t host_group(void *ctx, char *out, size_t cap)
 
 static void ga_peer(const char *console, SyncPeerDoc what, const char *payload, size_t len);
 static void ga_members(uint64_t now);
+static void people_read(bool alone);
+static void people_peer(const char *console, const char *payload, size_t len);
 static uint32_t group_hash(const char *s, size_t n);
 
 // What another console published: its card (every console's), and for the
@@ -1796,6 +1801,9 @@ static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const ch
         } else {
             ALOG(BL_LOG_VERBOSE, "group", "state of console ..%s: %s (%u B)", SYNC_GROUP_TAIL(console), sync_group_member(&g_group, console) ? "nothing new" : "not a member, ignored", (unsigned)len);
         }
+        break;
+    case SyncPeerDoc_People:
+        people_peer(console, payload, len);
         break;
     default:   // its play time, what it asks and what it answers
         ga_peer(console, what, payload, len);
@@ -2163,7 +2171,9 @@ static void group_tick(uint64_t now, bool app_front)
                 case SyncGroupEvent_Forgotten: ALOG(BL_LOG_DEBUG, "group", "console ..%s has seen it was left: its entry is dropped", SYNC_GROUP_TAIL(ev[i].console)); break;
                 case SyncGroupEvent_Settings:  ALOG(BL_LOG_INFO, "group", "the group's settings taken from console ..%s: offline buffer %u min, revision %u", SYNC_GROUP_TAIL(ev[i].console),
                                                     (unsigned)sync_group_offline_cap(&g_group), (unsigned)g_group.rev); break;
-                case SyncGroupEvent_Dissolved: ALOG(BL_LOG_INFO, "group", "the group is over: this console is linked to none"); break;
+                case SyncGroupEvent_Dissolved: ALOG(BL_LOG_INFO, "group", "the group is over: this console is linked to none");
+                    g_group_news = true;   // what goes with the group goes at the next turn
+                    break;
                 }
             }
             const GroupSave saved = n_ev ? group_save(&g_group, read_hash) : GroupSave_Done;
@@ -2185,6 +2195,8 @@ static void group_tick(uint64_t now, bool app_front)
         // Unlinked: what that console told of its day is not kept.
         if (sync_group_peers_prune(&g_peers, &g_group)) ALOG(BL_LOG_DEBUG, "group", "what a console no longer linked had told is erased");
         ga_members(now);
+        // Alone for sure: no group.json, or one that says no group.
+        people_read(!g_group.id[0] && (n == 0 || g_group.valid));
         if (card_changed) g_common_news = true;   // other settings, a member more or less: the common time is worked out now
         if (card_changed || closed) g_time_news = true;   // and the play-time settings looked at
         if (card_changed && g_engine_on) sync_engine_group_changed(&g_engine);
@@ -2196,6 +2208,128 @@ static void group_tick(uint64_t now, bool app_front)
         g_group_view_dirty = true;
     }
     if (g_group_view_dirty) group_view_save(self);
+}
+
+// ---- who plays on the linked consoles (sync_people.h) ----
+// PlayGuard writes people.json behind the PIN; the agent publishes it, takes a
+// linked console's when it is newer, keeps nothing of a console no longer
+// linked, and removes it with the group. Everything here runs on the main
+// thread.
+static SyncPeople g_people, g_people_theirs;
+static BlJTok     g_people_toks[SYNC_PEOPLE_TOKENS];
+static char       g_people_text[SYNC_PEOPLE_FILE_MAX];   // the file as last read
+static size_t     g_people_len;
+static uint32_t   g_people_hash;   // of the text published (0: none)
+static bool       g_people_newer_said;
+
+static size_t host_people(void *ctx, char *out, size_t cap)
+{
+    (void)ctx;
+    if (!g_people.valid || g_people_len > cap) return 0;
+    memcpy(out, g_people_text, g_people_len);
+    return g_people_len;
+}
+
+// The engine publishes it again when the text changed.
+static void people_changed(void)
+{
+    const uint32_t h = g_people.valid ? group_hash(g_people_text, g_people_len) : 0;
+    if (h == g_people_hash) return;
+    g_people_hash = h;
+    if (g_engine_on) sync_engine_people_changed(&g_engine);
+}
+
+// Takes out the accounts of the consoles this one unlinked. A console that is
+// not a member yet (three consoles, each pair confirmed in turn) keeps its own.
+static bool people_forget_left(SyncPeople *p)
+{
+    bool changed = false;
+    for (size_t i = 0; i < g_group.n_members; i++)
+        if (g_group.members[i].state == SyncMember_Left && sync_people_forget(p, g_group.members[i].id)) changed = true;
+    return changed;
+}
+
+// Writes `p` over the file, keeping what this version does not know of `from`.
+static void people_write(const SyncPeople *p, const char *from, size_t from_len)
+{
+    static char text[SYNC_PEOPLE_FILE_MAX];
+    size_t len = 0;
+    if (!sync_people_rewrite(from, from_len, p, g_people_toks, SYNC_PEOPLE_TOKENS, text, sizeof(text), &len)) {
+        ALOG(BL_LOG_ERROR, "group", "people.json cannot be written again (%u B read): left as it is", (unsigned)from_len);
+        return;
+    }
+    if (!write_file(PEOPLE_JSON, text, len)) {
+        ALOG(BL_LOG_WARN, "group", "people.json could not be saved (%u B): tried again later", (unsigned)len);
+        return;
+    }
+    memcpy(g_people_text, text, len);
+    g_people_len = len;
+    g_people = *p;
+    ALOG(BL_LOG_VERBOSE, "group", "people.json written: %u B, %u person(s), %u account(s), revision %u", (unsigned)len,
+         (unsigned)p->n_people, (unsigned)p->n_accounts, (unsigned)p->rev);
+}
+
+static void people_remove(const char *why)
+{
+    if (remove(PEOPLE_JSON) == 0) ALOG(BL_LOG_INFO, "group", "people.json removed: %s", why);
+    sync_people_clear(&g_people);
+    g_people_len = 0;
+}
+
+// With each look at the group: the file as PlayGuard left it.
+static void people_read(bool alone)
+{
+    if (g_group.newer) return;   // not ours to judge
+    if (!g_group.id[0]) {
+        if (!alone) return;   // group.json not readable this time: the table waits
+        people_remove("this console is in no group");
+        people_changed();
+        return;
+    }
+    g_people_len = read_file(PEOPLE_JSON, g_people_text, sizeof(g_people_text));
+    sync_people_parse(&g_people, g_people_text, g_people_len, g_people_toks, SYNC_PEOPLE_TOKENS);
+    if (g_people.newer && !g_people_newer_said)
+        ALOG(BL_LOG_WARN, "group", "people.json is of a newer version (%u B): left alone", (unsigned)g_people_len);
+    g_people_newer_said = g_people.newer;
+    if (g_people.valid && strcmp(g_people.group, g_group.id)) {
+        people_remove("it belongs to another group");
+    } else if (g_people.valid) {
+        g_people_theirs = g_people;
+        if (people_forget_left(&g_people_theirs)) {
+            ALOG(BL_LOG_INFO, "group", "the accounts of an unlinked console are taken out of who plays");
+            people_write(&g_people_theirs, g_people_text, g_people_len);
+        } else {
+            ALOG(BL_LOG_VERBOSE, "group", "who plays: %u person(s), %u account(s), revision %u", (unsigned)g_people.n_people,
+                 (unsigned)g_people.n_accounts, (unsigned)g_people.rev);
+        }
+    } else if (g_people_len) {
+        ALOG(BL_LOG_DEBUG, "group", "people.json not usable (%u B)", (unsigned)g_people_len);
+    }
+    people_changed();
+}
+
+// A linked console's table: taken when it is newer than this console's.
+static void people_peer(const char *console, const char *payload, size_t len)
+{
+    const SyncGroupMember *m = sync_group_member(&g_group, console);
+    if (!m || m->state != SyncMember_Linked || !len || len > SYNC_PEOPLE_FILE_MAX) {
+        ALOG(BL_LOG_VERBOSE, "group", "who plays of console ..%s: not taken (%u B)", SYNC_GROUP_TAIL(console), (unsigned)len);
+        return;
+    }
+    // The file as it is now: PlayGuard may have saved since the last look.
+    g_people_len = read_file(PEOPLE_JSON, g_people_text, sizeof(g_people_text));
+    sync_people_parse(&g_people, g_people_text, g_people_len, g_people_toks, SYNC_PEOPLE_TOKENS);
+    sync_people_parse(&g_people_theirs, payload, len, g_people_toks, SYNC_PEOPLE_TOKENS);
+    if (!sync_people_takes(&g_people, &g_people_theirs, g_group.id)) {
+        ALOG(BL_LOG_VERBOSE, "group", "who plays of console ..%s: revision %u, ours %u is kept", SYNC_GROUP_TAIL(console),
+             (unsigned)g_people_theirs.rev, (unsigned)g_people.rev);
+        return;
+    }
+    ALOG(BL_LOG_INFO, "group", "who plays taken from console ..%s: revision %u, %u person(s)", SYNC_GROUP_TAIL(console),
+         (unsigned)g_people_theirs.rev, (unsigned)g_people_theirs.n_people);
+    people_forget_left(&g_people_theirs);
+    people_write(&g_people_theirs, payload, len);
+    people_changed();
 }
 
 // An order from the broker for the group (sync_group_order): the offline
@@ -2538,7 +2672,7 @@ static void ga_tick(uint64_t now, bool online)
 static const SyncHost HOST = {
     NULL, host_state, host_activity, host_order, host_report, host_profiles, host_conf_changed,
     host_read_only, host_now_posix, host_log, host_integration, host_system, host_device, host_notices,
-    host_relay, host_group, host_peer, host_common,
+    host_relay, host_group, host_peer, host_common, host_people,
 };
 
 

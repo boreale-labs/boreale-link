@@ -22,6 +22,7 @@
 #include "sync_discovery.h"
 #include "sync_exec.h"
 #include "sync_group.h"
+#include "sync_people.h"
 #include "sync_notice.h"
 #include "sync_relay.h"
 
@@ -66,6 +67,7 @@ typedef enum {
     SyncPeerDoc_Names,          // its names table
     SyncPeerDoc_Want,           // its request for this console's history (`<this console>/want`)
     SyncPeerDoc_Days,           // its answer to this console's request (`<this console>/days`)
+    SyncPeerDoc_People,         // its table of who plays (sync_people.h)
 } SyncPeerDoc;
 
 typedef struct {
@@ -131,6 +133,10 @@ typedef struct {
     // (sync_common_build), retained on `<base>/playguard/common` and published
     // with the state when it changed. 0: nothing now. May be NULL: no document.
     size_t (*common)(void *ctx, char *out, size_t cap);
+    // The table of who plays on the linked consoles (sync_people.h), retained
+    // on `<base>/playguard/people`. 0: there is none, and the topic is
+    // cleared. May be NULL: the topic is left alone.
+    size_t (*people)(void *ctx, char *out, size_t cap);
 } SyncHost;
 
 #define SYNC_RELAY_MODULES    4
@@ -212,6 +218,8 @@ typedef struct {
     uint64_t    group_pub_ms;
     uint32_t    common_hash;
     uint64_t    common_pub_ms;
+    uint32_t    people_hash;
+    uint64_t    people_pub_ms;
     char        followed[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
     size_t      n_followed;
 
@@ -270,6 +278,8 @@ void sync_engine_relay_sync(SyncEngine *e, const SyncRelayModule *open, size_t n
 void sync_engine_group_follow(SyncEngine *e, const char (*ids)[SYNC_ID_LEN + 1], size_t n);
 // The card changed (group.json was written): published at the next turn.
 void sync_engine_group_changed(SyncEngine *e);
+// The table of who plays changed (SyncHost.people): published at the next turn.
+void sync_engine_people_changed(SyncEngine *e);
 // The common time changed (SyncHost.common): published at the next turn.
 void sync_engine_common_changed(SyncEngine *e);
 // Publishes `<base>/<rel>` for another homebrew's module (`rel` is
