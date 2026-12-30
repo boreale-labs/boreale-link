@@ -136,6 +136,9 @@ and the time is not within its hours (nor 2 minutes before): record, bedtime
 off, 5 s, bedtime on. Each write unlocks, writes, locks again and is read
 back.
 
+A host that cannot block for 5 s (PlayGuard) calls `sync_exec_bedtime_off()`,
+then `sync_exec_restore_bedtime()` `SYNC_SCREEN_WAIT_MS` later.
+
 The record is `sync/bedtime_off.txt` of the system's folder, written before
 the bedtime is turned off, shared by the agent and PlayGuard:
 
