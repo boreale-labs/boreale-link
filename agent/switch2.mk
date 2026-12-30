@@ -34,7 +34,7 @@ NSO     := $(PLUGIN)/boreale-link.nso
 
 include files.mk
 CFILES  += host_kaihen.c
-VPATH   := source $(PG)/core $(PG)/sync $(PG)/util $(KIT)/core ../source
+VPATH   := source $(PG)/core $(PG)/sync $(PG)/util $(KIT)/core ../source ../modules/lantern ../third_party/monocypher
 
 AGENT_VERSION ?= 0.0.0
 AGENT_BUILD ?= $(shell git -C .. rev-parse --short=9 HEAD 2>/dev/null)
@@ -44,7 +44,7 @@ AGENT_CHANNEL ?=
 ARCH    := $(SWITCH2_CPU) -mtp=soft -fPIE
 CFLAGS  := -g -Wall -Wextra -Werror -O2 -ffunction-sections -fdata-sections $(ARCH) -std=gnu11 -D__SWITCH__ -D__SWITCH2__ \
            -I$(SDK)/include -I$(PORTLIB)/include -I$(DEVKITPRO)/portlibs/switch/include \
-           -Isource -I$(KIT) -I$(KIT)/core -I$(PG) -I$(PG)/core -I$(PG)/sync -I../source \
+           -Isource -I$(KIT) -I$(KIT)/core -I$(PG) -I$(PG)/core -I$(PG)/sync -I../source -I../modules/lantern \
            -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$(AGENT_BUILD)\" \
            -DAGENT_SOURCE=\"$(AGENT_SOURCE)\" -DAGENT_CHANNEL=\"$(AGENT_CHANNEL)\"
 # libounce_core, not libnx: no mimalloc, whose fixed costs do not fit a plugin's heap.
