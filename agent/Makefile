@@ -25,8 +25,9 @@ TARGET      := boreale-link
 LINK        := ..
 PG          := ../modules/playguard
 KIT         := ../../boreale-kit/source
-SOURCES     := source $(PG)/core $(PG)/sync $(PG)/util $(KIT)/core $(LINK)/source
-INCLUDES    := source $(KIT) $(KIT)/core $(PG) $(PG)/core $(PG)/sync $(LINK)/source
+SOURCES     := source $(PG)/core $(PG)/sync $(PG)/util $(KIT)/core $(LINK)/source \
+               $(LINK)/modules/lantern $(LINK)/third_party/monocypher
+INCLUDES    := source $(KIT) $(KIT)/core $(PG) $(PG)/core $(PG)/sync $(LINK)/source $(LINK)/modules/lantern
 APP_JSON    := $(TOPDIR)/boreale-link.json
 
 AGENT_VERSION ?= 0.0.0

@@ -49,11 +49,13 @@ jobs:
               - 'source/**'
               - 'tests/**'
               - 'modules/**'
+              - 'third_party/**'
               - 'Makefile'
             agent:
               - 'agent/**'
               - 'source/**'
               - 'modules/**'
+              - 'third_party/**'
             compat:
               - 'agent/*compat*'
             infra:

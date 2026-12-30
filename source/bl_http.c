@@ -52,6 +52,11 @@ static int head_line(Head *h, BlHttpResult *out)
         while (*v == ' ' || *v == '\t') v++;
         snprintf(out->location, sizeof(out->location), "%s", v);
     }
+    if (!h->over && starts_with_nocase(h->line, "date:")) {
+        const char *v = h->line + 5;
+        while (*v == ' ' || *v == '\t') v++;
+        if (strlen(v) < sizeof(out->date)) snprintf(out->date, sizeof(out->date), "%s", v);
+    }
     if (!h->over && starts_with_nocase(h->line, "content-length:")) h->body = (size_t)strtoul(h->line + 15, NULL, 10);
     if (!h->over && starts_with_nocase(h->line, "etag:")) {
         const char *v = h->line + 5;
@@ -101,6 +106,45 @@ static int wait_of(int timeout_ms, uint64_t deadline)
     return left < (uint64_t)timeout_ms ? (int)left : timeout_ms;
 }
 
+// Overwrites what held a token or a signature, in a way the compiler keeps.
+static void wipe(void *p, size_t len)
+{
+    volatile char *v = (volatile char *)p;
+    while (len--) *v++ = 0;
+}
+
+// The request's head, then its body read and sent in pieces through `buf`.
+// Returns NULL, or what failed; *sending is set when it was the connection.
+static const char *send_request(BlIo io, const BlHttpReq *rq, char *buf, size_t buf_size, int timeout_ms,
+                                uint64_t deadline, bool *sending)
+{
+    *sending = false;
+    char cond[BL_HTTP_ETAG_MAX + 32] = "";
+    if (rq->if_none_match && *rq->if_none_match) snprintf(cond, sizeof(cond), "If-None-Match: %s\r\n", rq->if_none_match);
+    char length[40] = "";
+    if (rq->read_body) snprintf(length, sizeof(length), "Content-Length: %llu\r\n", (unsigned long long)rq->body_size);
+    const int n = snprintf(buf, buf_size,
+                           "%s %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\n%s%s%sConnection: close\r\n\r\n",
+                           rq->method ? rq->method : "GET", rq->path, rq->authority ? rq->authority : rq->host,
+                           rq->user_agent ? rq->user_agent : "boreale-link", cond, rq->headers ? rq->headers : "", length);
+    if (n < 0 || (size_t)n >= buf_size) return "request too long";
+    *sending = true;
+    if (io.write(io.ctx, buf, (size_t)n, wait_of(timeout_ms, deadline)) != 0) return "cannot send the request";
+    for (uint64_t left = rq->read_body ? rq->body_size : 0; left;) {
+        const int wait = wait_of(timeout_ms, deadline);
+        if (wait <= 0) return "took too long";
+        const size_t want = left < buf_size ? (size_t)left : buf_size;
+        const long got = rq->read_body(rq->body_ctx, buf, want);
+        if (got <= 0 || (size_t)got > want) {
+            *sending = false;
+            return "cannot read the body";
+        }
+        if (io.write(io.ctx, buf, (size_t)got, wait) != 0) return "cannot send the body";
+        left -= (uint64_t)got;
+    }
+    return NULL;
+}
+
 // One exchange. *retryable is set when it failed before any status line was
 // read and the cause may be the connection (not a wrong answer).
 static bool attempt(BlIo io, const BlHttpReq *rq, uint64_t deadline, bool *retryable, BlHttpResult *out)
@@ -115,30 +159,28 @@ static bool attempt(BlIo io, const BlHttpReq *rq, uint64_t deadline, bool *retry
     memset(out, 0, sizeof(*out));
     char err[96] = "";
     const uint64_t t0 = bl_now_ms();
-    BL_TRACE(BL_LOG_DEBUG, "http", "GET %.64s:%u %.100s", host, (unsigned)port, path);
+    BL_TRACE(BL_LOG_DEBUG, "http", "%s %.64s:%u %.100s", rq->method ? rq->method : "GET", host, (unsigned)port, path);
     if (io.open(io.ctx, host, port, timeout_ms, err, sizeof(err)) != 0) {
         fail(out, "cannot connect", err);
         *retryable = true;
         BL_TRACE(BL_LOG_DEBUG, "http", "%.64s: cannot connect in %u ms (%.60s)", host, (unsigned)(bl_now_ms() - t0), err);
         return false;
     }
-    char request[512];
-    char cond[BL_HTTP_ETAG_MAX + 32] = "";
-    if (rq->if_none_match && *rq->if_none_match) snprintf(cond, sizeof(cond), "If-None-Match: %s\r\n", rq->if_none_match);
-    const int n = snprintf(request, sizeof(request),
-                           "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\n%sConnection: close\r\n\r\n",
-                           path, host, rq->user_agent ? rq->user_agent : "boreale-link", cond);
-    if (n < 0 || (size_t)n >= sizeof(request)) {
+    char small[512];
+    char *buf = rq->buf && rq->buf_size ? rq->buf : small;
+    const size_t buf_size = rq->buf && rq->buf_size ? rq->buf_size : sizeof(small);
+    bool sending;
+    const char *unsent = send_request(io, rq, buf, buf_size, timeout_ms, deadline, &sending);
+    wipe(buf, buf_size);   // it held the headers: a token among them
+    // A server may answer before it has the whole body (too large, refused)
+    // and close: what it said is still there to read.
+    if (unsent && !(sending && rq->read_body)) {
         io.close(io.ctx);
-        fail(out, "request too long", NULL);
+        fail(out, unsent, NULL);
+        *retryable = sending;
         return false;
     }
-    if (io.write(io.ctx, request, (size_t)n, wait_of(timeout_ms, deadline)) != 0) {
-        io.close(io.ctx);
-        fail(out, "cannot send the request", NULL);
-        *retryable = true;
-        return false;
-    }
+    if (unsent) BL_TRACE(BL_LOG_DEBUG, "http", "%.64s: %s, reading what the server says", host, unsent);
 
     Head head = { .first = true };
     bool got_head = false, stopped = false;
@@ -173,7 +215,7 @@ static bool attempt(BlIo io, const BlHttpReq *rq, uint64_t deadline, bool *retry
                      out->location, (unsigned)(bl_now_ms() - t0));
             data += took;
             len -= took;
-            if (!on_body || out->status != 200) break;   // a redirect or an error: the head says it
+            if (!on_body || (out->status != 200 && !rq->any_status)) break;   // a redirect or an error: the head says it
         }
         if (len && on_body) {
             if (max_body && out->body_bytes + len > max_body) len = max_body - out->body_bytes;
@@ -183,9 +225,10 @@ static bool attempt(BlIo io, const BlHttpReq *rq, uint64_t deadline, bool *retry
         }
     }
     io.close(io.ctx);
+    if (!got_head && unsent) fail(out, unsent, NULL);
     if (!got_head && !out->error[0]) fail(out, "no answer", NULL);
     // Lost or silent before a status line: the connection, not the server's word.
-    if (!got_head && head.first) *retryable = true;
+    if (!got_head && head.first && !rq->read_body) *retryable = true;
     BL_TRACE(BL_LOG_VERBOSE, "http", "%.64s%.100s: %s, status %d, %u B of body, %u ms%s%.60s", host, path,
              got_head ? "done" : "no head", out->status, (unsigned)out->body_bytes, (unsigned)(bl_now_ms() - t0),
              out->error[0] ? ", " : "", out->error);
@@ -194,7 +237,7 @@ static bool attempt(BlIo io, const BlHttpReq *rq, uint64_t deadline, bool *retry
 
 bool bl_http_fetch(BlHttpIoFn open_io, void *io_ctx, const BlHttpReq *req, BlHttpResult *out)
 {
-    const int retries = req->retries > 0 ? req->retries : 0;
+    const int retries = req->retries > 0 && !req->read_body ? req->retries : 0;
     const int retry_wait = req->retry_wait_ms > 0 ? req->retry_wait_ms : 3000;
     const uint64_t deadline = req->total_ms > 0 ? bl_now_ms() + (uint64_t)req->total_ms : 0;
     BlHttpResult last;

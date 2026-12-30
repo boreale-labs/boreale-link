@@ -96,4 +96,6 @@ Nothing in the library calls an AI service. More on [boreale.dev](https://boreal
 
 GPLv3 or later (see [LICENSE](LICENSE)).
 
+[Monocypher](third_party/monocypher) (Loup Vaillant and others, BSD-2-Clause or CC0-1.0) signs the agent's requests to a Lantern server.
+
 This project is not affiliated with or endorsed by Nintendo.

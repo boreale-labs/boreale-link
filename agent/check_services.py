@@ -16,7 +16,8 @@ from pathlib import Path
 AGENT = Path(__file__).resolve().parent
 ROOT = AGENT.parent
 SOURCES = [AGENT / "source", ROOT / "modules/playguard/core", ROOT / "modules/playguard/sync",
-           ROOT / "modules/playguard/util", ROOT.parent / "boreale-kit/source/core", ROOT / "source"]
+           ROOT / "modules/playguard/util", ROOT.parent / "boreale-kit/source/core", ROOT / "source",
+           ROOT / "modules/lantern", ROOT / "third_party/monocypher"]
 
 # What each libnx initializer asks sm for (libnx, nx/source/services). All of
 # them must be listed, but for pctl's last resort, which only applications have.

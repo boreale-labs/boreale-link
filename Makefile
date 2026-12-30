@@ -45,8 +45,10 @@ group_SRC   := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_gr
 group_activity_SRC := source/bl_trace.c source/bl_json.c source/bl_jread.c source/bl_kv.c modules/playguard/sync/sync_week.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_group_activity.c tests/group_activity/test.c
 common_SRC  := source/bl_kv.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_common.c tests/common/test.c
 time_SRC    := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_time.c tests/time/test.c
+lantern_SRC := source/bl_trace.c source/bl_net.c source/bl_http.c source/bl_sign.c modules/lantern/lantern_request.c third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c tests/lantern/test.c
+lantern_INC := -Imodules/lantern
 people_SRC  := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_people.c tests/people/test.c
-TESTS       := screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people cards
+TESTS       := screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people cards lantern
 
 .PHONY: test clean
 test: $(addprefix $(OUT)/,$(TESTS))
