@@ -79,7 +79,7 @@ static void done(SyncOutcome *out, Result rc, bool wrote)
 
 // ---- gated play-timer writes ----
 
-typedef enum { W_DAYS, W_BEDTIME, W_ALARM } WriteKind;
+typedef enum { W_DAYS, W_BEDTIME, W_ALARM, W_MODE } WriteKind;
 
 typedef struct {
     WriteKind kind;
@@ -87,6 +87,7 @@ typedef struct {
     PtBedtime bed[7];
     int       weekday;
     bool      alarm_disabled;
+    bool      warn_only;
 } Write;
 
 static Result do_write(const Write *w)
@@ -95,6 +96,7 @@ static Result do_write(const Write *w)
         case W_DAYS: return pctl_play_timer_set_days(w->days);
         case W_BEDTIME: return pctl_play_timer_set_bedtime(w->bed, w->weekday);
         case W_ALARM: return pctl_play_timer_set_alarm_disabled(w->alarm_disabled);
+        case W_MODE: return pctl_play_timer_set_alarm_only(w->warn_only);
     }
     return NXM_RC_INVALID_ARGUMENT;
 }
@@ -382,6 +384,10 @@ static void exec_bedtime(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutco
     for (int d = 0; d < 7; d++) any_on = any_on || pt.bed[d].on;
     for (int d = 0; d < 7; d++) {
         PtBedtime b = pt.bed[d];
+        if (in->mask && !((in->mask >> d) & 1u)) {   // a bedtime of some days only (the group's)
+            bed[d] = b;
+            continue;
+        }
         if (in->kind == SyncIntent_BedtimeEnd) {
             if (b.on) {
                 b.end_hour = in->hour;
@@ -474,6 +480,26 @@ static void exec_alarm(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome
     memset(&w, 0, sizeof(w));
     w.kind = W_ALARM;
     w.alarm_disabled = disabled;
+    done(out, gated(ctx, out, &w, NULL), true);
+}
+
+// What the console does when the time is up.
+static void exec_warn_only(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out)
+{
+    PtState pt;
+    if (!read_timer(out, &pt)) return;
+    if (!pt.fw_supported || !pt.valid) {
+        refuse(out, pt.fw_supported ? SyncReason_PctlError : SyncReason_Unsupported, pt.config_rc);
+        return;
+    }
+    if (pt.alarm_only == in->on) {
+        done(out, 0, false);
+        return;
+    }
+    Write w;
+    memset(&w, 0, sizeof(w));
+    w.kind = W_MODE;
+    w.warn_only = in->on;
     done(out, gated(ctx, out, &w, NULL), true);
 }
 
@@ -611,6 +637,9 @@ void sync_exec(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out)
     }
     case SyncIntent_Alarm:
         exec_alarm(in, ctx, out);
+        return;
+    case SyncIntent_WarnOnly:
+        exec_warn_only(in, ctx, out);
         return;
     case SyncIntent_BedtimeEnabled:
     case SyncIntent_Bedtime:

@@ -347,6 +347,11 @@ uint16_t sync_group_extra(const SyncGroup *g, const char *today)
     return g && g->extra_min && sync_group_date_ok(today) && !strcmp(g->extra_date, today) ? g->extra_min : 0;
 }
 
+bool sync_group_takes_bonus(const SyncGroup *g, uint16_t day_limit_min, bool locked, bool stopped)
+{
+    return g && g->valid && !g->newer && g->id[0] && sync_group_active(g) && day_limit_min < SYNC_GROUP_QUOTA_MAX && !locked && !stopped;
+}
+
 bool sync_group_add_extra(SyncGroup *g, const char *today, uint16_t minutes)
 {
     if (g->newer || !g->id[0] || !minutes || !sync_group_date_ok(today)) return false;

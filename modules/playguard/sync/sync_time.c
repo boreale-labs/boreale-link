@@ -9,11 +9,44 @@ void sync_time_clear(SyncTime *t)
     memset(t, 0, sizeof(*t));
     t->bed = -1;
     t->bed_end = SYNC_TIME_END_UNKNOWN;
+    for (int d = 0; d < 7; d++) t->bed_day_end[d] = SYNC_TIME_END_UNKNOWN;
+    t->warn_only = -1;
+    t->alarm_off = -1;
+}
+
+bool sync_time_bed_day(const SyncTime *t, int d, bool *on, uint16_t *start, uint16_t *end)
+{
+    if (t->bed < 0 || d < 0 || d > 6) return false;
+    const bool by_day = t->bed == SYNC_TIME_BED_BY_DAY;
+    *on = by_day ? (t->bed_days_on >> d) & 1u : t->bed == 1;
+    *start = !*on ? 0 : by_day ? t->bed_day_start[d] : t->bed_start;
+    *end = !*on ? SYNC_TIME_END_UNKNOWN : by_day ? t->bed_day_end[d] : t->bed_end;
+    return true;
+}
+
+void sync_time_set_bed_days(SyncTime *t, uint8_t on, const uint16_t start[7], const uint16_t end[7])
+{
+    on &= 0x7F;
+    // One entry may be written over the arrays it is read from: copies first.
+    uint16_t s[7], e[7];
+    memcpy(s, start, sizeof(s));
+    memcpy(e, end, sizeof(e));
+    bool uniform = on == 0x7F;
+    for (int d = 1; uniform && d < 7; d++) uniform = s[d] == s[0] && e[d] == e[0];
+    t->bed = !on ? 0 : uniform ? 1 : SYNC_TIME_BED_BY_DAY;
+    t->bed_start = uniform ? s[0] : 0;
+    t->bed_end = uniform ? e[0] : SYNC_TIME_END_UNKNOWN;
+    t->bed_days_on = t->bed == SYNC_TIME_BED_BY_DAY ? on : 0;
+    for (int d = 0; d < 7; d++) {
+        const bool day = t->bed == SYNC_TIME_BED_BY_DAY && (on >> d) & 1u;
+        t->bed_day_start[d] = day ? s[d] : 0;
+        t->bed_day_end[d] = day ? e[d] : SYNC_TIME_END_UNKNOWN;
+    }
 }
 
 static bool is_null(const char *text, const BlJTok *t)
 {
-    return t->type == BlJ_Prim && bl_jread_eq(text, t, "null");
+    return t->type == BlJ_Prim && t->end - t->start == 4 && !memcmp(text + t->start, "null", 4);
 }
 
 static bool minutes(const char *text, const BlJTok *t, int64_t max, uint16_t *out)
@@ -21,6 +54,25 @@ static bool minutes(const char *text, const BlJTok *t, int64_t max, uint16_t *ou
     int64_t v;
     if (!bl_jread_int(text, t, &v) || v < 0 || v > max) return false;
     *out = (uint16_t)v;
+    return true;
+}
+
+// The seven entries of `bed_days`: null, or [start, end] (end may be null).
+static bool read_bed_days(SyncTime *r, const char *text, const BlJTok *t, int n, int val)
+{
+    if (t[val].type != BlJ_Arr || t[val].size != 7) return false;
+    uint8_t on = 0;
+    uint16_t start[7], end[7];
+    for (int e = val + 1, d = 0; d < 7; d++, e = bl_jread_skip(t, n, e)) {
+        start[d] = 0;
+        end[d] = SYNC_TIME_END_UNKNOWN;
+        if (e >= n) return false;
+        if (is_null(text, &t[e])) continue;
+        if (t[e].type != BlJ_Arr || t[e].size != 2 || e + 2 >= n || !minutes(text, &t[e + 1], 1439, &start[d])) return false;
+        if (!is_null(text, &t[e + 2]) && !minutes(text, &t[e + 2], 1439, &end[d])) return false;
+        on |= (uint8_t)(1u << d);
+    }
+    sync_time_set_bed_days(r, on, start, end);
     return true;
 }
 
@@ -73,6 +125,15 @@ void sync_time_read(SyncTime *out, const char *text, const BlJTok *t, int n, int
                 r.bed_start = start;
                 r.bed_end = end;
             }
+        } else if (bl_jread_eq(text, &t[key], "bed_days")) {
+            SyncTime d = r;
+            if (read_bed_days(&d, text, t, n, val)) r = d;
+        } else if (bl_jread_eq(text, &t[key], "warn_only")) {
+            bool b = false;
+            if (bl_jread_bool(text, &t[val], &b)) r.warn_only = b;
+        } else if (bl_jread_eq(text, &t[key], "alarm_off")) {
+            bool b = false;
+            if (bl_jread_bool(text, &t[val], &b)) r.alarm_off = b;
         }
         i = bl_jread_skip(t, n, val);
     }
@@ -101,7 +162,7 @@ void sync_time_put(BlJson *j, const SyncTime *t)
         bl_json_null(j);
     }
     bl_json_key(j, "bedtime");
-    if (t->bed < 0) {
+    if (t->bed < 0 || t->bed == SYNC_TIME_BED_BY_DAY) {
         bl_json_null(j);
     } else {
         bl_json_obj(j);
@@ -112,6 +173,24 @@ void sync_time_put(BlJson *j, const SyncTime *t)
         }
         bl_json_obj_end(j);
     }
+    if (t->bed == SYNC_TIME_BED_BY_DAY) {
+        bl_json_key(j, "bed_days");
+        bl_json_arr(j);
+        for (int d = 0; d < 7; d++) {
+            if (!((t->bed_days_on >> d) & 1u)) {
+                bl_json_null(j);
+                continue;
+            }
+            bl_json_arr(j);
+            bl_json_int(j, t->bed_day_start[d]);
+            if (t->bed_day_end[d] != SYNC_TIME_END_UNKNOWN) bl_json_int(j, t->bed_day_end[d]);
+            else bl_json_null(j);
+            bl_json_arr_end(j);
+        }
+        bl_json_arr_end(j);
+    }
+    if (t->warn_only >= 0) bl_json_kbool(j, "warn_only", t->warn_only == 1);
+    if (t->alarm_off >= 0) bl_json_kbool(j, "alarm_off", t->alarm_off == 1);
     bl_json_obj_end(j);
 }
 
@@ -123,25 +202,50 @@ bool sync_time_same(const SyncTime *a, const SyncTime *b)
     if (a->week_budget_min && a->week_first_day != b->week_first_day) return false;
     if (a->breaks != b->breaks) return false;
     if (a->breaks && (a->break_interval_min != b->break_interval_min || a->break_pause_min != b->break_pause_min)) return false;
-    if (a->bed < 0 || b->bed < 0) return true;
-    if (a->bed != b->bed) return false;
-    if (a->bed == 1) {
-        if (a->bed_start != b->bed_start) return false;
-        if (a->bed_end != SYNC_TIME_END_UNKNOWN && b->bed_end != SYNC_TIME_END_UNKNOWN && a->bed_end != b->bed_end) return false;
+    if (a->warn_only >= 0 && b->warn_only >= 0 && a->warn_only != b->warn_only) return false;
+    if (a->alarm_off >= 0 && b->alarm_off >= 0 && a->alarm_off != b->alarm_off) return false;
+    for (int d = 0; d < 7; d++) {
+        bool a_on, b_on;
+        uint16_t as, ae, bs, be;
+        if (!sync_time_bed_day(a, d, &a_on, &as, &ae) || !sync_time_bed_day(b, d, &b_on, &bs, &be)) return true;
+        if (a_on != b_on) return false;
+        if (!a_on) continue;
+        if (as != bs) return false;
+        if (ae != SYNC_TIME_END_UNKNOWN && be != SYNC_TIME_END_UNKNOWN && ae != be) return false;
     }
     return true;
+}
+
+static void copy_bed(SyncTime *t, const SyncTime *from)
+{
+    t->bed = from->bed;
+    t->bed_start = from->bed_start;
+    t->bed_end = from->bed_end;
+    t->bed_days_on = from->bed_days_on;
+    memcpy(t->bed_day_start, from->bed_day_start, sizeof(t->bed_day_start));
+    memcpy(t->bed_day_end, from->bed_day_end, sizeof(t->bed_day_end));
 }
 
 void sync_time_fill(SyncTime *t, const SyncTime *from)
 {
     if (!from->set) return;
     if (t->bed < 0) {
-        t->bed = from->bed;
-        t->bed_start = from->bed_start;
-        t->bed_end = from->bed_end;
-    } else if (t->bed == 1 && t->bed_end == SYNC_TIME_END_UNKNOWN && from->bed == 1) {
-        t->bed_end = from->bed_end;
+        copy_bed(t, from);
+    } else if (from->bed > 0) {
+        uint8_t on = 0;
+        uint16_t start[7], end[7];
+        for (int d = 0; d < 7; d++) {
+            bool t_on = false, f_on = false;
+            uint16_t fs = 0, fe = SYNC_TIME_END_UNKNOWN;
+            sync_time_bed_day(t, d, &t_on, &start[d], &end[d]);
+            sync_time_bed_day(from, d, &f_on, &fs, &fe);
+            if (t_on) on |= (uint8_t)(1u << d);
+            if (t_on && f_on && end[d] == SYNC_TIME_END_UNKNOWN) end[d] = fe;
+        }
+        sync_time_set_bed_days(t, on, start, end);
     }
+    if (t->warn_only < 0) t->warn_only = from->warn_only;
+    if (t->alarm_off < 0) t->alarm_off = from->alarm_off;
     if (!t->week_budget_min) t->week_first_day = from->week_first_day;
 }
 
@@ -170,19 +274,35 @@ void sync_time_stricter(SyncTime *a, const SyncTime *b)
         a->break_interval_min = b->break_interval_min;
         a->break_pause_min = b->break_pause_min;
     }
-    if (b->bed == 1) {
-        if (a->bed != 1) {
-            a->bed = 1;
-            a->bed_start = b->bed_start;
-            a->bed_end = b->bed_end;
-        } else {
-            if (night(b->bed_start) < night(a->bed_start)) a->bed_start = b->bed_start;
-            if (a->bed_end == SYNC_TIME_END_UNKNOWN) a->bed_end = b->bed_end;
-            else if (b->bed_end != SYNC_TIME_END_UNKNOWN && night(b->bed_end) > night(a->bed_end)) a->bed_end = b->bed_end;
+    if (a->bed < 0) {
+        copy_bed(a, b);
+    } else if (b->bed > 0) {
+        uint8_t on = 0;
+        uint16_t start[7], end[7];
+        for (int d = 0; d < 7; d++) {
+            bool a_on = false, b_on = false;
+            uint16_t bs = 0, be = SYNC_TIME_END_UNKNOWN;
+            sync_time_bed_day(a, d, &a_on, &start[d], &end[d]);
+            sync_time_bed_day(b, d, &b_on, &bs, &be);
+            if (b_on && !a_on) {
+                start[d] = bs;
+                end[d] = be;
+            } else if (a_on && b_on) {
+                if (night(bs) < night(start[d])) start[d] = bs;
+                if (end[d] == SYNC_TIME_END_UNKNOWN) end[d] = be;
+                else if (be != SYNC_TIME_END_UNKNOWN && night(be) > night(end[d])) end[d] = be;
+            }
+            if (a_on || b_on) on |= (uint8_t)(1u << d);
         }
-    } else if (a->bed < 0) {
-        a->bed = b->bed;
+        sync_time_set_bed_days(a, on, start, end);
     }
+    // The software suspended is the stricter; the pauses need a warning only.
+    if (b->warn_only >= 0) {
+        if (a->warn_only < 0) a->warn_only = b->warn_only;
+        else if (a->breaks) a->warn_only = a->warn_only || b->warn_only;
+        else a->warn_only = a->warn_only && b->warn_only;
+    }
+    if (b->alarm_off >= 0) a->alarm_off = a->alarm_off < 0 ? b->alarm_off : a->alarm_off && b->alarm_off;
 }
 
 // ---- the record ----
@@ -302,8 +422,9 @@ void sync_time_plan(const SyncTime *local, const SyncTimeState *st, const SyncTi
         sync_time_stricter(&merged, others[i]);
     }
     if (!differ) {
-        // What this console could not tell before and can now (the bedtime) is told, at the same revision.
-        if (st->last.bed != local->bed || st->last.bed_end != local->bed_end) {
+        // What this console could not tell before and can now (the bedtime, its modes) is told, at the same revision.
+        if (st->last.bed != local->bed || st->last.bed_end != local->bed_end || st->last.warn_only != local->warn_only ||
+            st->last.alarm_off != local->alarm_off) {
             out->act = SyncTimeAct_Tell;
             out->set = *local;
             out->set.rev = mine;

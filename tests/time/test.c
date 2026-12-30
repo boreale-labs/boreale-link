@@ -364,11 +364,137 @@ static void test_plan(void)
     CHECK(!strcmp(sync_time_act_name(SyncTimeAct_Take), "take") && !strcmp(sync_time_act_name(SyncTimeAct_None), "none"));
 }
 
+// A bedtime that differs from day to day, and what the console does when the
+// time is up: told beside `bedtime`, which stays null for an older reader.
+static void test_days_and_modes(void)
+{
+    uint16_t start[7], end[7];
+    for (int d = 0; d < 7; d++) {
+        start[d] = 1260;
+        end[d] = 420;
+    }
+    start[5] = start[6] = 1350;
+    SyncTime t = week(2);
+    sync_time_set_bed_days(&t, 0x7E, start, end);   // Sunday off
+    CHECK(t.bed == SYNC_TIME_BED_BY_DAY);
+    t.warn_only = 0;
+    t.alarm_off = 1;
+    char out[512];
+    CHECK(put(&t, out, sizeof(out)) &&
+          strstr(out, "\"bedtime\":null,\"bed_days\":[null,[1260,420],[1260,420],[1260,420],[1260,420],[1350,420],[1350,420]],"
+                      "\"warn_only\":false,\"alarm_off\":true}"));
+    SyncTime back = read(out);
+    CHECK(back.set && back.bed == SYNC_TIME_BED_BY_DAY && back.warn_only == 0 && back.alarm_off == 1 && sync_time_same(&t, &back));
+    bool on = true;
+    uint16_t s = 0, e = 0;
+    CHECK(sync_time_bed_day(&back, 0, &on, &s, &e) && !on);
+    CHECK(sync_time_bed_day(&back, 5, &on, &s, &e) && on && s == 1350 && e == 420);
+
+    // The same bedtime every day is told as before; none at all too.
+    sync_time_set_bed_days(&t, 0x7F, end, end);
+    CHECK(t.bed == 1 && t.bed_start == 420 && t.bed_end == 420);
+    sync_time_set_bed_days(&t, 0, start, end);
+    CHECK(t.bed == 0);
+    // An older version's object tells none of the new settings.
+    back = read("{\"rev\":1,\"days\":[1,2,3,4,5,6,7],\"bedtime\":{\"on\":true,\"start\":1260,\"end\":null}}");
+    CHECK(back.set && back.bed == 1 && back.warn_only == -1 && back.alarm_off == -1);
+    CHECK(sync_time_bed_day(&back, 3, &on, &s, &e) && on && s == 1260 && e == SYNC_TIME_END_UNKNOWN);
+    // Unusable: not told.
+    back = read("{\"rev\":1,\"days\":[1,2,3,4,5,6,7],\"bed_days\":[null,[2000,1]],\"warn_only\":3}");
+    CHECK(back.set && back.bed == -1 && back.warn_only == -1);
+    CHECK(!sync_time_bed_day(&back, 0, &on, &s, &e));
+
+    // Compared day by day; a setting one of the two does not tell is not.
+    SyncTime a = week(1), b;
+    sync_time_set_bed_days(&a, 0x7E, start, end);
+    b = a;
+    CHECK(sync_time_same(&a, &b));
+    b.bed_day_start[2] = 1200;
+    CHECK(!sync_time_same(&a, &b));
+    b = a;
+    a.warn_only = 1;
+    CHECK(sync_time_same(&a, &b));
+    b.warn_only = 0;
+    CHECK(!sync_time_same(&a, &b));
+    b.warn_only = 1;
+    a.alarm_off = 0;
+    b.alarm_off = 1;
+    CHECK(!sync_time_same(&a, &b));
+
+    // The stricter: day by day, the software suspended, the alarm sounding.
+    a = week(1);
+    sync_time_set_bed_days(&a, 0x7E, start, end);
+    a.warn_only = 1;
+    a.alarm_off = 1;
+    b = week(1);
+    b.bed = 1;
+    b.bed_start = 1320;
+    b.bed_end = 360;
+    b.warn_only = 0;
+    b.alarm_off = 0;
+    sync_time_stricter(&a, &b);
+    CHECK(a.warn_only == 0 && a.alarm_off == 0);
+    CHECK(sync_time_bed_day(&a, 0, &on, &s, &e) && on && s == 1320 && e == 360);
+    CHECK(sync_time_bed_day(&a, 1, &on, &s, &e) && on && s == 1260 && e == 420);
+    CHECK(sync_time_bed_day(&a, 5, &on, &s, &e) && on && s == 1320 && e == 420);
+    // The pauses need the console to only warn: kept so when one says it.
+    a = week(1);
+    a.warn_only = 1;
+    a.breaks = true;
+    a.break_interval_min = 30;
+    a.break_pause_min = 5;
+    b = week(1);
+    b.warn_only = 0;
+    sync_time_stricter(&a, &b);
+    CHECK(a.warn_only == 1);
+
+    // Filled from what the console holds.
+    a = week(4);
+    b = week(0);
+    sync_time_set_bed_days(&b, 0x7E, start, end);
+    b.warn_only = 1;
+    b.alarm_off = 0;
+    sync_time_fill(&a, &b);
+    CHECK(a.bed == SYNC_TIME_BED_BY_DAY && a.warn_only == 1 && a.alarm_off == 0 && sync_time_same(&a, &b));
+
+    // Told for the first time (a console updated): at the same revision.
+    SyncTimeState st;
+    sync_time_state_clear(&st);
+    st.known = true;
+    st.last = week(5);
+    SyncTime local = week(0);
+    local.warn_only = 1;
+    local.alarm_off = 0;
+    SyncTimePlan p;
+    sync_time_plan(&local, &st, NULL, 0, false, &p);
+    CHECK(p.act == SyncTimeAct_Tell && p.set.rev == 5 && p.set.warn_only == 1);
+    // Changed here afterwards: a new revision.
+    sync_time_done(&st, &p);
+    local.warn_only = 0;
+    sync_time_plan(&local, &st, NULL, 0, false, &p);
+    CHECK(p.act == SyncTimeAct_Tell && p.set.rev == 6);
+
+    // The record holds them all.
+    st.last = week(12);
+    sync_time_set_bed_days(&st.last, 0x7E, start, end);
+    st.last.week_budget_min = 10080;
+    st.last.breaks = true;
+    st.last.break_interval_min = 1440;
+    st.last.break_pause_min = 1439;
+    st.last.warn_only = st.last.alarm_off = 0;
+    char rec[SYNC_TIME_STATE_MAX];
+    const size_t n = sync_time_state_write(&st, rec, sizeof(rec));
+    SyncTimeState again;
+    sync_time_state_parse(&again, rec, n);
+    CHECK(n && again.known && sync_time_same(&again.last, &st.last) && again.last.bed == SYNC_TIME_BED_BY_DAY && again.last.alarm_off == 0);
+}
+
 int main(void)
 {
     test_object();
     test_same_and_stricter();
     test_record();
+    test_days_and_modes();
     test_plan();
     return CHECK_DONE("time: play-time settings of the linked consoles");
 }

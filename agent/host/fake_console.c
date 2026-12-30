@@ -39,6 +39,7 @@ static struct {
     int64_t   clock_skew;                 // seconds added to the real clock
     u16       limits[7];                  // Sun..Sat minutes, 0xFFFF none
     bool      alarm_only, alarm_disabled, unlocked;
+    PtBedtime bed[7];
     u32       safety;
     uint64_t  spent_s;                    // today's, the console's counter
     uint64_t  playing, playing_since, waiting;
@@ -118,6 +119,10 @@ bool fake_console_command(const char *line)
         M.clock_skew = (int64_t)n - (int64_t)time(NULL);
     } else if (sscanf(line, "unlocked %llu", &n) == 1) {
         M.unlocked = n != 0;
+    } else if (sscanf(line, "bedtime %u %u %u", &a[0], &a[1], &a[2]) == 3 && a[0] < 7) {
+        // One day's bedtime, as set in the console's own settings: minutes of the day.
+        M.bed[a[0]] = (PtBedtime){ .on = true, .hour = (u8)(a[1] / 60), .minute = (u8)(a[1] % 60),
+                                   .end_hour = (u8)(a[2] / 60), .end_minute = (u8)(a[2] % 60) };
     } else if (sscanf(line, "alarm_only %llu", &n) == 1) {
         M.alarm_only = n != 0;
     } else if (sscanf(line, "nickname %31s", word) == 1) {
@@ -376,6 +381,12 @@ void pctl_play_timer_query(PtState *out)
         out->temporary_unlocked = M.unlocked;
         out->alarm_disabled_valid = true;
         out->alarm_disabled = M.alarm_disabled;
+        memcpy(out->bed, M.bed, sizeof(out->bed));
+        const PtBedtime *tonight = &M.bed[today_wday()];
+        out->bedtime_valid = true;
+        out->bedtime_enabled = tonight->on;
+        out->bedtime_hour = tonight->hour;
+        out->bedtime_minute = tonight->minute;
         const u16 today = M.limits[today_wday()];
         out->remaining_valid = true;
         out->remaining_ns = today == PT_DAY_NOLIMIT ? 0 : ((s64)today * 60 - (s64)M.spent_s) * 1000000000LL;
@@ -403,7 +414,17 @@ static Result set_limits(const u16 *days)
 Result pctl_play_timer_set_days(const u16 days_min[7]) { return set_limits(days_min); }
 Result pctl_play_timer_set_bedtime(const PtBedtime bed[7], int today)
 {
-    (void)bed; (void)today;
+    (void)today;
+    pthread_mutex_lock(&M.lock);
+    memcpy(M.bed, bed, sizeof(M.bed));
+    pthread_mutex_unlock(&M.lock);
+    return 0;
+}
+Result pctl_play_timer_set_alarm_only(bool alarm_only)
+{
+    pthread_mutex_lock(&M.lock);
+    M.alarm_only = alarm_only;
+    pthread_mutex_unlock(&M.lock);
     return 0;
 }
 Result pctl_play_timer_set_alarm_disabled(bool disabled)

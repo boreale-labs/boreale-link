@@ -56,6 +56,8 @@ typedef enum {
     // New kinds go here, at the end: the values cross the agent's IPC.
     SyncIntent_GroupOfflineCap, // minutes of the offline buffer
     SyncIntent_GroupBonusTime,  // minutes of extra time for the whole group, today
+    // No order: what a linked console takes from its group (sync_time.h).
+    SyncIntent_WarnOnly,        // on = a warning only when the time is up, off = the software suspended
 } SyncIntentKind;
 
 typedef struct {
