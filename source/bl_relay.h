@@ -32,7 +32,7 @@ extern "C" {
 #define BL_RELAY_PROTOCOL 1
 
 #define BL_RELAY_SUB_MAX     96     // a topic below the module's level, with its NUL
-#define BL_RELAY_PAYLOAD_MAX 4096   // one document (the session's receive buffer is as large)
+#define BL_RELAY_PAYLOAD_MAX 4096   // one document (the session receives larger ones, for the linked consoles)
 #define BL_RELAY_ORDER_MAX   256    // one order's payload: orders are short
 #define BL_RELAY_LEAVE_MS    120000 // Shutdown without Resume nor an end of the process: the manager is gone, the agent comes back
 #define BL_RELAY_QUEUE       8      // orders kept for a session before the oldest ones wait at the broker

@@ -37,6 +37,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `modules/playguard/sync/sync_seen.{h,c}` | When PlayGuard last opened and closed, as the agent saw its sessions (`app_seen.txt`, `schema` 1). Pure, host-tested (`tests/seen`). |
 | `modules/playguard/sync/sync_week.{h,c}` | The weekly play budget's rule: local dates, the day ledger (`week_ledger.txt`, `schema` 1) and the week to hold from the budget, what was played and the days to come. Pure, host-tested (`tests/week`); used by `sync_rules`. |
 | `modules/playguard/sync/sync_group.{h,c}` | The consoles linked to this one, on the same broker: `nand/<system>/group.json` (`schema` 1, PlayGuard's list of members, a newer one read as absent and never written over, unknown keys and members kept), the console's card on `<base>/playguard/group`, the link asked for and confirmed on both consoles, the other consoles as their cards, state and availability tell them, and `sync/group_view.json` for PlayGuard. Pure, host-tested (`tests/group`, and `tests/engine` for the topics). See [The linked consoles](#the-linked-consoles). |
+| `modules/playguard/sync/sync_group_activity.{h,c}` | The play time the linked consoles give each other: the other console's finished days, today's activity and names read from the broker, its older days asked for (`<base>/playguard/<other>/want`, retained) and answered from PlayGuard's dated history a day a message (`…/days`), as far back as PlayGuard chose in `group_history.json` (a date, everything, or nothing), kept apart in `nand/<system>/sync/peers/<console>/` (`activity-daily` year files and an index, `schema` 1) and erased on unlinking. Host-tested (`tests/group_activity`). See [The play time of the linked consoles](#the-play-time-of-the-linked-consoles). |
 | `modules/playguard/sync/sync_common.{h,c}` | The play time a group shares in a day: what the quota leaves this console (the others' play time, the offline buffer of a console away, a console alone), handed to the local rules as today's ceiling; the document on `<base>/playguard/common` and in `sync/common.json`, the agent's record `sync/common_state.txt`. See [The time the group shares](#the-time-the-group-shares). |
 | `modules/playguard/sync/sync_owners.{h,c}` | `nand/<system>/homebrew_owners.json` (`schema` 1, a newer one read as absent), PlayGuard's file of which account plays each homebrew, read by the agent to add their time to that account's (`util/playlog.h`, `playlog_owner_days`: never a launch in which the console opened an account). Never written. Pure, host-tested (`tests/owners`). |
 | `modules/playguard/` | PlayGuard's module of the agent, and the C service layer PlayGuard's app shares with it: `core/` (parental controls, play time and log, recovery marker), `sync/` (the remote link's documents, orders and discovery), `util/` (the play log). Not part of the library: only an app that carries PlayGuard's module builds it. |
@@ -292,7 +293,8 @@ link starts: they wait while the link is off.
 A household's consoles on the same broker can form a **group**: the base of
 what they share (a common play limit, then their settings and their
 activity). `sync_group` is the group itself; the play time it shares is
-`sync_common`, further down. A broker is the least a group needs; Home Assistant is optional and reads the
+`sync_common`, further down, and the play time its consoles give each other
+is [after it](#the-play-time-of-the-linked-consoles). A broker is the least a group needs; Home Assistant is optional and reads the
 same documents.
 
 **The list.** Each console keeps its own list of members in
@@ -326,7 +328,8 @@ the file. It is rewritten to 2048 bytes at most: what grows with the household
 the `system` document). It is published without a group too (`"id":null`, no
 member): that is how the consoles that can be linked are listed, and how a
 console that was left learns it. It is at most a few hundred bytes, far below
-the 4096 a console receives in one packet. It leaves the broker with
+what a console receives in one packet (8192 bytes; 4096 before the linked
+consoles read each other's days). It leaves the broker with
 PlayGuard's module.
 
 **A link is confirmed on both consoles.** Nothing is ever taken from another
@@ -344,7 +347,7 @@ word of a card that was read: a console that is away, a card not seen yet, a
 card of a newer schema, a broker that lost its retained messages unlink
 nothing. With no member left `group.json` is removed. A console linked in one
 group leaves it before it accepts another group's request. Unlinking erases
-what the other console had told (its state, its availability).
+what the other console had told (its state, its availability, its play time).
 
 **What the agent does** (`agent/source/main.c`, every minute, when a card
 comes, when PlayGuard closes or asks for a reload): it reads `group.json`,
@@ -352,7 +355,7 @@ publishes the card, reads every other console's card
 (`<prefix>/+/playguard/group`), and for the **linked** ones their state and
 availability (`<prefix>/<id>/playguard/state`, `<prefix>/<id>/availability`):
 what each played today, its limit, and whether it is online and since when,
-so that a lost member is known and dated. It writes `group.json` only to
+so that a lost member is known and dated; and its play time (further down). It writes `group.json` only to
 bring it in line with the cards (`sync_group_settle`), PlayGuard open or not:
 a parent who asks on one console and accepts on the other finds the first one
 linked without closing PlayGuard there, and `group_view.json` follows within
@@ -362,7 +365,7 @@ writes, then asks for a reload; the agent writes only if the file is still
 the one it read at that turn, and otherwise starts again from what PlayGuard
 wrote. The filters are optional: a broker whose access list
 refuses them keeps the link, and the group sees nobody. A state document
-larger than the 4096-byte receive buffer is skipped by the client (a warning
+larger than the 8192-byte receive buffer is skipped by the client (a warning
 in the journal). The journal shows the last two digits of another console's
 id, never the id.
 
@@ -381,7 +384,11 @@ asks, this console has not answered), `waiting` (this console asked),
 a request would have this console join; `online` is only known for a linked
 console.
 
-**For a consumer.** `sync_engine.c` now needs `sync_group.c` (and `bl_json.c`,
+**For a consumer.** An application that only links the engine needs nothing
+more for the play time of the linked consoles: `SyncHost.peer` receives five
+more kinds of document (`SyncPeerDoc_Activity`, `_Day`, `_Names`, `_Want`,
+`_Days`) and may pass over them; the agent is what puts them away
+(`sync_group_activity.c`, with `sync_week.c` for its dates). `sync_engine.c` now needs `sync_group.c` (and `bl_json.c`,
 `bl_jread.c`): a build that lists its sources adds it. `SyncHost` has three more
 callbacks, `group` (this console's card), `peer` (what another console
 published) and `common` (the common time, below); each may be NULL, and
@@ -555,6 +562,92 @@ time reaches that console's limit when PlayGuard leaves the screen. If the
 agent stops on a day lifted by the group's extra time, that weekday's limit
 stays above the parent's week until the agent runs again.
 
+### The play time of the linked consoles
+
+`sync_group_activity` lets one PlayGuard show what the whole group played.
+Nothing new is published for the recent days: a linked console reads what the
+other one already keeps on the broker, and asks it for what the broker no
+longer has.
+
+**What is read.** For each linked console the agent subscribes to five
+filters: its state, its availability, `activity/#` (today's `activity` and the
+finished days `activity/<date>`, 14 retained), `names`, and
+`playguard/<this console>/+` (what that console asks or answers this one).
+What one console tells another is always below `playguard/<the other's id>/`:
+an id right after `playguard/` is what the journal's filter already hides.
+
+**Sizes, measured.** A finished day is about 170 bytes plus 48 a game and 59
+an account: 4096 bytes held some 75 games a day, and `names` (about 40 bytes a
+game) some 100 games. A console publishes days up to 8192 bytes, so
+`BL_RX_SIZE` is now 8192: a day or a names table always arrives. An answer
+from the history is cut by the sender instead: `SYNC_GA_MSG_MAX` is 3800
+bytes, about 45 rows, and a larger day goes in pages.
+
+**The history, on request.** How far back to go is PlayGuard's choice, behind
+the PIN, in `nand/<system>/group_history.json` (the agent only reads it):
+
+```json
+{"schema":1,"consoles":[{"id":"1a2b3c4d","mode":"from","from":"2026-09-30"}]}
+```
+
+| `mode` | Meaning |
+|---|---|
+| no entry | The finished days of the broker as they come, and the days missed while this console was away. |
+| `from` | Keep from that day on: ask the other console for what is missing, erase what is older. PlayGuard turns "30 days" into a date. |
+| `all` | Everything the other console kept: its PlayGuard read the console's whole play log, so this goes back before PlayGuard was installed. |
+| `none` | Nothing is kept; what was is erased. |
+
+The console that wants days keeps a request, retained, on
+`<base>/playguard/<other>/want`:
+
+```json
+{"schema":1,"seq":3,"from":"2026-01-01","after":"2026-03-04","until":null}
+```
+
+`from` is the first day wanted (`null`: everything), `after` the last day
+already put away, `until` the last day wanted (`null`: up to the last one).
+`seq` changes with each new request: the broker hands a retained request back
+at every connection, and the same number is not answered twice. The other
+console's agent answers from PlayGuard's dated history
+(`nand/<system>/activity/<YYYY>.json`, `activity-daily`, read a line at a
+time), on `<base>/playguard/<asker>/days`, not retained, **one day a
+message**, two messages a turn of its loop (a few a second: a year takes a few
+minutes):
+
+```json
+{"schema":1,"seq":3,"date":"2026-03-05","page":0,"n":12,"of":300,
+ "rows":[{"title_id":"0100aaaabbbbcccc","name":"Star Meadow","account":"Ana","seconds":3600}],"last":true}
+{"schema":1,"seq":3,"done":true,"n":300,"of":300,"first":"2026-01-02","through":"2026-12-28"}
+```
+
+`n` of `of` days is the progress. A day that does not fit is cut in pages
+(`page` 0, 1…, `last` on the last one); a page that comes without the one
+before drops the day, which is asked for again. Rows PlayGuard imported from a
+file are not the console's own and are not sent. A console that does not
+publish its play time answers `{"done":true,"refused":true}`. An answer that
+stops (the link, a sleep) is asked for again after the last day put away:
+when either console is back, or after two minutes without a message. A day of
+the broker that comes more than a day after the last one held starts a
+request for the days between (a console away for more than the 14 days the
+broker keeps). The request is cleared once answered.
+
+**What is kept**, apart from the console's own readings, in
+`nand/<system>/sync/peers/<console>/`:
+
+| File | What |
+|---|---|
+| `<YYYY>.json` | `activity-daily`, `schema` 1, `source` `console:<id>`, one row a line. A day answered from the history: PlayGuard's rows as they are. A day read from the broker: one row a game (no account, `"via":"broker"`) and rows without a game that an `activity-daily` reader skips, `{"total":"account","uid":…}` for each account's time and `{"total":"homebrew"}`. The history replaces a day of the broker; a day of the broker never replaces one of the history. |
+| `names.json`, `today.json` | The other console's `names` and `activity` documents as they came (`today.json` every five minutes at most). Account ids and nicknames are in `names.json`. |
+| `index.json` | `schema` 1, the agent's, read by PlayGuard: `covered` (ranges of dates held: a day outside them is **not known**, never "nothing played"), `days`, `bytes`, `kept_from`, `floor` (the history asked for and answered, and from when), `request` (`state` `idle`, `asking`, `receiving`, `done` or `refused`, `goal` `history` or `gap`, `got` of `of` days, `through`), `seen` (the broker's days put away). |
+| `pending.jsonl`, `day.part` | What came and is not put away yet: folded into the year files after 32 days, five quiet seconds, or the end of the answer. A day cut short on the card is not put away and comes again. |
+
+Every file follows the `schema` rule: absent is empty; a year file or an index
+of a newer schema is left alone and never written over (its days are not put
+away); the head and the rows of a year file are kept as written, unknown keys
+included; a damaged year file is put aside as `.bad`. Unlinking, or choosing
+`none`, erases the folder and takes the request off the broker; an agent
+that starts sweeps the folders of consoles no longer linked.
+
 ## The update check made for all
 
 `sd:/config/boreale/updates.conf` (`bl_updates`) keeps the newest release
@@ -604,7 +697,7 @@ shared cache of icons and names; `tests/prefs` the shared look;
 `tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
 the shared bell's files; `tests/relay` the relay's module and topic rules and its
 queue of orders; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
-broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto and shares a quota between them (a console lost, the broker gone, unlinking). CI runs them under gcc and
+broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto, shares a quota between them (a console lost, the broker gone, unlinking) and has one take the other's history. CI runs them under gcc and
 clang, and builds every source for the Switch in devkitPro's image.
 
 
