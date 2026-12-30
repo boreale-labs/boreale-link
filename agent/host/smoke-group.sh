@@ -468,6 +468,14 @@ gone "B's too" "$NAND_B/sync/time_state.json" 30
 if grep -m1 "^boreale/$A/" <(tac "$WORK/cards") | grep -q '"time":null'; then echo "ok   A's last card tells no play-time settings"; else echo "FAIL A's last card still tells play-time settings"; FAILED=1; fi
 check "A sees B as a console of the broker again" "$NAND_A/sync/group_view.json" "\"active\":false,.*\"id\":\"$B\",.*\"status\":\"seen\""
 
+# A asks again and B refuses: A's view says so, until A asks again.
+playguard 3 "$NAND_A/group.json" "{\"schema\":1,\"id\":\"5e5e0001\",\"rev\":1,\"members\":[{\"id\":\"$B\",\"state\":\"asked\"}]}"
+check "B is shown the new request" "$NAND_B/sync/group_view.json" "\"id\":\"$A\",.*\"status\":\"request\""
+playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"rev\":0,\"members\":[{\"id\":\"$A\",\"state\":\"left\"}]}"
+gone "A drops the refused request" "$NAND_A/group.json"
+check "A's view says B refused" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"status\":\"seen\",.*\"refused\":true"
+gone "B's refusal is forgotten once A has seen it" "$NAND_B/group.json"
+
 # Without a group an order sets nothing up: linking is the parent's, on the consoles.
 order "$A" group_offline_cap 60
 check "an order for the group on a console linked to none is refused" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_offline_cap\",\"payload\":\"60\".*no_group"

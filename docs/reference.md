@@ -441,7 +441,9 @@ asks, this console has not answered), `waiting` (this console asked),
 have this console join; `time` is what this console tells of its play-time
 settings and `time_rev` the revision the other console tells of its own
 (`null`: none): equal revisions on linked consoles mean the same settings; `online` is only known for a linked
-console.
+console. A console that refused the link this one asked for has
+`"refused":true` while it is only `seen`: until this console asks it again or
+it asks itself. The agent keeps that in memory, so a restart forgets it.
 
 **For a consumer.** An application that only links the engine needs nothing
 more for the play time of the linked consoles: `SyncHost.peer` receives five

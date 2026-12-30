@@ -265,8 +265,32 @@ static void test_refused_and_taken_back(void)
     publish(&pa, &a, A, &b, B, "Bedroom");
     CHECK(sync_group_settle(&a, A, &pa, ev) == 2 && ev[0].kind == SyncGroupEvent_Refused && ev[1].kind == SyncGroupEvent_Dissolved);
     CHECK(sync_group_empty(&a));
+    // The agent marks it: the view tells the console that asked it was refused.
+    char view[SYNC_GROUP_FILE_MAX];
+    CHECK(sync_group_view_build(&a, A, &pa, NULL, view, sizeof(view)) && !strstr(view, "refused"));
+    sync_group_peers_refused(&pa, B);
+    CHECK(sync_group_view_build(&a, A, &pa, NULL, view, sizeof(view)) && strstr(view, "\"refused\":true"));
+    // It stays once B has forgotten its `left` entry, and through a prune.
     publish(&pb, &b, B, &a, A, "Living room");
     CHECK(sync_group_settle(&b, B, &pb, ev) == 1 && ev[0].kind == SyncGroupEvent_Forgotten && sync_group_empty(&b));
+    publish(&pa, &a, A, &b, B, "Bedroom");
+    sync_group_peers_prune(&pa, &a);
+    CHECK(sync_group_peer(&pa, B)->refused);
+    // B asking later ends it, for good: the request withdrawn, nothing comes back.
+    SyncGroup b2 = b;
+    SyncGroupPeers pa2 = pa;
+    CHECK(sync_group_ask(&b2, B, A, "g9"));
+    publish(&pa2, &a, A, &b2, B, "Bedroom");
+    CHECK(!sync_group_peer(&pa2, B)->refused);
+    // So does asking it again from here.
+    SyncGroup a2 = a;
+    pa2 = pa;
+    CHECK(sync_group_ask(&a2, A, B, "g8"));
+    sync_group_peers_prune(&pa2, &a2);
+    CHECK(!sync_group_peer(&pa2, B)->refused);
+    // A console never seen: nothing to mark.
+    sync_group_peers_refused(&pa, C);
+    CHECK(!sync_group_peer(&pa, C));
 
     // A asks again and takes the request back before B answers.
     CHECK(sync_group_ask(&a, A, B, "g2"));
