@@ -137,7 +137,7 @@ jobs:
     timeout-minutes: 15
     container:
       # The image PlayGuard builds its Switch 2 .nro with, pinned by digest.
-      image: ghcr.io/boreale-labs/ounce-devkit-drako3d@sha256:1f61a042c8079ef47bc67b4f375266f967c987cf1b286f335c8884ce92c294ee
+      image: ghcr.io/boreale-labs/ounce-devkit-drako3d@sha256:eca9d1c000ed4cf851531dafb0935bf0834f00162c933513ccdf7d6c75894d1b
     env:
       LABEL: ${{ needs.meta.outputs.label }}
       AGENT_VERSION: ${{ needs.meta.outputs.version }}
