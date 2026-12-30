@@ -141,8 +141,8 @@ void sync_group_parse(SyncGroup *g, const char *text, size_t len)
             if (!tok_word(text, &t[val], r.id, sizeof(r.id)) || !sync_group_id_ok(r.id)) r.id[0] = '\0';
         } else if (bl_jread_eq(text, &t[key], "rev")) {
             if (bl_jread_int(text, &t[val], &v) && v >= 0 && v <= 0x7FFFFFFF) r.rev = (uint32_t)v;
-        } else if (bl_jread_eq(text, &t[key], "quota_min")) {
-            if (bl_jread_int(text, &t[val], &v) && v > 0) r.quota_min = (uint16_t)(v > SYNC_GROUP_QUOTA_MAX ? SYNC_GROUP_QUOTA_MAX : v);
+        } else if (bl_jread_eq(text, &t[key], "time")) {
+            sync_time_read(&r.time, text, t, n, val);   // the card's: unreadable is "not told"
         } else if (bl_jread_eq(text, &t[key], "offline_cap_min")) {
             // Not a whole number from 0: not said, the default holds.
             if (bl_jread_int(text, &t[val], &v) && v >= 0) {
@@ -237,7 +237,6 @@ static bool add_member(SyncGroup *g, const char *console, SyncMemberState state)
 static void take_settings(SyncGroup *g, const SyncGroup *from)
 {
     g->rev = from->rev;
-    g->quota_min = from->quota_min;
     g->cap_set = from->cap_set;
     g->offline_cap_min = from->offline_cap_min;
     g->reserved_min = from->reserved_min;
@@ -251,7 +250,6 @@ static void no_group(SyncGroup *g)
 {
     memset(g->id, 0, sizeof(g->id));
     g->rev = 0;
-    g->quota_min = 0;
     g->cap_set = false;
     g->offline_cap_min = 0;
     g->reserved_min = 0;
@@ -317,14 +315,6 @@ bool sync_group_leave(SyncGroup *g, const char *self, const char *console)
     return true;
 }
 
-bool sync_group_set_quota(SyncGroup *g, uint16_t quota_min)
-{
-    if (g->newer || !g->id[0] || quota_min > SYNC_GROUP_QUOTA_MAX || quota_min == g->quota_min) return false;
-    g->quota_min = quota_min;
-    g->rev++;
-    return true;
-}
-
 bool sync_group_set_offline_cap(SyncGroup *g, uint16_t cap_min)
 {
     if (g->newer || !g->id[0] || cap_min > SYNC_GROUP_QUOTA_MAX || (g->cap_set && cap_min == g->offline_cap_min)) return false;
@@ -375,22 +365,17 @@ SyncReason sync_group_order(SyncGroup *g, const SyncIntent *in, const char *toda
     if (changed) *changed = false;
     // (Not sync_intent_is_group: this file only takes sync_apply.h's types, so
     // that it builds without the order parser.)
-    if (in->kind != SyncIntent_GroupQuota && in->kind != SyncIntent_GroupOfflineCap && in->kind != SyncIntent_GroupBonusTime)
+    if (in->kind != SyncIntent_GroupOfflineCap && in->kind != SyncIntent_GroupBonusTime)
         return SyncReason_UnknownEntity;
     if (g->newer) return SyncReason_Unsupported;
     if (!g->valid || !g->id[0] || !sync_group_active(g)) return SyncReason_NoGroup;
     bool did = false;
     switch (in->kind) {
-    case SyncIntent_GroupQuota:
-        if (in->minutes > SYNC_GROUP_QUOTA_MAX) return SyncReason_OutOfRange;
-        did = sync_group_set_quota(g, in->minutes);
-        break;
     case SyncIntent_GroupOfflineCap:
         if (in->minutes > SYNC_GROUP_QUOTA_MAX) return SyncReason_OutOfRange;
         did = sync_group_set_offline_cap(g, in->minutes);
         break;
     default:   // SyncIntent_GroupBonusTime
-        if (!g->quota_min) return SyncReason_NoCommonLimit;
         if (!sync_group_date_ok(today)) return SyncReason_ClockUnknown;
         if (!in->minutes) return SyncReason_Invalid;
         if (!sync_group_add_extra(g, today, in->minutes)) return SyncReason_OutOfRange;
@@ -532,7 +517,7 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
     }
     W w = { out, cap, 0, false, true };
     char num[48];
-    bool did_schema = false, did_id = false, did_rev = false, did_quota = false, did_cap = false, did_reserved = false, did_extra = false, did_extra_date = false, did_sync = false,
+    bool did_schema = false, did_id = false, did_rev = false, did_cap = false, did_reserved = false, did_extra = false, did_extra_date = false, did_sync = false,
          did_members = false;
     put(&w, "{", 1);
     for (int i = 1, k = 0; !fresh && k < t[0].size && i + 1 < nt; k++) {
@@ -551,11 +536,11 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
             snprintf(num, sizeof(num), "\"rev\":%u", (unsigned)g->rev);
             puts_(&w, num);
         } else if (bl_jread_eq(text, &t[key], "quota_min")) {
-            if (did_quota || !g->quota_min) continue;
-            did_quota = true;
-            comma(&w);
-            snprintf(num, sizeof(num), "\"quota_min\":%u", (unsigned)g->quota_min);
-            puts_(&w, num);
+            // The group's own daily quota, of the builds before the day's limit
+            // became what the group shares (never released). Not kept as an
+            // unknown key: it would stay in the file for ever. This branch goes
+            // with the release after 0.4.0.
+            continue;
         } else if (bl_jread_eq(text, &t[key], "offline_cap_min")) {
             if (did_cap || !g->cap_set) continue;
             did_cap = true;
@@ -613,11 +598,6 @@ bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *
         snprintf(num, sizeof(num), "\"rev\":%u", (unsigned)g->rev);
         puts_(&w, num);
     }
-    if (!did_quota && g->quota_min) {
-        comma(&w);
-        snprintf(num, sizeof(num), "\"quota_min\":%u", (unsigned)g->quota_min);
-        puts_(&w, num);
-    }
     if (!did_cap && g->cap_set) {
         comma(&w);
         snprintf(num, sizeof(num), "\"offline_cap_min\":%u", (unsigned)g->offline_cap_min);
@@ -662,7 +642,6 @@ static void group_keys(BlJson *j, const SyncGroup *g)
     const bool has = g && g->valid && g->id[0];
     bl_json_kstr_or_null(j, "id", has ? g->id : NULL);
     bl_json_kint(j, "rev", has ? (int64_t)g->rev : 0);
-    bl_json_kint(j, "quota_min", has ? (int64_t)g->quota_min : 0);
     // Null: the group does not say one, the default holds.
     bl_json_kint_or_null(j, "offline_cap_min", has && g->cap_set, has ? (int64_t)g->offline_cap_min : 0);
     bl_json_kint(j, "reserved_min", has ? (int64_t)g->reserved_min : 0);
@@ -675,7 +654,15 @@ static void group_keys(BlJson *j, const SyncGroup *g)
     bl_json_arr_end(j);
 }
 
-size_t sync_group_card_build(const SyncGroup *g, const char *name, const char *model, char *out, size_t cap)
+// The play-time settings this console tells (null: none, or no group).
+static void time_key(BlJson *j, const SyncGroup *g, const SyncTime *time)
+{
+    bl_json_key(j, "time");
+    if (g && g->valid && sync_group_active(g) && time && time->set) sync_time_put(j, time);
+    else bl_json_null(j);
+}
+
+size_t sync_group_card_build(const SyncGroup *g, const char *name, const char *model, const SyncTime *time, char *out, size_t cap)
 {
     BlJson j;
     bl_json_init(&j, out, cap);
@@ -684,6 +671,7 @@ size_t sync_group_card_build(const SyncGroup *g, const char *name, const char *m
     bl_json_kstr_or_null(&j, "name", name);
     bl_json_kstr_or_null(&j, "model", model);
     group_keys(&j, g);
+    time_key(&j, g, time);
     bl_json_key(&j, "members");
     bl_json_arr(&j);
     // The entries stand without a group id too: a request refused by a console that has none.
@@ -998,11 +986,12 @@ static void view_console(BlJson *j, const SyncGroup *mine, const char *self, con
     bl_json_kbool_or_null(j, "online", status == SyncPeer_Linked && q && q->online >= 0, q && q->online == 1);
     // Its own group, as its card says it: what a request would have this console join.
     bl_json_kstr_or_null(j, "group", card ? q->group.id : NULL);
-    bl_json_kint_or_null(j, "quota_min", card && q->group.id[0], card ? (int64_t)q->group.quota_min : 0);
+    // The revision of the play-time settings it tells (null: none told).
+    bl_json_kint_or_null(j, "time_rev", card && q->group.time.set, card ? (int64_t)q->group.time.rev : 0);
     bl_json_obj_end(j);
 }
 
-size_t sync_group_view_build(const SyncGroup *mine, const char *self, const SyncGroupPeers *p, char *out, size_t cap)
+size_t sync_group_view_build(const SyncGroup *mine, const char *self, const SyncGroupPeers *p, const SyncTime *time, char *out, size_t cap)
 {
     BlJson j;
     bl_json_init(&j, out, cap);
@@ -1010,6 +999,7 @@ size_t sync_group_view_build(const SyncGroup *mine, const char *self, const Sync
     bl_json_kint(&j, "schema", SYNC_GROUP_VIEW_SCHEMA);
     bl_json_kstr_or_null(&j, "console", self);
     group_keys(&j, mine);
+    time_key(&j, mine, time);
     bl_json_kbool(&j, "active", mine && mine->valid && sync_group_active(mine));
     bl_json_key(&j, "consoles");
     bl_json_arr(&j);

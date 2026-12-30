@@ -60,17 +60,12 @@ static void test_week_budget(void)
     CHECK(!sync_intent_harmless(SyncIntent_WeekBudget));
 }
 
-// The orders for the group of linked consoles: the common limit, the offline
-// buffer and the group's extra time.
+// The orders for the group of linked consoles: the offline buffer and the
+// group's extra time.
 static void test_group(void)
 {
     SyncIntent in;
-    CHECK(parse("group_quota", "120", &in) == SyncReason_None && in.kind == SyncIntent_GroupQuota && in.minutes == 120);
-    CHECK(parse("group_quota", "0", &in) == SyncReason_None && in.minutes == 0);   // no common limit
-    CHECK(parse("group_quota", "1440", &in) == SyncReason_None && in.minutes == 1440);
-    CHECK(parse("group_quota", "1441", &in) == SyncReason_OutOfRange);
-    CHECK(parse("group_quota", "-1", &in) == SyncReason_Invalid && parse("group_quota", "1.5", &in) == SyncReason_Invalid);
-    CHECK(parse("group_quota", "", &in) == SyncReason_Invalid && parse("group_quota", "ON", &in) == SyncReason_Invalid);
+    CHECK(parse("group_quota", "120", &in) == SyncReason_UnknownEntity);   // the day's limit is what the group shares: no order of its own
     CHECK(parse("group_offline_cap", "15", &in) == SyncReason_None && in.kind == SyncIntent_GroupOfflineCap && in.minutes == 15);
     CHECK(parse("group_offline_cap", "0", &in) == SyncReason_None && in.minutes == 0);
     CHECK(parse("group_offline_cap", "1440", &in) == SyncReason_None);
@@ -91,14 +86,14 @@ static void test_group(void)
     CHECK(parse("group", "x", &in) == SyncReason_UnknownEntity && parse("group_reserved", "30", &in) == SyncReason_UnknownEntity);
 
     // They change what the play timer allows: under remote_timer_writes, never harmless, and the host's to write.
-    const SyncIntentKind kinds[3] = { SyncIntent_GroupQuota, SyncIntent_GroupOfflineCap, SyncIntent_GroupBonusTime };
-    for (int i = 0; i < 3; i++) {
+    const SyncIntentKind kinds[2] = { SyncIntent_GroupOfflineCap, SyncIntent_GroupBonusTime };
+    for (int i = 0; i < 2; i++) {
         CHECK(sync_intent_is_group(kinds[i]) && sync_intent_needs_timer_writes(kinds[i]) && sync_intent_on_console(kinds[i]));
         CHECK(!sync_intent_harmless(kinds[i]) && !sync_intent_is_breaks(kinds[i]) && !sync_intent_is_week_budget(kinds[i]));
     }
     CHECK(!sync_intent_is_group(SyncIntent_BonusTime) && !sync_intent_is_group(SyncIntent_WeekBudget) && !sync_intent_is_group(SyncIntent_None));
     // The settings stay retained without a delay; the extra time adds up, so a late one is not carried out.
-    CHECK(!sync_intent_is_one_shot(SyncIntent_GroupQuota) && !sync_intent_is_one_shot(SyncIntent_GroupOfflineCap));
+    CHECK(!sync_intent_is_one_shot(SyncIntent_GroupOfflineCap));
     CHECK(sync_intent_is_one_shot(SyncIntent_GroupBonusTime));
     CHECK(!strcmp(sync_reason_name(SyncReason_NoGroup), "no_group") && !strcmp(sync_reason_name(SyncReason_NoCommonLimit), "no_common_limit"));
 }

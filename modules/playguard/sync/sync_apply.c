@@ -231,9 +231,10 @@ SyncReason sync_apply_parse(const char *entity, const char *payload, size_t len,
         out->minutes = (uint16_t)v;
         return SyncReason_None;
     }
-    // The group's common limit (0: none) and its offline buffer, whole minutes.
-    if (!strcmp(entity, "group_quota") || !strcmp(entity, "group_offline_cap")) {
-        out->kind = entity[6] == 'q' ? SyncIntent_GroupQuota : SyncIntent_GroupOfflineCap;
+    // The group's offline buffer, whole minutes. (What the group shares in a
+    // day is the day's limit: the limit orders above.)
+    if (!strcmp(entity, "group_offline_cap")) {
+        out->kind = SyncIntent_GroupOfflineCap;
         uint32_t v = 0;
         if (!bl_parse_uint(s, 0, 0xFFFFFFFFu, &v)) return SyncReason_Invalid;
         if (v > 1440) return SyncReason_OutOfRange;
@@ -318,7 +319,6 @@ bool sync_intent_needs_timer_writes(SyncIntentKind kind)
     case SyncIntent_BreakInterval:
     case SyncIntent_BreakPause:
     case SyncIntent_WeekBudget:
-    case SyncIntent_GroupQuota:
     case SyncIntent_GroupOfflineCap:
     case SyncIntent_GroupBonusTime:
         return true;
@@ -345,7 +345,7 @@ bool sync_intent_is_week_budget(SyncIntentKind kind)
 
 bool sync_intent_is_group(SyncIntentKind kind)
 {
-    return kind == SyncIntent_GroupQuota || kind == SyncIntent_GroupOfflineCap || kind == SyncIntent_GroupBonusTime;
+    return kind == SyncIntent_GroupOfflineCap || kind == SyncIntent_GroupBonusTime;
 }
 
 bool sync_intent_harmless(SyncIntentKind kind)

@@ -319,6 +319,18 @@ bool sync_rules_set_week_budget(const char *text, size_t len, uint16_t budget_mi
     return finish(out, cap, at, budget_min ? member : NULL, n);
 }
 
+bool sync_rules_set_week_first_day(const char *text, size_t len, int first_day, char *out, size_t cap, size_t *n)
+{
+    SyncRules r;
+    sync_rules_parse(&r, text, len);
+    if (!r.valid || first_day < 0 || first_day > 6) return false;
+    size_t at = 0;
+    if (!copy_but(text, len, "week_first_day", NULL, out, cap, &at)) return false;
+    char member[32];
+    snprintf(member, sizeof(member), "\"week_first_day\":%d", first_day);
+    return finish(out, cap, at, member, n);
+}
+
 bool sync_rules_set_week(const char *text, size_t len, const uint16_t nominal[7], bool active, char *out, size_t cap,
                          size_t *n)
 {

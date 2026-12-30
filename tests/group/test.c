@@ -24,11 +24,11 @@ static SyncGroup parse(const char *text)
 
 static void test_parse(void)
 {
-    SyncGroup g = parse("{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":4,\"quota_min\":120,\"sync\":[\"limits\",\"bedtime\",\"limits\"],"
+    SyncGroup g = parse("{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":4,\"reserved_min\":120,\"sync\":[\"limits\",\"bedtime\",\"limits\"],"
                         "\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},{\"id\":\"" C "\",\"state\":\"asked\"}],"
                         "\"name\":\"Living room\",\"model\":\"switch2\"}");
     CHECK(g.valid && !g.newer);
-    CHECK(!strcmp(g.id, "7f3a9c21") && g.rev == 4 && g.quota_min == 120);
+    CHECK(!strcmp(g.id, "7f3a9c21") && g.rev == 4 && g.reserved_min == 120);
     CHECK(g.n_sync == 2 && !strcmp(g.sync[0], "limits") && !strcmp(g.sync[1], "bedtime"));   // a word twice counts once
     CHECK(g.n_members == 2 && !strcmp(g.members[0].id, B) && g.members[0].state == SyncMember_Linked);
     CHECK(g.members[1].state == SyncMember_Asked);
@@ -54,7 +54,7 @@ static void test_absent(void)
     g = parse("{\"id\":\"g1\",\"members\":[]}");
     CHECK(g.valid && !strcmp(g.id, "g1"));
     // A card without a group.
-    g = parse("{\"schema\":1,\"name\":\"Bedroom\",\"model\":\"icosa\",\"id\":null,\"rev\":0,\"quota_min\":0,\"sync\":[],\"members\":[]}");
+    g = parse("{\"schema\":1,\"name\":\"Bedroom\",\"model\":\"icosa\",\"id\":null,\"rev\":0,\"reserved_min\":0,\"sync\":[],\"members\":[]}");
     CHECK(g.valid && !g.id[0] && !sync_group_active(&g) && sync_group_empty(&g) && !strcmp(g.name, "Bedroom"));
 }
 
@@ -69,20 +69,20 @@ static void test_newer(void)
     size_t n = 99;
     SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"members\":[{\"id\":\"" C "\",\"state\":\"asked\"}]}");
     CHECK(!sync_group_rewrite(text, strlen(text), &mine, out, sizeof(out), &n) && n == 0);
-    CHECK(!sync_group_ask(&g, A, C, "g9") && !sync_group_leave(&g, A, B) && !sync_group_set_quota(&g, 60));
+    CHECK(!sync_group_ask(&g, A, C, "g9") && !sync_group_leave(&g, A, B) && !sync_group_set_reserved(&g, 60));
 }
 
 static void test_unknown(void)
 {
     // Keys and values of a later version are skipped, one by one.
-    SyncGroup g = parse("{\"schema\":1,\"later\":{\"deep\":[1,2,{\"x\":null}]},\"id\":\"g1\",\"rev\":\"seven\",\"quota_min\":5000,"
+    SyncGroup g = parse("{\"schema\":1,\"later\":{\"deep\":[1,2,{\"x\":null}]},\"id\":\"g1\",\"rev\":\"seven\",\"reserved_min\":5000,"
                         "\"sync\":[\"limits\",7,\"Not A Word\",\"bedtime\"],"
                         "\"members\":[{\"id\":\"" B "\",\"state\":\"linked\",\"share_min\":45},"
                         "{\"id\":\"" C "\",\"state\":\"paused\"},{\"id\":\"XYZ\",\"state\":\"linked\"},7,"
                         "{\"state\":\"linked\"},{\"id\":\"" B "\",\"state\":\"left\"}]}");
     CHECK(g.valid && !strcmp(g.id, "g1"));
     CHECK(g.rev == 0);                           // not a number: as if not said
-    CHECK(g.quota_min == SYNC_GROUP_QUOTA_MAX);  // a day at most
+    CHECK(g.reserved_min == SYNC_GROUP_QUOTA_MAX);  // a day at most
     CHECK(g.n_sync == 2 && !strcmp(g.sync[1], "bedtime"));
     // One member read: an unknown state, a bad id, no id and a second entry of the same console are skipped alone.
     CHECK(g.n_members == 1 && !strcmp(g.members[0].id, B) && g.members[0].state == SyncMember_Linked);
@@ -129,16 +129,16 @@ static void test_rewrite(void)
 
     // What a later version wrote is kept as written: keys, a member's own keys,
     // a member in a state not known here. The states change, a member dropped goes.
-    const char *file = "{\"schema\":1,\"later\":{\"a\":[1,2]},\"id\":\"g1\",\"rev\":2,\"quota_min\":90,\"sync\":[\"limits\"],"
+    const char *file = "{\"schema\":1,\"later\":{\"a\":[1,2]},\"id\":\"g1\",\"rev\":2,\"reserved_min\":90,\"sync\":[\"limits\"],"
                        "\"members\":[{\"id\":\"" B "\",\"note\":\"x\",\"state\":\"asked\",\"share_min\":45},"
                        "{\"id\":\"" C "\",\"state\":\"paused\"},{\"id\":\"0d0d0d0d\",\"state\":\"linked\"}],\"tail\":\"kept\"}";
     g = parse(file);
     CHECK(g.valid && g.n_members == 2);
     g.members[0].state = SyncMember_Linked;       // B accepted
     CHECK(sync_group_leave(&g, A, "0d0d0d0d"));
-    CHECK(sync_group_set_quota(&g, 120) && g.rev == 3);
+    CHECK(sync_group_set_reserved(&g, 120) && g.rev == 3);
     CHECK(sync_group_rewrite(file, strlen(file), &g, out, sizeof(out), &n));
-    CHECK(!strcmp(out, "{\"schema\":1,\"later\":{\"a\":[1,2]},\"id\":\"g1\",\"rev\":3,\"quota_min\":120,\"sync\":[\"limits\"],"
+    CHECK(!strcmp(out, "{\"schema\":1,\"later\":{\"a\":[1,2]},\"id\":\"g1\",\"rev\":3,\"reserved_min\":120,\"sync\":[\"limits\"],"
                        "\"members\":[{\"id\":\"" B "\",\"note\":\"x\",\"state\":\"linked\",\"share_min\":45},"
                        "{\"id\":\"" C "\",\"state\":\"paused\"},{\"id\":\"0d0d0d0d\",\"state\":\"left\"}],\"tail\":\"kept\"}\n"));
     // A member removed leaves the file; a new one is added; the quota and the categories removed go.
@@ -146,7 +146,7 @@ static void test_rewrite(void)
     g.members[1] = g.members[0];   // only B left in the list
     g.n_members = 1;
     CHECK(sync_group_ask(&g, A, "0e0e0e0e", NULL));
-    CHECK(sync_group_set_quota(&g, 0) && sync_group_set_sync(&g, NULL, 0));
+    CHECK(sync_group_set_reserved(&g, 0) && sync_group_set_sync(&g, NULL, 0));
     CHECK(sync_group_rewrite(out, strlen(out), &g, out + 0, 0, &n) == false);   // no room
     char next[SYNC_GROUP_FILE_MAX];
     CHECK(sync_group_rewrite(out, strlen(out), &g, next, sizeof(next), &n));
@@ -172,7 +172,7 @@ static void publish(SyncGroupPeers *to, const SyncGroup *to_mine, const char *to
                     const char *name)
 {
     char card[SYNC_GROUP_FILE_MAX];
-    const size_t n = sync_group_card_build(from, name, "switch2", card, sizeof(card));
+    const size_t n = sync_group_card_build(from, name, "switch2", NULL, card, sizeof(card));
     CHECK(n > 0);
     sync_group_peers_card(to, to_mine, to_id, from_id, card, n);
 }
@@ -221,19 +221,19 @@ static void test_link_confirmed_on_both(void)
     CHECK(sync_group_followed(&a, ids) == 1 && !strcmp(ids[0], B));
 
     // The quota set on A goes to B with its revision; the same revision changes nothing.
-    CHECK(sync_group_set_quota(&a, 120) && a.rev == 1);
-    CHECK(!sync_group_set_quota(&a, 120) && !sync_group_set_quota(&a, 2000));
+    CHECK(sync_group_set_reserved(&a, 120) && a.rev == 1);
+    CHECK(!sync_group_set_reserved(&a, 120) && !sync_group_set_reserved(&a, 2000));
     const char words[2][SYNC_GROUP_WORD_MAX] = { "limits", "bedtime" };
     CHECK(sync_group_set_sync(&a, words, 2) && a.rev == 2 && !sync_group_set_sync(&a, words, 2));
     publish(&pb, &b, B, &a, A, "Living room");
     CHECK(sync_group_settle(&b, B, &pb, ev) == 1 && ev[0].kind == SyncGroupEvent_Settings && !strcmp(ev[0].console, A));
-    CHECK(b.quota_min == 120 && b.rev == 2 && b.n_sync == 2 && !strcmp(b.sync[1], "bedtime"));
+    CHECK(b.reserved_min == 120 && b.rev == 2 && b.n_sync == 2 && !strcmp(b.sync[1], "bedtime"));
     publish(&pa, &a, A, &b, B, "Bedroom");
     CHECK(sync_group_settle(&a, A, &pa, ev) == 0);
-    b.quota_min = 90;   // changed on B without a new revision (a hand edit): nobody takes it
+    b.reserved_min = 90;   // changed on B without a new revision (a hand edit): nobody takes it
     publish(&pa, &a, A, &b, B, "Bedroom");
-    CHECK(sync_group_settle(&a, A, &pa, ev) == 0 && a.quota_min == 120);
-    b.quota_min = 120;
+    CHECK(sync_group_settle(&a, A, &pa, ev) == 0 && a.reserved_min == 120);
+    b.reserved_min = 120;
 
     // B unlinks. A drops it on the word of B's card, then B's `left` entry goes.
     CHECK(sync_group_leave(&b, B, A) && !sync_group_leave(&b, B, A));
@@ -241,7 +241,7 @@ static void test_link_confirmed_on_both(void)
     CHECK(sync_group_settle(&b, B, &pb, ev) == 0);          // A still lists it: the entry waits
     publish(&pa, &a, A, &b, B, "Bedroom");
     CHECK(sync_group_settle(&a, A, &pa, ev) == 2 && ev[0].kind == SyncGroupEvent_Unlinked && ev[1].kind == SyncGroupEvent_Dissolved);
-    CHECK(sync_group_empty(&a) && !a.id[0] && !a.quota_min && !a.rev && !a.n_sync);
+    CHECK(sync_group_empty(&a) && !a.id[0] && !a.reserved_min && !a.rev && !a.n_sync);
     publish(&pb, &b, B, &a, A, "Living room");
     CHECK(sync_group_settle(&b, B, &pb, ev) == 2 && ev[0].kind == SyncGroupEvent_Forgotten && ev[1].kind == SyncGroupEvent_Dissolved);
     CHECK(sync_group_empty(&b) && !b.id[0]);
@@ -284,7 +284,7 @@ static void test_refused_and_taken_back(void)
 
 static void test_nothing_unlinks_without_a_card(void)
 {
-    SyncGroup a = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":3,\"quota_min\":60,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},"
+    SyncGroup a = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":3,\"reserved_min\":60,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},"
                         "{\"id\":\"" C "\",\"state\":\"asked\"}]}");
     SyncGroupPeers pa;
     SyncGroupEvent ev[SYNC_GROUP_EVENTS_MAX];
@@ -308,7 +308,7 @@ static void test_nothing_unlinks_without_a_card(void)
     const char *gone = "{\"schema\":1,\"name\":\"Bedroom\",\"members\":[]}";
     CHECK(sync_group_peers_card(&pa, &a, A, B, gone, strlen(gone)));
     CHECK(sync_group_settle(&a, A, &pa, ev) == 1 && ev[0].kind == SyncGroupEvent_Unlinked && a.n_members == 1);
-    CHECK(a.id[0] && a.quota_min == 60);   // C is still asked: the group's id and settings stay
+    CHECK(a.id[0] && a.reserved_min == 60);   // C is still asked: the group's id and settings stay
     // A member linked under another group id is not this group's.
     a = parse("{\"schema\":1,\"id\":\"g1\",\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
     const char *other = "{\"schema\":1,\"id\":\"g2\",\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
@@ -446,45 +446,69 @@ static void test_card_and_view(void)
 {
     char out[SYNC_GROUP_FILE_MAX];
     // No group: the card still says who the console is.
-    size_t n = sync_group_card_build(NULL, "Léa's \"Switch\"", "switch2", out, sizeof(out));
-    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Léa's \\\"Switch\\\"\",\"model\":\"switch2\",\"id\":null,\"rev\":0,\"quota_min\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[],\"members\":[]}"));
+    size_t n = sync_group_card_build(NULL, "Léa's \"Switch\"", "switch2", NULL, out, sizeof(out));
+    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Léa's \\\"Switch\\\"\",\"model\":\"switch2\",\"id\":null,\"rev\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[],\"time\":null,\"members\":[]}"));
     SyncGroup back = parse(out);
     CHECK(back.valid && !strcmp(back.name, "Léa's \"Switch\"") && sync_group_empty(&back));
-    n = sync_group_card_build(NULL, NULL, "", out, sizeof(out));
+    n = sync_group_card_build(NULL, NULL, "", NULL, out, sizeof(out));
     CHECK(n && strstr(out, "\"name\":null,\"model\":null"));
-    SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"sync\":[\"all\"],\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},"
+    SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"reserved_min\":120,\"sync\":[\"all\"],\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},"
                            "{\"id\":\"" C "\",\"state\":\"asked\"}]}");
-    n = sync_group_card_build(&mine, "Living room", "icosa", out, sizeof(out));
-    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Living room\",\"model\":\"icosa\",\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[\"all\"],"
+    n = sync_group_card_build(&mine, "Living room", "icosa", NULL, out, sizeof(out));
+    CHECK(n && !strcmp(out, "{\"schema\":1,\"name\":\"Living room\",\"model\":\"icosa\",\"id\":\"g1\",\"rev\":2,\"offline_cap_min\":null,\"reserved_min\":120,\"extra_min\":0,\"extra_date\":null,\"sync\":[\"all\"],\"time\":null,"
                             "\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"},{\"id\":\"" C "\",\"state\":\"asked\"}]}"));
     back = parse(out);
-    CHECK(back.valid && back.n_members == 2 && back.quota_min == 120 && !strcmp(back.sync[0], "all"));
+    CHECK(back.valid && back.n_members == 2 && back.reserved_min == 120 && !strcmp(back.sync[0], "all"));
+    // The play-time settings this console tells ride in the card, in a group only; group.json never holds them.
+    SyncTime told;
+    sync_time_clear(&told);
+    told.set = true;
+    told.rev = 7;
+    for (int d = 0; d < 7; d++) told.days[d] = (uint16_t)(d == 0 || d == 6 ? 120 : 60);
+    told.week_first_day = 1;
+    n = sync_group_card_build(&mine, "Living room", "icosa", &told, out, sizeof(out));
+    CHECK(n && strstr(out, "\"time\":{\"rev\":7,\"days\":[120,60,60,60,60,60,120],\"week_budget_min\":0,\"week_first_day\":1,\"breaks\":null,\"bedtime\":null},\"members\""));
+    back = parse(out);
+    CHECK(back.valid && back.time.set && back.time.rev == 7 && back.time.days[6] == 120 && back.time.bed == -1);
+    CHECK(sync_group_card_build(NULL, "Living room", "icosa", &told, out, sizeof(out)) && strstr(out, "\"time\":null"));
+    // A `time` this version cannot read is one not told; the card itself stands.
+    back = parse("{\"schema\":1,\"id\":\"g1\",\"time\":{\"rev\":3,\"days\":[1,2,3]},\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    CHECK(back.valid && back.n_members == 1 && !back.time.set);
+    // The quota of the builds before the day's limit was shared is dropped when the file is written again.
+    {
+        const char *old = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
+        SyncGroup o = parse(old);
+        char again[256];
+        size_t m = 0;
+        CHECK(o.valid && sync_group_rewrite(old, strlen(old), &o, again, sizeof(again), &m));
+        CHECK(!strstr(again, "quota_min") && strstr(again, "\"later\":1"));
+    }
     char tiny[32];
-    CHECK(sync_group_card_build(&mine, "Living room", "icosa", tiny, sizeof(tiny)) == 0);
+    CHECK(sync_group_card_build(&mine, "Living room", "icosa", NULL, tiny, sizeof(tiny)) == 0);
 
     // The view: the consoles seen, what each is to this one, and the members never seen.
     SyncGroupPeers p;
     sync_group_peers_clear(&p);
-    const char *b_card = "{\"schema\":1,\"name\":\"Bedroom\",\"model\":\"switch2\",\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
-    const char *d_card = "{\"schema\":1,\"name\":\"Kitchen\",\"id\":\"g9\",\"quota_min\":45,\"members\":[{\"id\":\"" A "\",\"state\":\"asked\"}]}";
+    const char *b_card = "{\"schema\":1,\"name\":\"Bedroom\",\"model\":\"switch2\",\"id\":\"g1\",\"rev\":2,\"reserved_min\":120,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    const char *d_card = "{\"schema\":1,\"name\":\"Kitchen\",\"id\":\"g9\",\"reserved_min\":45,\"members\":[{\"id\":\"" A "\",\"state\":\"asked\"}]}";
     const char *e_card = "{\"schema\":1,\"name\":\"Attic\",\"members\":[]}";
     sync_group_peers_card(&p, &mine, A, B, b_card, strlen(b_card));
     sync_group_peers_card(&p, &mine, A, "0d0d0d0d", d_card, strlen(d_card));
     sync_group_peers_card(&p, &mine, A, "0e0e0e0e", e_card, strlen(e_card));
     sync_group_peers_availability(&p, &mine, A, B, "online", 6, 700);
-    n = sync_group_view_build(&mine, A, &p, out, sizeof(out));
+    n = sync_group_view_build(&mine, A, &p, NULL, out, sizeof(out));
     CHECK(n && !strcmp(out,
-                       "{\"schema\":1,\"console\":\"" A "\",\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[\"all\"],\"active\":true,\"consoles\":["
-                       "{\"id\":\"" B "\",\"name\":\"Bedroom\",\"model\":\"switch2\",\"status\":\"linked\",\"online\":true,\"group\":\"g1\",\"quota_min\":120},"
-                       "{\"id\":\"0d0d0d0d\",\"name\":\"Kitchen\",\"model\":null,\"status\":\"request\",\"online\":null,\"group\":\"g9\",\"quota_min\":45},"
-                       "{\"id\":\"0e0e0e0e\",\"name\":\"Attic\",\"model\":null,\"status\":\"seen\",\"online\":null,\"group\":null,\"quota_min\":null},"
-                       "{\"id\":\"" C "\",\"name\":null,\"model\":null,\"status\":\"waiting\",\"online\":null,\"group\":null,\"quota_min\":null}]}"));
+                       "{\"schema\":1,\"console\":\"" A "\",\"id\":\"g1\",\"rev\":2,\"offline_cap_min\":null,\"reserved_min\":120,\"extra_min\":0,\"extra_date\":null,\"sync\":[\"all\"],\"time\":null,\"active\":true,\"consoles\":["
+                       "{\"id\":\"" B "\",\"name\":\"Bedroom\",\"model\":\"switch2\",\"status\":\"linked\",\"online\":true,\"group\":\"g1\",\"time_rev\":null},"
+                       "{\"id\":\"0d0d0d0d\",\"name\":\"Kitchen\",\"model\":null,\"status\":\"request\",\"online\":null,\"group\":\"g9\",\"time_rev\":null},"
+                       "{\"id\":\"0e0e0e0e\",\"name\":\"Attic\",\"model\":null,\"status\":\"seen\",\"online\":null,\"group\":null,\"time_rev\":null},"
+                       "{\"id\":\"" C "\",\"name\":null,\"model\":null,\"status\":\"waiting\",\"online\":null,\"group\":null,\"time_rev\":null}]}"));
     SyncGroup none;
     sync_group_clear(&none);
     sync_group_peers_clear(&p);
-    n = sync_group_view_build(&none, A, &p, out, sizeof(out));
-    CHECK(n && !strcmp(out, "{\"schema\":1,\"console\":\"" A "\",\"id\":null,\"rev\":0,\"quota_min\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[],\"active\":false,\"consoles\":[]}"));
-    CHECK(sync_group_view_build(&mine, A, &p, tiny, sizeof(tiny)) == 0);
+    n = sync_group_view_build(&none, A, &p, NULL, out, sizeof(out));
+    CHECK(n && !strcmp(out, "{\"schema\":1,\"console\":\"" A "\",\"id\":null,\"rev\":0,\"offline_cap_min\":null,\"reserved_min\":0,\"extra_min\":0,\"extra_date\":null,\"sync\":[],\"time\":null,\"active\":false,\"consoles\":[]}"));
+    CHECK(sync_group_view_build(&mine, A, &p, NULL, tiny, sizeof(tiny)) == 0);
 }
 
 // The offline buffer and the reserved part: the group's settings, like the quota.
@@ -492,7 +516,7 @@ static void test_buffer_and_reserved(void)
 {
     char out[SYNC_GROUP_FILE_MAX];
     size_t n = 0;
-    SyncGroup g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    SyncGroup g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
     CHECK(!g.cap_set && sync_group_offline_cap(&g) == SYNC_GROUP_OFFLINE_CAP_DEFAULT && g.reserved_min == 0);
     CHECK(sync_group_offline_cap(NULL) == SYNC_GROUP_OFFLINE_CAP_DEFAULT);
     g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"offline_cap_min\":0,\"reserved_min\":45,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
@@ -506,7 +530,7 @@ static void test_buffer_and_reserved(void)
     CHECK(g.valid && !g.cap_set);
 
     // Each change is a revision; the same value is none.
-    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
     CHECK(sync_group_set_offline_cap(&g, 15) && g.rev == 3 && g.cap_set);   // said, even at the default
     CHECK(!sync_group_set_offline_cap(&g, 15) && g.rev == 3);
     CHECK(sync_group_set_offline_cap(&g, 30) && g.rev == 4);
@@ -518,9 +542,9 @@ static void test_buffer_and_reserved(void)
     CHECK(!sync_group_set_offline_cap(&none, 30) && !sync_group_set_reserved(&none, 30));   // no group
 
     // Written, read back, and the unknown key kept.
-    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
+    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
     CHECK(sync_group_rewrite(file, strlen(file), &g, out, sizeof(out), &n));
-    CHECK(!strcmp(out, "{\"schema\":1,\"id\":\"g1\",\"rev\":5,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}],"
+    CHECK(!strcmp(out, "{\"schema\":1,\"id\":\"g1\",\"rev\":5,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}],"
                        "\"offline_cap_min\":30,\"reserved_min\":45}\n"));
     SyncGroup back = parse(out);
     CHECK(back.valid && !memcmp(&back, &g, sizeof(g)));
@@ -528,25 +552,25 @@ static void test_buffer_and_reserved(void)
     char again[SYNC_GROUP_FILE_MAX];
     CHECK(sync_group_set_reserved(&g, 0) && sync_group_set_offline_cap(&g, 0));
     CHECK(sync_group_rewrite(out, n, &g, again, sizeof(again), &n));
-    CHECK(!strcmp(again, "{\"schema\":1,\"id\":\"g1\",\"rev\":7,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}],"
+    CHECK(!strcmp(again, "{\"schema\":1,\"id\":\"g1\",\"rev\":7,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}],"
                          "\"offline_cap_min\":0}\n"));
 
     // The card carries them, and a console takes them with a member's newer revision.
-    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":7,\"quota_min\":120,\"offline_cap_min\":30,\"reserved_min\":45,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}");
-    n = sync_group_card_build(&g, "Bedroom", "switch2", out, sizeof(out));
-    CHECK(n && strstr(out, "\"quota_min\":120,\"offline_cap_min\":30,\"reserved_min\":45,"));
-    SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":90,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":7,\"offline_cap_min\":30,\"reserved_min\":45,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}");
+    n = sync_group_card_build(&g, "Bedroom", "switch2", NULL, out, sizeof(out));
+    CHECK(n && strstr(out, "\"offline_cap_min\":30,\"reserved_min\":45,"));
+    SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
     SyncGroupPeers p;
     sync_group_peers_clear(&p);
     sync_group_peers_card(&p, &mine, A, B, out, n);
     SyncGroupEvent ev[SYNC_GROUP_EVENTS_MAX];
     CHECK(sync_group_settle(&mine, A, &p, ev) == 1 && ev[0].kind == SyncGroupEvent_Settings);
-    CHECK(mine.rev == 7 && mine.quota_min == 120 && mine.cap_set && mine.offline_cap_min == 30 && mine.reserved_min == 45);
+    CHECK(mine.rev == 7 && mine.cap_set && mine.offline_cap_min == 30 && mine.reserved_min == 45);
     // A newer revision that says no buffer puts the default back.
     g.rev = 8;
     g.cap_set = false;
     g.offline_cap_min = 0;
-    n = sync_group_card_build(&g, "Bedroom", "switch2", out, sizeof(out));
+    n = sync_group_card_build(&g, "Bedroom", "switch2", NULL, out, sizeof(out));
     CHECK(n && strstr(out, "\"offline_cap_min\":null,"));
     sync_group_peers_card(&p, &mine, A, B, out, n);
     CHECK(sync_group_settle(&mine, A, &p, ev) == 1 && mine.rev == 8 && !mine.cap_set && sync_group_offline_cap(&mine) == 15);
@@ -588,7 +612,7 @@ static void test_extra(void)
 {
     char out[SYNC_GROUP_FILE_MAX];
     size_t n = 0;
-    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
+    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
     SyncGroup g = parse(file);
     CHECK(g.extra_min == 0 && !g.extra_date[0] && sync_group_extra(&g, TODAY) == 0 && sync_group_extra(NULL, TODAY) == 0);
     // Given for a day: added up that day, a revision each time.
@@ -601,7 +625,7 @@ static void test_extra(void)
     CHECK(sync_group_date_ok(TODAY) && !sync_group_date_ok("2026-12-29 ") && !sync_group_date_ok(NULL));
     // Written, read back, the unknown key kept.
     CHECK(sync_group_rewrite(file, strlen(file), &g, out, sizeof(out), &n));
-    CHECK(!strcmp(out, "{\"schema\":1,\"id\":\"g1\",\"rev\":4,\"quota_min\":120,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}],"
+    CHECK(!strcmp(out, "{\"schema\":1,\"id\":\"g1\",\"rev\":4,\"later\":1,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}],"
                        "\"extra_min\":45,\"extra_date\":\"" TODAY "\"}\n"));
     SyncGroup back = parse(out);
     CHECK(back.valid && !memcmp(&back, &g, sizeof(g)));
@@ -632,10 +656,10 @@ static void test_extra(void)
     CHECK(g.valid && g.extra_min == 0);
 
     // The card carries it, and a console takes it with a member's newer revision: once, whoever gave it.
-    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":7,\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" TODAY "\",\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}");
-    n = sync_group_card_build(&g, "Bedroom", "switch2", out, sizeof(out));
+    g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":7,\"extra_min\":30,\"extra_date\":\"" TODAY "\",\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}");
+    n = sync_group_card_build(&g, "Bedroom", "switch2", NULL, out, sizeof(out));
     CHECK(n && strstr(out, "\"reserved_min\":0,\"extra_min\":30,\"extra_date\":\"" TODAY "\","));
-    SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":6,\"quota_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    SyncGroup mine = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":6,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
     SyncGroupPeers p;
     sync_group_peers_clear(&p);
     sync_group_peers_card(&p, &mine, A, B, out, n);
@@ -643,7 +667,7 @@ static void test_extra(void)
     CHECK(sync_group_settle(&mine, A, &p, ev) == 1 && ev[0].kind == SyncGroupEvent_Settings);
     CHECK(mine.rev == 7 && sync_group_extra(&mine, TODAY) == 30);
     CHECK(sync_group_settle(&mine, A, &p, ev) == 0 && sync_group_extra(&mine, TODAY) == 30);   // the same card again adds nothing
-    n = sync_group_view_build(&mine, A, &p, out, sizeof(out));
+    n = sync_group_view_build(&mine, A, &p, NULL, out, sizeof(out));
     CHECK(n && strstr(out, "\"extra_min\":30,\"extra_date\":\"" TODAY "\","));
     // The group over: nothing of it stays.
     CHECK(sync_group_leave(&mine, A, B));
@@ -654,11 +678,11 @@ static void test_extra(void)
 
 static void test_orders(void)
 {
-    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
+    const char *file = "{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}";
     SyncGroup g = parse(file);
     bool changed = false;
-    SyncIntent in = intent(SyncIntent_GroupQuota, 90);
-    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && changed && g.quota_min == 90 && g.rev == 3);
+    SyncIntent in = intent(SyncIntent_GroupOfflineCap, 20);
+    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && changed && sync_group_offline_cap(&g) == 20 && g.rev == 3);
     // The value it has: done, nothing to save, no revision.
     CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && !changed && g.rev == 3);
     in = intent(SyncIntent_GroupOfflineCap, 0);
@@ -680,8 +704,6 @@ static void test_orders(void)
     CHECK(sync_group_order(&g, &in, "2026-13", &changed) == SyncReason_ClockUnknown);
     in = intent(SyncIntent_GroupBonusTime, 0);
     CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_Invalid);
-    in = intent(SyncIntent_GroupQuota, 1441);
-    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_OutOfRange);
     in = intent(SyncIntent_GroupOfflineCap, 1441);
     CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_OutOfRange);
     in = intent(SyncIntent_BonusTime, 30);   // a console's own extra time is not the group's
@@ -694,26 +716,21 @@ static void test_orders(void)
     g.extra_min = SYNC_GROUP_EXTRA_MAX;
     CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_OutOfRange && !changed && g.rev == was.rev);
 
-    // The quota taken off: no common limit, and no extra time to give without one.
     g = was;
-    in = intent(SyncIntent_GroupQuota, 0);
-    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_None && changed && g.quota_min == 0);
-    in = intent(SyncIntent_GroupBonusTime, 30);
-    CHECK(sync_group_order(&g, &in, TODAY, &changed) == SyncReason_NoCommonLimit && !changed);
 
     // No group, a request not answered yet, a member that left: an order sets nothing up.
-    const SyncIntent quota = intent(SyncIntent_GroupQuota, 60);
+    const SyncIntent quota = intent(SyncIntent_GroupOfflineCap, 60);
     SyncGroup none;
     sync_group_clear(&none);
     CHECK(sync_group_order(&none, &quota, TODAY, &changed) == SyncReason_NoGroup && !changed && !none.valid && none.rev == 0);
     g = parse("{\"schema\":1,\"members\":[]}");
     CHECK(sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_NoGroup);
     g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"members\":[{\"id\":\"" B "\",\"state\":\"asked\"}]}");
-    CHECK(sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_NoGroup && g.quota_min == 0 && g.rev == 2);
+    CHECK(sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_NoGroup && g.reserved_min == 0 && g.rev == 2);
     g = parse("{\"schema\":1,\"id\":\"g1\",\"rev\":2,\"members\":[{\"id\":\"" B "\",\"state\":\"left\"}]}");
     CHECK(sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_NoGroup);
     // A newer group.json is not this version's to write.
-    g = parse("{\"schema\":2,\"id\":\"g1\",\"rev\":2,\"quota_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
+    g = parse("{\"schema\":2,\"id\":\"g1\",\"rev\":2,\"reserved_min\":120,\"members\":[{\"id\":\"" B "\",\"state\":\"linked\"}]}");
     CHECK(g.newer && sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_Unsupported && !changed);
 }
 

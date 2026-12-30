@@ -106,6 +106,7 @@ static char NRO_STATE[96], AGENT_STATE[96], AGENT_EVENTS[96], NAMES[96], INTEGRA
 static char ICONS[96], AGENT_ICONS[96], TITLES[96];
 static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
 static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];
+static char TIME_STATE[96];   // the play-time settings the linked consoles keep the same: the agent's record
 static char COMMON_JSON[96], COMMON_STATE[96];   // the time the linked consoles share: the agent's document for PlayGuard, and its record
 static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard's list, and the agent's view for it
 static char GROUP_HISTORY[96], PEERS_DIR[96], ACTIVITY_DIR[96];   // their play time: PlayGuard's choice, what they gave, and this console's own history
@@ -506,6 +507,7 @@ static void system_paths(void)
     snprintf(ACTIVITY_DIR, sizeof(ACTIVITY_DIR), "%s/activity", g_system_dir);
     snprintf(COMMON_JSON, sizeof(COMMON_JSON), "%s/sync/common.json", g_system_dir);
     snprintf(COMMON_STATE, sizeof(COMMON_STATE), "%s/sync/common_state.txt", g_system_dir);
+    snprintf(TIME_STATE, sizeof(TIME_STATE), "%s/sync/time_state.json", g_system_dir);
     snprintf(WEEK_LEDGER, sizeof(WEEK_LEDGER), "%s/sync/week_ledger.txt", g_system_dir);
     snprintf(APP_SEEN, sizeof(APP_SEEN), "%s/sync/app_seen.txt", g_system_dir);
     snprintf(ORDERS_DONE, sizeof(ORDERS_DONE), "%s/sync/orders_done.txt", g_system_dir);
@@ -1246,12 +1248,22 @@ static bool take_days(void *ctx, uint16_t days[7], uint8_t mask);
 static void days_done(void *ctx, bool written);
 static bool parent_today(void *ctx, uint16_t console, uint16_t *limit);
 
-// Carries `in` out on the console. `order`: from the broker, so under
-// sync.conf's remote_timer_writes, and the limits it gives are the parent's
-// (take_days); else the local rules' own write, always allowed.
+// Carries `in` out on the console. `parent`: the limits it gives are the
+// parent's (take_days: rules.json's week takes them); else the local rules'
+// own write. `timer_writes`: the play timer may be written.
+static void exec_as(const SyncIntent *in, bool parent, bool timer_writes, SyncOutcome *out);
+
+// `order`: from the broker, so under sync.conf's remote_timer_writes, and the
+// limits it gives are the parent's; else the local rules' own write, always
+// allowed.
 static void exec_with(const SyncIntent *in, bool order, SyncOutcome *out)
 {
-    const bool timer_writes = !order || g_conf.remote_timer_writes;
+    exec_as(in, order, !order || g_conf.remote_timer_writes, out);
+}
+
+static void exec_as(const SyncIntent *in, bool parent, bool timer_writes, SyncOutcome *out)
+{
+    const bool order = parent;
     char today[11];
     int weekday = -1;
     today_text(today, &weekday);
@@ -1685,6 +1697,17 @@ static bool           g_group_newer_said, g_group_was_online;
 static BlJTok         g_group_toks[GROUP_TOKENS];   // another console's state document
 static char           g_group_text[SYNC_GROUP_FILE_MAX];
 static bool           g_common_news;        // a member told something new: the common time is worked out now, not at the next minute
+// The play-time settings the group keeps the same (sync_time.h; time_tick below).
+static SyncTimeState  g_time_state;         // what this console last told or took, and its revision
+static bool           g_time_state_read;
+static bool           g_time_news;          // a member's card came, or PlayGuard saved: looked at now
+static bool           g_time_asked;         // a console this one asked just accepted: this console's settings are the group's
+
+// What this console tells of its play-time settings in its card (NULL: nothing yet).
+static const SyncTime *time_told(void)
+{
+    return g_time_state.known && sync_group_active(&g_group) ? &g_time_state.last : NULL;
+}
 
 static void group_self(char id[SYNC_ID_LEN + 1])
 {
@@ -1704,9 +1727,10 @@ static size_t host_group(void *ctx, char *out, size_t cap)
     (void)ctx;
     SyncDevice dev;
     host_device(NULL, &dev);
-    const size_t n = sync_group_card_build(&g_group, dev.nickname, console_model_name(dev.model), out, cap);
-    ALOG(BL_LOG_VERBOSE, "group", "card built: %u B, group %s, %u member(s)", (unsigned)n, g_group.id[0] ? "set" : "none",
-         (unsigned)g_group.n_members);
+    const SyncTime *time = time_told();
+    const size_t n = sync_group_card_build(&g_group, dev.nickname, console_model_name(dev.model), time, out, cap);
+    ALOG(BL_LOG_VERBOSE, "group", "card built: %u B, group %s, %u member(s), play-time settings %s (revision %u)", (unsigned)n,
+         g_group.id[0] ? "set" : "none", (unsigned)g_group.n_members, time ? "told" : "not told", (unsigned)(time ? time->rev : 0));
     return n;
 }
 
@@ -1731,7 +1755,10 @@ static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const ch
             ALOG(BL_LOG_DEBUG, "group", "card of console ..%s: %s, group %s, %u member(s); it is \"%s\" to this console", SYNC_GROUP_TAIL(console),
                  !q ? "gone from the broker" : q->card ? "read" : "not readable (cleared, or a newer version's)", q && q->card && q->group.id[0] ? "set" : "none",
                  (unsigned)(q && q->card ? q->group.n_members : 0), sync_peer_status_name(sync_group_status(&g_group, self, &g_peers, console)));
-            if (sync_group_member(&g_group, console)) g_common_news = true;   // its settings may differ from ours
+            if (sync_group_member(&g_group, console)) {   // its settings may differ from ours
+                g_common_news = true;
+                g_time_news = true;
+            }
         } else {
             ALOG(BL_LOG_VERBOSE, "group", "card of console ..%s: nothing new (%u B)", SYNC_GROUP_TAIL(console), (unsigned)len);
         }
@@ -1768,7 +1795,7 @@ static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const ch
 
 // ---- the time the linked consoles share ----
 //
-// What the group's quota leaves this console today (sync_common.h): worked out
+// What the day's limit, the group's, leaves this console today (sync_common.h): worked out
 // with the rules, every minute and as soon as a linked console tells something
 // new, handed to them as today's ceiling, published for Home Assistant
 // (`<base>/playguard/common`) and written for PlayGuard (sync/common.json).
@@ -1840,12 +1867,37 @@ static void common_view_save(void)
 }
 
 // The common time for these readings: `g_common` and the record brought up to
-// date, the document published and written when it changed. `enforce`: the
-// rules are there to apply it (rules.json readable and on); else the figures
-// are told but nothing is lowered. `in` (may be NULL) gets today's ceiling.
-static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t spent_s, bool enforce, SyncRulesInput *in)
+// date, the document published and written when it changed. `r`: rules.json as
+// just read; what the group shares today is its limit of the day (`weekday`,
+// -1 not known), the parent's, which the group keeps the same on its consoles
+// (time_tick). Without it (no file, the rules off, no limit that day) there is
+// no common time. `in` (may be NULL) gets today's ceiling.
+static void common_tick(uint64_t now, const char *date, int weekday, bool spent_ok, uint32_t spent_s, const SyncRules *r, SyncRulesInput *in)
 {
     g_common_news = false;
+    const bool ruled = r && r->valid && r->active;
+    // The day's limit: this console's, and the lower one a linked console tells
+    // while this one has not taken the group's settings yet.
+    bool limit_ok = false, limit_differs = false;
+    uint16_t limit_min = 0;
+    if (ruled && weekday >= 0 && weekday < 7 && sync_group_active(&g_group)) {
+        uint16_t own = r->nominal[weekday] < SYNC_TIME_NOLIMIT ? r->nominal[weekday] : SYNC_TIME_NOLIMIT;
+        uint16_t low = own;
+        for (size_t i = 0; i < g_group.n_members; i++) {
+            if (g_group.members[i].state != SyncMember_Linked) continue;
+            const SyncGroupPeer *q = sync_group_peer(&g_peers, g_group.members[i].id);
+            if (!q || !q->card || strcmp(q->group.id, g_group.id) || !q->group.time.set) continue;
+            if (g_time_state.known && q->group.time.rev < g_time_state.last.rev) continue;   // it has not taken ours yet: ours is the last
+            const uint16_t theirs = q->group.time.days[weekday];
+            if (theirs == own) continue;
+            limit_differs = true;
+            if (theirs < low) low = theirs;
+            ALOG(BL_LOG_VERBOSE, "common", "console ..%s tells %u min for today at revision %u, this console %u at revision %u: the lower holds meanwhile",
+                 SYNC_GROUP_TAIL(q->id), (unsigned)theirs, (unsigned)q->group.time.rev, (unsigned)own, (unsigned)(g_time_state.known ? g_time_state.last.rev : 0));
+        }
+        limit_ok = low < SYNC_TIME_NOLIMIT;
+        limit_min = low;
+    }
     if (!g_common_state_read) {
         char text[SYNC_COMMON_STATE_MAX];
         const size_t m = read_file(COMMON_STATE, text, sizeof(text));
@@ -1875,6 +1927,9 @@ static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t 
     memset(&ci, 0, sizeof(ci));
     ci.group = &g_group;
     ci.peers = &g_peers;
+    ci.limit_ok = limit_ok;
+    ci.limit_min = limit_min;
+    ci.limit_differs = limit_differs;
     ci.date = date;
     ci.spent_ok = spent_ok;
     ci.spent_s = spent_s;
@@ -1884,10 +1939,11 @@ static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t 
     const SyncCommonState before = g_common_state;
     SyncCommonPlan plan;
     const bool record_changed = sync_common_plan(&ci, &g_common_state, &plan);
-    if (plan.status != SyncCommon_Off && !enforce) {
-        plan.apply = false;
+    if (sync_group_active(&g_group) && !ruled) {
+        // The day's limit is rules.json's: without it nothing is shared, and nothing lowered.
         if (!g_common_unruled_said)
-            ALOG(BL_LOG_WARN, "common", "the group has a quota of %u min but the rules are off or rules.json is not readable: nothing is lowered", (unsigned)plan.quota_min);
+            ALOG(BL_LOG_WARN, "common", "this console is linked but rules.json is %s: the limit of the day is not known, no common time until it is",
+                 r && r->valid ? "off" : "absent or not readable");
         g_common_unruled_said = true;
     } else {
         g_common_unruled_said = false;
@@ -1900,15 +1956,15 @@ static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t 
              m->online == 1 ? "online" : m->online == 0 ? "offline" : "availability not known", sync_common_how_name(m->how), (int)m->used_min,
              (int)m->buffer_min, (int)m->counted_min);
     }
-    ALOG(BL_LOG_DEBUG, "common", "%s: quota %u min, extra time today %u, offline buffer %u, reserved %u%s; own %d, others %d, limit %s%u min, %d left", sync_common_status_name(plan.status),
-         (unsigned)plan.quota_min, (unsigned)plan.extra_min, (unsigned)plan.offline_cap_min, (unsigned)plan.reserved_min, plan.conflict ? " (settings differ at the same revision: the stricter)" : "",
+    ALOG(BL_LOG_DEBUG, "common", "%s: the day's limit %u min, extra time today %u, offline buffer %u, reserved %u%s; own %d, others %d, limit %s%u min, %d left", sync_common_status_name(plan.status),
+         (unsigned)plan.quota_min, (unsigned)plan.extra_min, (unsigned)plan.offline_cap_min, (unsigned)plan.reserved_min, plan.conflict ? " (the linked consoles tell different settings: the stricter)" : "",
          (int)plan.own_min, (int)plan.others_min, plan.apply ? "" : "not applied, ", (unsigned)plan.limit_min, (int)plan.left_min);
 
     // What changed, for the journal.
     if (plan.status != g_common.status) {
         const int lvl = plan.status == SyncCommon_Isolated || plan.status == SyncCommon_Degraded ? BL_LOG_WARN : BL_LOG_INFO;
         switch (plan.status) {
-        case SyncCommon_Off:      ALOG(lvl, "common", "no common time any more (no linked console, or no quota)"); break;
+        case SyncCommon_Off:      ALOG(lvl, "common", "no common time any more (no linked console, or no limit today)"); break;
         case SyncCommon_Waiting:  ALOG(lvl, "common", "common time: waiting for what the linked consoles tell%s", plan.apply ? ", the last limit known today stays" : ", nothing is lowered"); break;
         case SyncCommon_Ok:       ALOG(lvl, "common", "common time: every linked console is heard"); break;
         case SyncCommon_Degraded: ALOG(lvl, "common", "common time: a linked console is away or told nothing of today, the time may be off"); break;
@@ -1917,7 +1973,8 @@ static void common_tick(uint64_t now, const char *date, bool spent_ok, uint32_t 
         }
     }
     if (plan.conflict && !g_common.conflict)
-        ALOG(BL_LOG_WARN, "common", "two linked consoles have different settings at revision %u: the stricter ones apply until the group is saved again", (unsigned)g_group.rev);
+        ALOG(BL_LOG_WARN, "common", "the linked consoles tell different settings (%s): the stricter ones apply meanwhile",
+             limit_differs ? "the day's limit, until each has taken the group's" : "the group's own, changed on two consoles at once: until the group is saved again");
     for (size_t i = 0; i < plan.n_members; i++) {
         const SyncCommonMember *m = &plan.members[i];
         const SyncCommonMember *w = NULL;
@@ -2001,7 +2058,7 @@ static void group_view_save(const char *self)
         return;
     }
     static char view[SYNC_GROUP_FILE_MAX];
-    const size_t n = sync_group_view_build(&g_group, self, &g_peers, view, sizeof(view));
+    const size_t n = sync_group_view_build(&g_group, self, &g_peers, time_told(), view, sizeof(view));
     if (!n) {
         ALOG(BL_LOG_WARN, "group", "the view does not fit %u B: not written", (unsigned)sizeof(view));
         return;
@@ -2073,8 +2130,8 @@ static void group_tick(uint64_t now, bool app_front)
         if (n && !g_group.valid && !g_group.newer) ALOG(BL_LOG_DEBUG, "group", "group.json not readable (%u B): no group", (unsigned)n);
         bool card_changed = memcmp(&was, &g_group, sizeof(was)) != 0;
         if (card_changed)
-            ALOG(BL_LOG_INFO, "group", "group.json read: group %s, %u member(s) of which %u linked, quota %u min, extra time %u min%s, revision %u, %u categor%s kept the same",
-                 g_group.id[0] ? "set" : "none", (unsigned)g_group.n_members, group_linked(&g_group), (unsigned)g_group.quota_min,
+            ALOG(BL_LOG_INFO, "group", "group.json read: group %s, %u member(s) of which %u linked, offline buffer %u min, extra time %u min%s, revision %u, %u further categor%s kept the same",
+                 g_group.id[0] ? "set" : "none", (unsigned)g_group.n_members, group_linked(&g_group), (unsigned)sync_group_offline_cap(&g_group),
                  (unsigned)g_group.extra_min, g_group.extra_min ? " for a day" : "", (unsigned)g_group.rev, (unsigned)g_group.n_sync, g_group.n_sync == 1 ? "y" : "ies");
         else
             ALOG(BL_LOG_VERBOSE, "group", "tick: group %s, %u member(s), %u console(s) seen on the broker", g_group.id[0] ? "set" : "none",
@@ -2086,12 +2143,14 @@ static void group_tick(uint64_t now, bool app_front)
             const size_t n_ev = sync_group_settle(&g_group, self, &g_peers, ev);
             for (size_t i = 0; i < n_ev; i++) {
                 switch (ev[i].kind) {
-                case SyncGroupEvent_Linked:    ALOG(BL_LOG_INFO, "group", "console ..%s accepted: linked", SYNC_GROUP_TAIL(ev[i].console)); break;
+                case SyncGroupEvent_Linked:
+                    ALOG(BL_LOG_INFO, "group", "console ..%s accepted: linked; this console asked, its play-time settings become the group's", SYNC_GROUP_TAIL(ev[i].console));
+                    break;
                 case SyncGroupEvent_Refused:   ALOG(BL_LOG_INFO, "group", "console ..%s refused the link: the request is dropped", SYNC_GROUP_TAIL(ev[i].console)); break;
                 case SyncGroupEvent_Unlinked:  ALOG(BL_LOG_INFO, "group", "console ..%s left the group: unlinked here too", SYNC_GROUP_TAIL(ev[i].console)); break;
                 case SyncGroupEvent_Forgotten: ALOG(BL_LOG_DEBUG, "group", "console ..%s has seen it was left: its entry is dropped", SYNC_GROUP_TAIL(ev[i].console)); break;
-                case SyncGroupEvent_Settings:  ALOG(BL_LOG_INFO, "group", "the group's settings taken from console ..%s: quota %u min, revision %u", SYNC_GROUP_TAIL(ev[i].console),
-                                                    (unsigned)g_group.quota_min, (unsigned)g_group.rev); break;
+                case SyncGroupEvent_Settings:  ALOG(BL_LOG_INFO, "group", "the group's settings taken from console ..%s: offline buffer %u min, revision %u", SYNC_GROUP_TAIL(ev[i].console),
+                                                    (unsigned)sync_group_offline_cap(&g_group), (unsigned)g_group.rev); break;
                 case SyncGroupEvent_Dissolved: ALOG(BL_LOG_INFO, "group", "the group is over: this console is linked to none"); break;
                 }
             }
@@ -2106,12 +2165,16 @@ static void group_tick(uint64_t now, bool app_front)
                 ALOG(BL_LOG_WARN, "group", "the list could not be saved: %u change(s) tried again later", (unsigned)n_ev);
             } else if (n_ev) {
                 card_changed = true;
+                // The console that asked gives its settings to the one that joins (time_tick).
+                for (size_t i = 0; i < n_ev; i++)
+                    if (ev[i].kind == SyncGroupEvent_Linked) g_time_asked = true;
             }
         }
         // Unlinked: what that console told of its day is not kept.
         if (sync_group_peers_prune(&g_peers, &g_group)) ALOG(BL_LOG_DEBUG, "group", "what a console no longer linked had told is erased");
         ga_members(now);
-        if (card_changed) g_common_news = true;   // another quota, a member more or less: the common time is worked out now
+        if (card_changed) g_common_news = true;   // other settings, a member more or less: the common time is worked out now
+        if (card_changed || closed) g_time_news = true;   // and the play-time settings looked at
         if (card_changed && g_engine_on) sync_engine_group_changed(&g_engine);
         if (g_engine_on) {
             char ids[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
@@ -2123,8 +2186,9 @@ static void group_tick(uint64_t now, bool app_front)
     if (g_group_view_dirty) group_view_save(self);
 }
 
-// An order from the broker for the group (sync_group_order): the common
-// limit, the offline buffer, or extra time for the whole group today. The
+// An order from the broker for the group (sync_group_order): the offline
+// buffer, or extra time for the whole group today. (What the group shares in a
+// day is the day's limit: a limit order, on any console, sets it for all.) The
 // agent writes group.json as a new revision, which the other consoles take
 // from this one's card as they take PlayGuard's; the list is read again at
 // the next turn (the card, the view, the common time and the limit follow).
@@ -2149,7 +2213,10 @@ static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *ou
     bool changed = false;
     ALOG(BL_LOG_VERBOSE, "group", "order %.40s: group.json read (%u B), group %s, revision %u, %u linked, day %s", entity, (unsigned)n,
          g.id[0] ? "set" : "none", (unsigned)g.rev, group_linked(&g), today[0] ? "known" : "NOT known");
-    out->reason = sync_group_order(&g, in, today, &changed);
+    // Extra time is added to what the group shares today: a day without a limit has nothing to add to.
+    out->reason = in->kind == SyncIntent_GroupBonusTime && sync_group_active(&g) && g_common.status == SyncCommon_Off
+                      ? SyncReason_NoCommonLimit
+                      : sync_group_order(&g, in, today, &changed);
     if (out->reason != SyncReason_None) {
         // Refused on what is not there or not known: nothing was written, nobody's limit moves.
         const int lvl = out->reason == SyncReason_Unsupported || out->reason == SyncReason_ClockUnknown ? BL_LOG_WARN : BL_LOG_INFO;
@@ -2157,7 +2224,7 @@ static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *ou
              out->reason == SyncReason_NoGroup        ? " (this console is linked to none: linking is done on the consoles)"
              : out->reason == SyncReason_Unsupported  ? " (group.json is of a newer version, left alone)"
              : out->reason == SyncReason_ClockUnknown ? " (the day cannot be told: extra time is for a day)"
-             : out->reason == SyncReason_NoCommonLimit ? " (the group has no common limit to add to)"
+             : out->reason == SyncReason_NoCommonLimit ? " (today has no limit the group shares: nothing to add to)"
              : "");
         return;
     }
@@ -2178,10 +2245,6 @@ static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *ou
     }
     out->changed = true;
     switch (in->kind) {
-    case SyncIntent_GroupQuota:
-        if (g.quota_min) ALOG(BL_LOG_INFO, "group", "common limit set to %u min by an order (was %u), revision %u", (unsigned)g.quota_min, (unsigned)was.quota_min, (unsigned)g.rev);
-        else             ALOG(BL_LOG_INFO, "group", "common limit taken off by an order (was %u min), revision %u", (unsigned)was.quota_min, (unsigned)g.rev);
-        break;
     case SyncIntent_GroupOfflineCap:
         ALOG(BL_LOG_INFO, "group", "offline buffer set to %u min by an order (was %u%s), revision %u", (unsigned)sync_group_offline_cap(&g),
              (unsigned)sync_group_offline_cap(&was), was.cap_set ? "" : ", the default", (unsigned)g.rev);
@@ -3331,6 +3394,7 @@ static bool take_days(void *ctx, uint16_t days[7], uint8_t mask)
     memcpy(g_taken_held, days, sizeof(g_taken_held));
     ALOG(BL_LOG_DEBUG, "rules", "order's days (mask 0x%x) kept as the parent's week, held at %d,%d,%d,%d,%d,%d,%d", (unsigned)mask,
          (int)days[0], (int)days[1], (int)days[2], (int)days[3], (int)days[4], (int)days[5], (int)days[6]);
+    g_time_news = true;   // a linked console is told at once, not at the next look
     return true;
 }
 
@@ -3365,6 +3429,390 @@ static void days_done(void *ctx, bool written)
     }
 }
 
+// ---- the play-time settings the linked consoles keep the same ----
+//
+// As soon as this console is linked, what the parent sets for the play time
+// (the limit of each day, the weekly limit, the pauses, the bedtime) on any
+// console of the group is the whole group's (sync_time.h): this console tells
+// its own in its card with a revision, takes a linked console's higher one,
+// and tells a change made here as a revision above every one it has seen. The
+// day's limits are rules.json's week (the parent's), which the group needs: a
+// linked console without the file gets it from the limits it holds, and has
+// its rules turned on. Looked at every minute, when a linked console's card
+// comes, and when PlayGuard saves or leaves the screen. While PlayGuard is on
+// screen nothing is written (rules.json and the console are its own): a change
+// made there is told at once, the group's is taken when it leaves.
+#define TIME_EVERY_MS 60000ULL
+static uint64_t g_time_at;
+static bool     g_time_cleaned;        // no group: the record was removed
+static bool     g_time_bed_refused;    // this console could not hold the group's bedtime: its own is no longer told
+static bool     g_time_front_said, g_time_unreadable_said, g_time_newer_said;
+static char     g_time_last[32];       // the last failure logged, not said again every minute
+
+static uint16_t time_wire(uint16_t day)
+{
+    return day < SYNC_TIME_NOLIMIT ? day : SYNC_TIME_NOLIMIT;
+}
+
+static void time_state_save(void)
+{
+    char out[SYNC_TIME_STATE_MAX];
+    const size_t n = sync_time_state_write(&g_time_state, out, sizeof(out));
+    if (!n) {
+        if (!g_time_newer_said)
+            ALOG(BL_LOG_WARN, "time", "the record of the play-time settings is of a newer version or does not fit: kept in memory only, a restart tells this console's settings again");
+        g_time_newer_said = true;
+        return;
+    }
+    if (!write_file(TIME_STATE, out, n)) ALOG(BL_LOG_ERROR, "time", "the record could not be saved (%u B): after a restart a change made meanwhile on another console may be told as this console's", (unsigned)n);
+    else ALOG(BL_LOG_DEBUG, "time", "record saved (%u B): revision %u", (unsigned)n, (unsigned)g_time_state.last.rev);
+}
+
+// The bedtime the console holds, when every day has the same one (-1: it
+// cannot be told, or the days differ: a bedtime per day is left to the console).
+static void time_bedtime(const PtState *pt, SyncTime *t)
+{
+    t->bed = -1;
+    t->bed_start = 0;
+    t->bed_end = SYNC_TIME_END_UNKNOWN;
+    if (!pt->fw_supported || !pt->valid || g_time_bed_refused) return;
+    const PtBedtime *first = NULL;
+    bool uniform = true;
+    for (int d = 0; d < 7; d++) {
+        const PtBedtime *b = &pt->bed[d];
+        if (!b->on) {
+            if (first) uniform = false;
+            continue;
+        }
+        if (!first) {
+            first = b;
+            if (d > 0) uniform = false;   // some days off, others on
+        } else if (b->hour != first->hour || b->minute != first->minute || b->end_hour != first->end_hour || b->end_minute != first->end_minute) {
+            uniform = false;
+        }
+    }
+    if (!uniform) {
+        ALOG(BL_LOG_VERBOSE, "time", "the console's bedtime is not the same every day: left to this console, not told to the group");
+        return;
+    }
+    t->bed = first ? 1 : 0;
+    if (first) {
+        t->bed_start = (uint16_t)(first->hour * 60 + first->minute);
+        if (first->end_hour < 24 && first->end_minute < 60) t->bed_end = (uint16_t)(first->end_hour * 60 + first->end_minute);
+    }
+}
+
+// What this console holds now: rules.json's week, weekly limit and pauses, the
+// console's bedtime. A linked console without rules.json gets one from its
+// limits; one whose rules are off has them turned on (the common time is a
+// rule). false: not readable now (said in the journal), tried again later.
+static bool time_local(bool app_front, SyncTime *local)
+{
+    sync_time_clear(local);
+    rules_state_load();
+    size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
+    SyncRules r;
+    sync_rules_parse(&r, g_text, n);
+    static PtState pt;
+    bool pt_read = false;
+    if (!r.valid && n) {
+        if (!g_time_unreadable_said)
+            ALOG(BL_LOG_WARN, "time", "rules.json is not readable or of a newer version (%u B): left alone, this console's play-time settings do not follow the group", (unsigned)n);
+        g_time_unreadable_said = true;
+        return false;
+    }
+    g_time_unreadable_said = false;
+    if ((!r.valid || !r.active) && app_front) {
+        if (!g_time_front_said) ALOG(BL_LOG_DEBUG, "time", "rules.json is %s and PlayGuard is open: its own to write, looked at again when it saves or leaves", r.valid ? "off" : "absent");
+        g_time_front_said = true;
+        return false;
+    }
+    if (!r.valid || !r.active) {
+        static char text[SYNC_RULES_FILE_MAX];
+        size_t len = 0;
+        if (!r.valid) {
+            // The week the console holds is the parent's: the file starts from it.
+            const char *was = phase("the play-time settings (pctl)");
+            pctl_play_timer_query(&pt);
+            phase(was);
+            pt_read = true;
+            if (!pt.fw_supported || !pt.valid) {
+                ALOG(BL_LOG_DEBUG, "time", "no rules.json and the console's limits cannot be read (%s): nothing to tell yet", pt.fw_supported ? "read failed" : "firmware");
+                return false;
+            }
+            uint16_t week[7];
+            sync_exec_parent_week(&pt, &g_records, week);
+            const int m = snprintf(text, sizeof(text), "{\"schema\":%d,\"active\":true,\"nominal\":[%u,%u,%u,%u,%u,%u,%u]}", SYNC_RULES_SCHEMA,
+                                   (unsigned)time_wire(week[0]), (unsigned)time_wire(week[1]), (unsigned)time_wire(week[2]), (unsigned)time_wire(week[3]),
+                                   (unsigned)time_wire(week[4]), (unsigned)time_wire(week[5]), (unsigned)time_wire(week[6]));
+            len = m > 0 && (size_t)m < sizeof(text) ? (size_t)m : 0;
+        } else {
+            SyncReason why = SyncReason_Busy;
+            if (!rules_switch(&r, true, g_text, n, text, sizeof(text), &len, &why)) {
+                ALOG(BL_LOG_DEBUG, "time", "the rules could not be turned on (%s): tried again later", sync_reason_name(why));
+                return false;
+            }
+        }
+        if (!len || !write_file(RULES_JSON, text, len)) {
+            ALOG(BL_LOG_ERROR, "time", "rules.json could not be written (%u B): this console's limits stay its own, tried again later", (unsigned)len);
+            return false;
+        }
+        ALOG(BL_LOG_INFO, "time", "this console is linked: rules.json %s, the week the console holds taken as the parent's", r.valid ? "turned on" : "made");
+        sync_rules_parse(&r, text, len);
+        if (!r.valid || !r.active) return false;
+        g_rules_at = 0;   // the rules look at it now
+    }
+    g_time_front_said = false;
+    local->set = true;
+    for (int d = 0; d < 7; d++) local->days[d] = time_wire(r.nominal[d]);
+    local->week_budget_min = r.week_budget_min;
+    local->week_first_day = (uint8_t)(r.week_first_day >= 0 && r.week_first_day <= 6 ? r.week_first_day : 1);
+    local->breaks = r.breaks.enabled;
+    local->break_interval_min = r.breaks.enabled ? (uint16_t)r.breaks.interval_min : 0;
+    local->break_pause_min = r.breaks.enabled ? (uint16_t)r.breaks.pause_min : 0;
+    if (app_front) {
+        // The console is PlayGuard's to read: the bedtime last known stands until it leaves.
+        if (g_time_state.known) {
+            local->bed = g_time_state.last.bed;
+            local->bed_start = g_time_state.last.bed_start;
+            local->bed_end = g_time_state.last.bed_end;
+        }
+    } else {
+        if (!pt_read) {
+            const char *was = phase("the play-time settings (pctl)");
+            pctl_play_timer_query(&pt);
+            phase(was);
+        }
+        time_bedtime(&pt, local);
+    }
+    ALOG(BL_LOG_VERBOSE, "time", "this console holds: days %u,%u,%u,%u,%u,%u,%u, weekly limit %u min (week from day %u), pauses %s (%u/%u), bedtime %s (%u to %u)%s",
+         (unsigned)local->days[0], (unsigned)local->days[1], (unsigned)local->days[2], (unsigned)local->days[3], (unsigned)local->days[4], (unsigned)local->days[5],
+         (unsigned)local->days[6], (unsigned)local->week_budget_min, (unsigned)local->week_first_day, local->breaks ? "on" : "off", (unsigned)local->break_interval_min,
+         (unsigned)local->break_pause_min, local->bed < 0 ? "not told" : local->bed ? "on" : "off", (unsigned)local->bed_start, (unsigned)local->bed_end,
+         app_front ? ", PlayGuard open" : "");
+    return true;
+}
+
+// Why the console did not take a setting, said once per reason.
+static void time_refused(const char *what, SyncReason why)
+{
+    char now[32];
+    snprintf(now, sizeof(now), "%.12s:%.18s", what, sync_reason_name(why));
+    if (!strcmp(now, g_time_last)) return;
+    snprintf(g_time_last, sizeof(g_time_last), "%s", now);
+    ALOG(BL_LOG_WARN, "time", "the group's %s could not be written on this console (%s): tried again every minute", what, sync_reason_name(why));
+}
+
+// The console and rules.json take `set` (the group's), from what they hold
+// (`local`). `from`: the console it comes from ("" for the stricter of
+// several), for PlayGuard's history. false: not done, tried again.
+static bool time_apply(const SyncTime *set, const SyncTime *local, const char *from)
+{
+    // The limits of the days: the parent's week, as an order gives it (rules.json's week takes them, the console what the rules leave).
+    if (memcmp(set->days, local->days, sizeof(set->days))) {
+        SyncIntent in;
+        memset(&in, 0, sizeof(in));
+        in.kind = SyncIntent_LimitsWeek;
+        in.mask = 0x7F;
+        for (int d = 0; d < 7; d++) in.days[d] = set->days[d] < SYNC_TIME_NOLIMIT ? set->days[d] : PT_DAY_NOLIMIT;
+        SyncOutcome out;
+        sync_outcome_init(&out);
+        exec_as(&in, true, true, &out);
+        if (!out.applied) {
+            time_refused("limits", out.reason);
+            return false;
+        }
+        out.source = "group";
+        if (out.changed) append_event("group_limits", from, &out);
+        g_rules_at = 0;
+        ALOG(BL_LOG_INFO, "time", "the group's limits written: %u,%u,%u,%u,%u,%u,%u min (were %u,%u,%u,%u,%u,%u,%u)", (unsigned)set->days[0], (unsigned)set->days[1],
+             (unsigned)set->days[2], (unsigned)set->days[3], (unsigned)set->days[4], (unsigned)set->days[5], (unsigned)set->days[6], (unsigned)local->days[0],
+             (unsigned)local->days[1], (unsigned)local->days[2], (unsigned)local->days[3], (unsigned)local->days[4], (unsigned)local->days[5], (unsigned)local->days[6]);
+    }
+    // The weekly limit, its first day and the pauses: rules.json's.
+    const bool budget = set->week_budget_min != local->week_budget_min;
+    const bool first = set->week_budget_min && set->week_first_day != local->week_first_day;
+    const bool breaks = set->breaks != local->breaks ||
+                        (set->breaks && (set->break_interval_min != local->break_interval_min || set->break_pause_min != local->break_pause_min));
+    if (budget || first || breaks) {
+        static char a[SYNC_RULES_FILE_MAX], b[SYNC_RULES_FILE_MAX];
+        size_t n = read_file(RULES_JSON, g_text, sizeof(g_text));
+        if (n >= sizeof(a)) n = 0;
+        memcpy(a, g_text, n);
+        bool ok = n > 0;
+        char *cur = a, *next = b;
+        if (ok && budget) {
+            size_t m = 0;
+            ok = sync_rules_set_week_budget(cur, n, set->week_budget_min, next, SYNC_RULES_FILE_MAX, &m);
+            n = m;
+            char *t = cur; cur = next; next = t;
+        }
+        if (ok && first) {
+            size_t m = 0;
+            ok = sync_rules_set_week_first_day(cur, n, set->week_first_day, next, SYNC_RULES_FILE_MAX, &m);
+            n = m;
+            char *t = cur; cur = next; next = t;
+        }
+        if (ok && breaks) {
+            SyncBreaks br;
+            memset(&br, 0, sizeof(br));
+            br.enabled = set->breaks;
+            br.interval_min = set->break_interval_min;
+            br.pause_min = set->break_pause_min;
+            size_t m = 0;
+            ok = sync_rules_set_breaks(cur, n, set->breaks ? &br : NULL, next, SYNC_RULES_FILE_MAX, &m);
+            n = m;
+            char *t = cur; cur = next; next = t;
+        }
+        if (!ok || !write_file(RULES_JSON, cur, n)) {
+            time_refused("weekly limit and pauses", SyncReason_Busy);
+            return false;
+        }
+        sync_rules_parse(&g_rules, cur, n);
+        if (breaks) sync_breaks_reset(&g_breaks);
+        if (budget || first) memset(&g_week_view, 0, sizeof(g_week_view));
+        g_rules_at = 0;
+        sync_engine_state_changed(&g_engine);
+        ALOG(BL_LOG_INFO, "time", "the group's weekly limit %u min (week from day %u) and pauses %s (every %u min, %u min) written to rules.json", (unsigned)set->week_budget_min,
+             (unsigned)set->week_first_day, set->breaks ? "on" : "off", (unsigned)set->break_interval_min, (unsigned)set->break_pause_min);
+    }
+    // The bedtime, where both tell one. A console that cannot hold it keeps its own, and stops telling it.
+    if (set->bed >= 0 && local->bed >= 0 &&
+        (set->bed != local->bed || (set->bed == 1 && (set->bed_start != local->bed_start ||
+                                                     (set->bed_end != SYNC_TIME_END_UNKNOWN && set->bed_end != local->bed_end))))) {
+        SyncIntent in;
+        SyncOutcome out;
+        memset(&in, 0, sizeof(in));
+        sync_outcome_init(&out);
+        bool ok = true;
+        if (set->bed == 0) {
+            in.kind = SyncIntent_BedtimeEnabled;
+            in.on = false;
+            exec_as(&in, false, true, &out);
+            ok = out.applied;
+            out.source = "group";
+            if (ok && out.changed) append_event("group_bedtime", from, &out);
+        } else {
+            if (local->bed != 1 || set->bed_start != local->bed_start) {
+                in.kind = SyncIntent_Bedtime;
+                in.hour = (uint8_t)(set->bed_start / 60);
+                in.minute = (uint8_t)(set->bed_start % 60);
+                exec_as(&in, false, true, &out);
+                ok = out.applied;
+                out.source = "group";
+                if (ok && out.changed) append_event("group_bedtime", from, &out);
+            }
+            if (ok && set->bed_end != SYNC_TIME_END_UNKNOWN) {
+                memset(&in, 0, sizeof(in));
+                sync_outcome_init(&out);
+                in.kind = SyncIntent_BedtimeEnd;
+                in.hour = (uint8_t)(set->bed_end / 60);
+                in.minute = (uint8_t)(set->bed_end % 60);
+                exec_as(&in, false, true, &out);
+                ok = out.applied;
+                out.source = "group";
+                if (ok && out.changed) append_event("group_bedtime_end", from, &out);
+            }
+        }
+        if (!ok) {
+            g_time_bed_refused = true;
+            ALOG(BL_LOG_WARN, "time", "the group's bedtime could not be written on this console (%s): it keeps its own, which it no longer tells the group", sync_reason_name(out.reason));
+        } else {
+            sync_engine_state_changed(&g_engine);
+            ALOG(BL_LOG_INFO, "time", "the group's bedtime written: %s (%u to %u)", set->bed ? "on" : "off", (unsigned)set->bed_start, (unsigned)set->bed_end);
+        }
+    }
+    g_time_last[0] = '\0';
+    return true;
+}
+
+static void time_tick(uint64_t now, bool app_front)
+{
+    if (!g_module_on || g_stopped || !RULES_JSON[0] || !TIME_STATE[0]) return;
+    if (!sync_group_active(&g_group)) {
+        // Linked to none: this console's settings are its own again, nothing is kept of the group's.
+        if (g_time_state.known || !g_time_cleaned) {
+            if (remove(TIME_STATE) == 0 || g_time_state.known)
+                ALOG(BL_LOG_INFO, "time", "this console is linked to none: its play-time settings are its own, the record is removed");
+            sync_time_state_clear(&g_time_state);
+            g_time_state_read = true;
+            g_time_cleaned = true;
+            g_time_bed_refused = false;
+        }
+        g_time_asked = false;
+        g_time_news = false;
+        return;
+    }
+    if (!g_time_news && !g_time_asked && g_time_at && now - g_time_at < TIME_EVERY_MS) return;
+    g_time_at = now ? now : 1;
+    g_time_news = false;
+    g_time_cleaned = false;
+    if (!g_time_state_read) {
+        char text[SYNC_TIME_STATE_MAX];
+        const size_t m = read_file(TIME_STATE, text, sizeof(text));
+        sync_time_state_parse(&g_time_state, m ? text : "", m);
+        g_time_state_read = true;
+        ALOG(BL_LOG_DEBUG, "time", "record read (%u B): %s, revision %u", (unsigned)m, g_time_state.known ? "known" : g_time_state.newer ? "of a newer version" : "none",
+             (unsigned)g_time_state.last.rev);
+    }
+    SyncTime local;
+    if (!time_local(app_front, &local)) return;
+
+    // What the linked consoles of this group tell.
+    const SyncTime *others[SYNC_GROUP_MEMBERS_MAX];
+    const char *ids[SYNC_GROUP_MEMBERS_MAX];
+    size_t n = 0;
+    for (size_t i = 0; i < g_group.n_members; i++) {
+        if (g_group.members[i].state != SyncMember_Linked) continue;
+        const SyncGroupPeer *q = sync_group_peer(&g_peers, g_group.members[i].id);
+        const bool told = q && q->card && !strcmp(q->group.id, g_group.id) && q->group.time.set;
+        ALOG(BL_LOG_VERBOSE, "time", "console ..%s: %s (revision %u)", SYNC_GROUP_TAIL(g_group.members[i].id),
+             told ? "tells its play-time settings" : !q || !q->card ? "card not read yet" : "tells none (an older version, or it cannot read its own)",
+             (unsigned)(told ? q->group.time.rev : 0));
+        if (!told) continue;
+        ids[n] = q->id;
+        others[n++] = &q->group.time;
+    }
+    SyncTimePlan plan;
+    sync_time_plan(&local, &g_time_state, others, n, g_time_asked, &plan);
+    ALOG(BL_LOG_DEBUG, "time", "%s: this console at revision %u%s, %u linked console(s) telling theirs, revision %u to hold%s", sync_time_act_name(plan.act),
+         (unsigned)(g_time_state.known ? g_time_state.last.rev : 0), g_time_state.known ? "" : " (nothing told yet)", (unsigned)n, (unsigned)plan.set.rev,
+         plan.write ? ", to be written here" : "");
+    if (plan.act == SyncTimeAct_None) return;
+    const char *from = plan.act == SyncTimeAct_Take && plan.from >= 0 ? ids[plan.from] : "";
+    if (plan.write) {
+        if (app_front) {
+            // rules.json and the console are PlayGuard's while it is on screen.
+            ALOG(BL_LOG_DEBUG, "time", "PlayGuard is open: the group's settings (revision %u) are written once it leaves; the lower limit of the day holds meanwhile", (unsigned)plan.set.rev);
+            return;
+        }
+        if (!time_apply(&plan.set, &local, from)) return;
+        if (g_time_bed_refused) plan.set.bed = -1;
+    }
+    const uint32_t was = g_time_state.known ? g_time_state.last.rev : 0;
+    sync_time_done(&g_time_state, &plan);
+    time_state_save();
+    switch (plan.act) {
+    case SyncTimeAct_Take:
+        ALOG(BL_LOG_INFO, "time", "play-time settings taken from console ..%s: revision %u (was %u)%s", SYNC_GROUP_TAIL(from), (unsigned)plan.set.rev, (unsigned)was,
+             plan.write ? "" : ", already the same here");
+        break;
+    case SyncTimeAct_Merge:
+        ALOG(BL_LOG_WARN, "time", "linked consoles told different play-time settings at revision %u: the stricter of each is the group's, revision %u%s", (unsigned)was,
+             (unsigned)plan.set.rev, plan.write ? ", written here" : "");
+        break;
+    default:
+        ALOG(BL_LOG_INFO, "time", "%s: revision %u (was %u), the linked consoles take it", g_time_asked ? "this console asked for the link, its play-time settings are the group's"
+                                                                                                  : "this console's play-time settings are told to the group",
+             (unsigned)plan.set.rev, (unsigned)was);
+        break;
+    }
+    g_time_asked = false;
+    g_common_news = true;          // the day's limit may have moved
+    g_group_view_dirty = true;     // PlayGuard's view tells the revision
+    if (g_engine_on) sync_engine_group_changed(&g_engine);   // the card carries them
+}
+
 // PlayGuard is on screen: the rules are its own to apply, and the agent writes
 // no limit. The group's common time is still worked out, published and written
 // to sync/common.json at the same pace, so that PlayGuard's screen and Home
@@ -3391,7 +3839,7 @@ static void common_front_tick(uint64_t now)
          !r.valid ? "absent or unreadable" : r.active ? "on" : "off");
     const bool applied = g_common.apply;
     const uint16_t limit = g_common.limit_min;
-    common_tick(now, date, own_ok, in.spent_s, r.valid && r.active, NULL);
+    common_tick(now, date, in.weekday, own_ok, in.spent_s, &r, NULL);
     if (g_common.apply && (!applied || g_common.limit_min != limit))
         ALOG(BL_LOG_DEBUG, "common", "PlayGuard is open: %u min told, the console's limit is written once it leaves", (unsigned)g_common.limit_min);
 }
@@ -3416,8 +3864,9 @@ static void rules_tick(uint64_t now, bool app_front)
              g_rules.valid && !g_rules.active ? ", rules off" : "");
         // The common time is still told (Home Assistant, PlayGuard), without this console's own count.
         char today[11];
-        today_text(today, NULL);
-        common_tick(now, today, false, 0, false, NULL);
+        int weekday = -1;
+        today_text(today, &weekday);
+        common_tick(now, today, weekday, false, 0, &g_rules, NULL);
         return;
     }
     ALOG(BL_LOG_VERBOSE, "rules", "tick: weekly budget %d min, breaks %s, rules %s", (int)g_rules.week_budget_min,
@@ -3438,7 +3887,7 @@ static void rules_tick(uint64_t now, bool app_front)
     char date[11];
     SyncRulesInput in;
     rules_input(now, &pt, &sample, date, &in);
-    common_tick(now, date, in.spent_ok && !sync_rules_spent_of_yesterday(&in), in.spent_s, g_rules.active, &in);
+    common_tick(now, date, in.weekday, in.spent_ok && !sync_rules_spent_of_yesterday(&in), in.spent_s, &g_rules, &in);
     uint16_t effective[7];
     sync_rules_effective(&g_rules, &in, &g_breaks, effective);
     {   // What the state tells of the week: played and left, once the budget is worked out.
@@ -3523,7 +3972,10 @@ static void rules_tick(uint64_t now, bool app_front)
 
 static void reload(bool force)
 {
-    if (force) g_group_at = 0;   // PlayGuard saved: group.json is read at the next turn, not at the next minute
+    if (force) {   // PlayGuard saved: group.json and the play-time settings are read at the next turn, not at the next minute
+        g_group_at = 0;
+        g_time_news = true;
+    }
     if (!s_sd_mounted) {   // not there at boot: tried again here
         if (!wait_for_sd(1)) return;
         make_dirs();
@@ -4076,6 +4528,7 @@ int agent_run(void)
             rules_tick(now, front);
             group_tick(now, front);   // the list is read without a broker too
             ga_tick(now, false);      // what waited is put away without one too
+            time_tick(now, front);
             publish_status();
             phase("waiting (link off)");
             svcSleepThread(1000000000ULL);
@@ -4108,6 +4561,7 @@ int agent_run(void)
         phase("the linked consoles");
         group_tick(now, front);
         ga_tick(now, sync_engine_online(&g_engine));
+        time_tick(now, front);
         phase(PHASE_LINK);
         const int sleep_ms = sync_engine_step(&g_engine, 500);
         g_link_up = sync_engine_online(&g_engine);

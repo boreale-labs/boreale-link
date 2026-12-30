@@ -90,6 +90,10 @@ bool sync_rules_set_breaks(const char *text, size_t len, const SyncBreaks *b, ch
 // *Weekly limit* also sets; `week_first_day` and the nominal week stay as written.
 bool sync_rules_set_week_budget(const char *text, size_t len, uint16_t budget_min, char *out, size_t cap, size_t *n);
 
+// The same for `week_first_day` (0 = Sunday .. 6): the group's, when the linked
+// consoles keep their play-time settings the same (sync_time.h).
+bool sync_rules_set_week_first_day(const char *text, size_t len, int first_day, char *out, size_t cap, size_t *n);
+
 // The same for the week the parent set (`nominal`, Sunday first,
 // SYNC_RULES_NOLIMIT for none) and whether the rules apply (`active`): for a
 // limit given while they do (an order from Home Assistant), which else would

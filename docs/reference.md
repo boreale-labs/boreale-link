@@ -38,7 +38,8 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `modules/playguard/sync/sync_week.{h,c}` | The weekly play budget's rule: local dates, the day ledger (`week_ledger.txt`, `schema` 1) and the week to hold from the budget, what was played and the days to come. Pure, host-tested (`tests/week`); used by `sync_rules`. |
 | `modules/playguard/sync/sync_group.{h,c}` | The consoles linked to this one, on the same broker: `nand/<system>/group.json` (`schema` 1, PlayGuard's list of members, a newer one read as absent and never written over, unknown keys and members kept), the console's card on `<base>/playguard/group`, the link asked for and confirmed on both consoles, the other consoles as their cards, state and availability tell them, and `sync/group_view.json` for PlayGuard. Pure, host-tested (`tests/group`, and `tests/engine` for the topics). See [The linked consoles](#the-linked-consoles). |
 | `modules/playguard/sync/sync_group_activity.{h,c}` | The play time the linked consoles give each other: the other console's finished days, today's activity and names read from the broker, its older days asked for (`<base>/playguard/<other>/want`, retained) and answered from PlayGuard's dated history a day a message (`…/days`), as far back as PlayGuard chose in `group_history.json` (a date, everything, or nothing), kept apart in `nand/<system>/sync/peers/<console>/` (`activity-daily` year files and an index, `schema` 1) and erased on unlinking. Host-tested (`tests/group_activity`). See [The play time of the linked consoles](#the-play-time-of-the-linked-consoles). |
-| `modules/playguard/sync/sync_common.{h,c}` | The play time a group shares in a day: what the quota leaves this console (the others' play time, the offline buffer of a console away, a console alone), handed to the local rules as today's ceiling; the document on `<base>/playguard/common` and in `sync/common.json`, the agent's record `sync/common_state.txt`. See [The time the group shares](#the-time-the-group-shares). |
+| `modules/playguard/sync/sync_time.{h,c}` | The play-time settings linked consoles keep the same (the limit of each day, the weekly limit, the breaks, the bedtime): what a console tells in its card under `time`, with a revision; the last change is taken by all, the asker's at the link, the stricter of each on two changes made at once; the record `sync/time_state.json`. Pure, host-tested (`tests/time`). See [The play-time settings of a group](#the-play-time-settings-of-a-group). |
+| `modules/playguard/sync/sync_common.{h,c}` | The play time a group shares in a day: what the day's limit, the same on every linked console, leaves this console (the others' play time, the offline buffer of a console away, a console alone), handed to the local rules as today's ceiling; the document on `<base>/playguard/common` and in `sync/common.json`, the agent's record `sync/common_state.txt`. See [The time the group shares](#the-time-the-group-shares). |
 | `modules/playguard/sync/sync_owners.{h,c}` | `nand/<system>/homebrew_owners.json` (`schema` 1, a newer one read as absent), PlayGuard's file of which account plays each homebrew, read by the agent to add their time to that account's (`util/playlog.h`, `playlog_owner_days`: never a launch in which the console opened an account). Never written. Pure, host-tested (`tests/owners`). |
 | `modules/playguard/` | PlayGuard's module of the agent, and the C service layer PlayGuard's app shares with it: `core/` (parental controls, play time and log, recovery marker), `sync/` (the remote link's documents, orders and discovery), `util/` (the play log). Not part of the library: only an app that carries PlayGuard's module builds it. |
 
@@ -302,17 +303,16 @@ same documents.
 the parental PIN:
 
 ```json
-{"schema":1,"id":"7f3a9c21","rev":4,"quota_min":120,"offline_cap_min":15,
+{"schema":1,"id":"7f3a9c21","rev":4,"offline_cap_min":15,
  "sync":["limits"],"members":[{"id":"1a2b3c4d","state":"linked"}]}
 ```
 
 | Key | Meaning |
 |---|---|
 | `id` | The group's id, 1 to 16 of `[0-9a-z_-]`, made by the console that asked first. |
-| `rev` | The revision of the group's own settings (`quota_min`, `offline_cap_min`, `reserved_min`, `extra_min` and `extra_date`, `sync`). The highest among the linked members is taken by the others; equal revisions change nothing. |
-| `quota_min` | The play time the group shares in a day, 1 to 1440 minutes; 0 or absent: none. |
-| `offline_cap_min` | The **offline buffer**, 0 to 1440 minutes: what a console that lost the others may still play of the quota, set aside for it on the others meanwhile. Absent: 15 (`null` on the card). |
-| `reserved_min` | The part of the quota kept for a console that never comes online and has its own fixed limit, 0 to 1440 minutes; 0 or absent: none. |
+| `rev` | The revision of the group's own settings (`offline_cap_min`, `reserved_min`, `extra_min` and `extra_date`, `sync`). The highest among the linked members is taken by the others; equal revisions change nothing. |
+| `offline_cap_min` | The **offline buffer**, 0 to 1440 minutes: what a console that lost the others may still play of the day's limit, set aside for it on the others meanwhile. Absent: 15 (`null` on the card). |
+| `reserved_min` | The part of the day's limit kept for a console that never comes online and has its own fixed limit, 0 to 1440 minutes; 0 or absent: none. |
 | `extra_min`, `extra_date` | **Extra time for the whole group** on one day: 1 to 1440 minutes and the day (`YYYY-MM-DD`, as the console that gave it tells it). That day the group shares that much more, counted once whichever console plays it. Absent, or of another day: none (`0` and `null` on the card). |
 | `sync` | The categories of settings kept the same, as words (`[a-z0-9_-]`, `all` for every one); at most 12, carried as written, known or not. |
 | `members` | The **other** consoles, by console id, each `asked`, `linked` or `left`. At most 7. |
@@ -320,12 +320,15 @@ the parental PIN:
 The file follows the `schema` rule: absent or unreadable is "no group", a
 newer schema is "no group" and is never written over, a key or a member this
 version does not know is skipped and kept as written when the agent rewrites
-the file. It is rewritten to 2048 bytes at most: what grows with the household
+the file. One exception: a `quota_min` key, which builds before the first
+release wrote (the group then had a daily amount of its own), is dropped when
+the file is rewritten; that goes with the release after 0.4.0. It is rewritten to 2048 bytes at most: what grows with the household
 (a table of people, an activity) belongs in a file of its own.
 
 **The card.** The agent publishes the list, retained, on
 `<base>/playguard/group`, with the console's `name` and `model` (the ones of
-the `system` document). It is published without a group too (`"id":null`, no
+the `system` document) and, for a console in a group, its play-time settings
+under `time` (below; `null` when it tells none). It is published without a group too (`"id":null`, no
 member): that is how the consoles that can be linked are listed, and how a
 console that was left learns it. It is at most a few hundred bytes, far below
 what a console receives in one packet (8192 bytes; 4096 before the linked
@@ -374,14 +377,16 @@ id, never the id.
 when it changes; removed when there is no group and no other console):
 
 ```json
-{"schema":1,"console":"0a0a0a0a","id":"7f3a9c21","rev":4,"quota_min":120,"sync":["limits"],"active":true,
- "consoles":[{"id":"1a2b3c4d","name":"Bedroom","model":"switch2","status":"linked","online":true,"group":"7f3a9c21","quota_min":120}]}
+{"schema":1,"console":"0a0a0a0a","id":"7f3a9c21","rev":4,"sync":["limits"],"time":{"rev":7,"days":[60,60,60,60,60,120,120],"week_budget_min":0,"week_first_day":1,"breaks":null,"bedtime":{"on":false}},"active":true,
+ "consoles":[{"id":"1a2b3c4d","name":"Bedroom","model":"switch2","status":"linked","online":true,"group":"7f3a9c21","time_rev":7}]}
 ```
 
 `status` is `seen` (on the broker, nothing between the two), `request` (it
 asks, this console has not answered), `waiting` (this console asked),
-`linked` or `left`; `group` and `quota_min` are the other console's own, what
-a request would have this console join; `online` is only known for a linked
+`linked` or `left`; `group` is the other console's own, what a request would
+have this console join; `time` is what this console tells of its play-time
+settings and `time_rev` the revision the other console tells of its own
+(`null`: none): equal revisions on linked consoles mean the same settings; `online` is only known for a linked
 console.
 
 **For a consumer.** An application that only links the engine needs nothing
@@ -393,7 +398,7 @@ more kinds of document (`SyncPeerDoc_Activity`, `_Day`, `_Names`, `_Want`,
 callbacks, `group` (this console's card), `peer` (what another console
 published) and `common` (the common time, below); each may be NULL, and
 nothing is then published or subscribed to. PlayGuard sets the group's
-settings with `sync_group_set_quota`, `sync_group_set_offline_cap` and
+settings with `sync_group_set_offline_cap` and
 `sync_group_set_reserved`, and gives the group extra time with
 `sync_group_add_extra` (each a new revision), then `sync_group_rewrite`.
 The card and the view carry `extra_min` and `extra_date` beside the other
@@ -408,8 +413,7 @@ on `<base>/playguard/event` like every order):
 
 | Entity | Payload | What it does |
 |---|---|---|
-| `group_quota` | minutes, 0 to 1440 | The play time the group shares in a day; 0 takes the common limit off. A setting: it may stay retained. |
-| `group_offline_cap` | minutes, 0 to 1440 | The offline buffer. A setting too. |
+| `group_offline_cap` | minutes, 0 to 1440 | The offline buffer. A setting: it may stay retained. |
 | `group_add_bonus_time` | minutes, 5 to 180 | Extra time for the whole group today, added to what the day already has (1440 at most). A one-shot: a retained one expires like a console's own extra time. |
 | `group_add_bonus_time_15`, `_30`, `_60` | `PRESS` | The same, the amount in the name. |
 
@@ -444,26 +448,91 @@ refusals:
 |---|---|
 | `no_group` | The console is linked to none (no `group.json`, a request not answered, a member that left). An order never makes, joins or leaves a group: there is no order for the members. |
 | `unsupported` | `group.json` is of a newer schema: not this version's to write. |
-| `no_common_limit` | Extra time for a group that has no quota. |
+| `no_common_limit` | Extra time for a group that shares no time today (no limit that day, or rules that are off). |
 | `clock_unknown` | Extra time, and the console cannot tell the day it would be for. |
 | `out_of_range` | The day's extra time is already at its most. |
 
 Nothing an order refuses is written, so nobody's limit moves on what is not
-known. The native discovery offers `group_quota`, `group_offline_cap` (numbers
+known. The native discovery offers `group_offline_cap` (a number
 over the `common` document) and the three buttons, disabled by default.
+
+There is no order for what the group shares in a day: it is the day's limit,
+and a limit order (`limit_uniform`, `limits_week`, `limit_<day>`, the weekly
+limit, the breaks, the bedtime) sent to **one** linked console is the whole
+group's, as below.
+
+### The play-time settings of a group
+
+Linked consoles keep **the same play-time settings**: every setting of
+PlayGuard's time screen, changed on any of them, becomes the group's. There
+is nothing to turn on: it holds as soon as a link is confirmed, and stops
+when the console is unlinked (each console keeps what it then has).
+
+| Setting | Where it lives | Told as |
+|---|---|---|
+| The limit of each day | `rules.json` `nominal` (the parent's week) | `days`, 7 values Sunday first, 1440: none |
+| The weekly limit and the first day of the week | `rules.json` `week_budget_min`, `week_first_day` | the same keys |
+| The breaks | `rules.json` `breaks` | `breaks`: `{"interval":30,"pause":5}`, `null` none |
+| The bedtime | the console's parental control | `bedtime`: `{"on":true,"start":1260,"end":420}` (minutes of the day), `{"on":false}`, `null` when the console cannot tell it |
+
+Each console tells them in its card (`sync_time`, pure):
+
+```json
+"time":{"rev":7,"days":[60,60,60,60,60,120,120],"week_budget_min":0,"week_first_day":1,
+        "breaks":{"interval":30,"pause":5},"bedtime":{"on":true,"start":1260,"end":420}}
+```
+
+- **The last change applies to all.** A change on a console (in PlayGuard, by
+  an order, by the weekly reset of nothing: only what a parent sets) is told
+  as a revision above every one this console has seen. A linked console that
+  tells a higher revision is followed, whole. No clock is compared.
+- **At the link, the console that asked gives its settings** to the one that
+  accepted.
+- **Two changes made at once** (the same revision, different settings): each
+  console takes the stricter of each setting (the lower limit, the lower
+  weekly limit, breaks rather than none and the more frequent ones, a bedtime
+  rather than none, the earlier one) as a new revision, the same on both, so
+  they agree without the parent.
+- What a console cannot tell or hold is skipped, never guessed: a bedtime
+  that differs from day to day is left to that console (`"bedtime":null`).
+
+The agent applies what it takes like a parent's order: `rules.json` is
+rewritten with every other key kept (`sync_rules_set_week`,
+`sync_rules_set_week_first_day`, the breaks and the weekly limit), the
+console's week and bedtime are written, and PlayGuard's history gets
+`group_limits` / `group_bedtime` with source `group` and the id of the console
+it came from. A linked console that has no `rules.json` gets one, made from
+the week its console holds (`{"schema":1,"active":true,"nominal":[…]}`), and
+rules that were off are turned on: the group's time is held by them. A
+`rules.json` that cannot be read, or of a newer schema, is left alone (a
+warning in the journal) and that console tells nothing.
+
+While PlayGuard is on screen nothing is written under it: a change saved
+there is told at once, the group's are taken when it leaves, and the lower
+limit of the day applies meanwhile (below). The record,
+`sd:/config/playguard/nand/<system>/sync/time_state.json`
+(`{"schema":1,"time":{…}}`: the revision and the settings last told), keeps
+the revision across a restart; it follows the `schema` rule and is removed
+when the console is linked to none.
+
+**Known limits.** A limit changed in the console's own settings, or from
+Nintendo's app, is not seen as a change: the rules put the group's back. The
+alarm mode of the bedtime and a bedtime per day are not carried.
 
 ### The time the group shares
 
 `sync_common` works out, on each console and for that console only, what the
-group's `quota_min` leaves it today:
+day's limit, which is the group's, leaves it today:
 
 ```
 this console's limit today = quota - what the other consoles count for
                              (never below 0, never above the quota)
 ```
 
-where the quota is `quota_min` plus the group's extra time of today
-(`extra_min` when `extra_date` is this console's day), a day at most.
+where the quota is today's limit of the parent's week (`rules.json`
+`nominal`, the same on every linked console) plus the group's extra time of
+today (`extra_min` when `extra_date` is this console's day), a day at most. A
+day without a limit shares nothing: each console plays as it would alone.
 
 The agent does it with the local rules (`rules_tick`, every minute, and within
 5 seconds of a linked console telling something new) and hands the result to
@@ -498,7 +567,7 @@ What another console counts for:
 | offline, or never heard of, for 2 minutes or more | what it last told of today **plus the offline buffer** | `away` |
 
 plus `reserved_min`. The buffer is the time the lost console may still play
-alone; setting it aside on the others keeps the group at or below its quota.
+alone; setting it aside on the others keeps the group at or below the day's limit.
 It returns to the group as soon as that console is seen again. A console
 cannot tell a sleeping console from one taken off the network: both cost the
 others the buffer while they are away (set it to 0 to give that up: a console
@@ -514,15 +583,18 @@ restarting the console does not give the buffer again, nor does a link that
 comes back for a few seconds. A new day alone starts from the buffer.
 
 **Nobody is locked out by what is not known.** A day that cannot be told, a
-group without a quota, the 15 seconds after the link comes up (the retained
+day without a limit, the 15 seconds after the link comes up (the retained
 documents are on their way) and rules that are off lower nothing. Unlinking,
 on the console itself, ends the rule at once and puts the parent's limit
 back; the record and the document are removed.
 
-**Two consoles at the same revision with different settings** (both changed
-at once): the stricter applies on each (the lower quota, the lower buffer, the
-higher reserve, the lower extra time) and the document says `"conflict":true`, until the parent
-saves the group again (a new revision, which every console takes).
+**Different settings on two linked consoles**: the stricter applies on each
+and the document says `"conflict":true`. That is the lower day's limit for
+the minute or so a console needs to take the group's (or while PlayGuard is
+open on it), and, for the group's own settings changed on both at once (the
+same revision), the lower buffer, the higher reserve, the lower extra time,
+until the parent saves the group again (a new revision, which every console
+takes).
 
 **The document.** The agent publishes what it worked out, retained, on
 `<base>/playguard/common`, and writes the same text for PlayGuard to
@@ -539,9 +611,10 @@ says `"active":false`; it leaves the broker with PlayGuard's module):
 
 | Key | Meaning |
 |---|---|
-| `status` | `off` (no linked console, or no quota), `waiting` (not known yet: the last limit known today stays, else none), `ok`, `degraded` (a member is away or told nothing of today: the common time may be off), `isolated` (this console lost the broker; it can only say so once back, the other consoles say `degraded` meanwhile). |
-| `quota_min`, `offline_cap_min`, `reserved_min` | The settings in effect (the stricter ones on a `conflict`). |
-| `extra_min` | The group's extra time today (0: none; the lower one on a `conflict`). `limit_min` and `left_min` count it; `quota_min` stays the setting. |
+| `status` | `off` (no linked console, or no limit today), `waiting` (not known yet: the last limit known today stays, else none), `ok`, `degraded` (a member is away or told nothing of today: the common time may be off), `isolated` (this console lost the broker; it can only say so once back, the other consoles say `degraded` meanwhile). |
+| `quota_min` | What the group shares today before any extra time: **the day's limit** (the lower one on a `conflict`). The key keeps its name; it is no longer a setting of its own. |
+| `offline_cap_min`, `reserved_min` | The group's settings in effect (the stricter ones on a `conflict`). |
+| `extra_min` | The group's extra time today (0: none; the lower one on a `conflict`). `limit_min` and `left_min` count it; `quota_min` stays the day's limit. |
 | `applied`, `limit_min` | Whether the rules hold this console to `limit_min` today (before any extra time). |
 | `own_min`, `others_min`, `played_min`, `left_min` | Played here, counted elsewhere, their sum, and what this console may still play of the common time. `null` when not known. |
 | `members` | The linked consoles: `online` (`null` not known), `how`, `used_min` (what it told of today, `null` nothing), `buffer_min` set aside, `counted_min`. |
@@ -550,7 +623,7 @@ Home Assistant learns that a console left the group from the others'
 documents (`status` `degraded`, the member `away` with its buffer) and from
 that console's `availability`.
 
-**Known limits.** Two consoles played at the same time use the quota twice as
+**Known limits.** Two consoles played at the same time use the day's limit twice as
 fast, and each learns the other's minutes with its state (a minute or so). A
 linked console whose counter has not gone back to zero just after its
 midnight is counted for a moment with yesterday's time. A console's own

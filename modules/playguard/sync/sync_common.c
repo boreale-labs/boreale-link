@@ -110,11 +110,15 @@ static uint16_t clamp_limit(int32_t quota, int32_t others)
     return (uint16_t)(v < 0 ? 0 : v > quota ? quota : v);
 }
 
-// The settings in effect: this console's, made stricter by a linked member of
-// the same group at the same revision that says otherwise.
-static void settings(const SyncGroup *g, const SyncGroupPeers *p, const char *date, SyncCommonPlan *out)
+// The settings in effect: what the group shares today (the day's limit, the
+// agent gives it), and this console's group settings, made stricter by a
+// linked member of the same group at the same revision that says otherwise.
+static void settings(const SyncCommonInput *in, const char *date, SyncCommonPlan *out)
 {
-    out->quota_min = g->quota_min;
+    const SyncGroup *g = in->group;
+    const SyncGroupPeers *p = in->peers;
+    out->quota_min = in->limit_ok ? in->limit_min : 0;
+    out->conflict = in->limit_ok && in->limit_differs;
     out->extra_min = sync_group_extra(g, date);
     out->offline_cap_min = sync_group_offline_cap(g);
     out->reserved_min = g->reserved_min;
@@ -124,11 +128,8 @@ static void settings(const SyncGroup *g, const SyncGroupPeers *p, const char *da
         if (!q || !q->card || strcmp(q->group.id, g->id) || q->group.rev != g->rev) continue;
         const uint16_t cap = sync_group_offline_cap(&q->group);
         const uint16_t extra = sync_group_extra(&q->group, date);
-        if (q->group.quota_min == g->quota_min && cap == sync_group_offline_cap(g) && q->group.reserved_min == g->reserved_min &&
-            extra == sync_group_extra(g, date))
-            continue;
+        if (cap == sync_group_offline_cap(g) && q->group.reserved_min == g->reserved_min && extra == sync_group_extra(g, date)) continue;
         out->conflict = true;
-        if (q->group.quota_min && (!out->quota_min || q->group.quota_min < out->quota_min)) out->quota_min = q->group.quota_min;
         if (cap < out->offline_cap_min) out->offline_cap_min = cap;
         if (q->group.reserved_min > out->reserved_min) out->reserved_min = q->group.reserved_min;
         if (extra < out->extra_min) out->extra_min = extra;
@@ -176,11 +177,12 @@ bool sync_common_plan(const SyncCommonInput *in, SyncCommonState *st, SyncCommon
     const SyncCommonState was = *st;
     const SyncGroup *g = in->group;
     const bool dated = date_ok(in->date);
-    if (g && g->valid && sync_group_active(g)) settings(g, in->peers, dated ? in->date : NULL, out);
-    if (!g || !g->valid || !sync_group_active(g) || !out->quota_min) {
+    if (g && g->valid && sync_group_active(g)) settings(in, dated ? in->date : NULL, out);
+    if (!g || !g->valid || !sync_group_active(g) || !in->limit_ok) {
         // No common time: nothing to remember.
         out->status = SyncCommon_Off;
         out->extra_min = 0;
+        out->conflict = false;
         st->date[0] = '\0';
         st->others_min = st->lost_at_min = -1;
         return strcmp(was.date, st->date) || was.others_min != st->others_min || was.lost_at_min != st->lost_at_min;

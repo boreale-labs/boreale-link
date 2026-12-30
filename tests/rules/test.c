@@ -737,6 +737,29 @@ static void test_set_breaks(void)
     CHECK(!sync_rules_set_breaks(FILE_, sizeof(FILE_) - 1, &b, out, 40, &n));
 }
 
+// The same file with the first day of its week set: every other key kept.
+static void test_set_week_first_day(void)
+{
+    static const char FILE_[] = "{\"schema\":1,\"nominal\":[60,60,60,60,60,60,60],\"week_budget_min\":300,\"week_first_day\":0,\"future\":[1]}";
+    static const char BARE[] = "{\"schema\":1,\"nominal\":[60,60,60,60,60,60,60]}";
+    char out[SYNC_RULES_FILE_MAX];
+    size_t n = 0;
+    SyncRules r;
+    CHECK(sync_rules_set_week_first_day(FILE_, sizeof(FILE_) - 1, 1, out, sizeof(out), &n));
+    sync_rules_parse(&r, out, n);
+    CHECK(r.valid && r.week_first_day == 1 && r.week_budget_min == 300 && r.nominal[3] == 60);
+    CHECK(strstr(out, "\"future\":[1]") != NULL && strstr(out, "\"week_first_day\":0") == NULL);
+    // A file that had none gets it.
+    CHECK(sync_rules_set_week_first_day(BARE, sizeof(BARE) - 1, 6, out, sizeof(out), &n));
+    sync_rules_parse(&r, out, n);
+    CHECK(r.valid && r.week_first_day == 6 && r.nominal[0] == 60);
+    // Not a day, not a document, no room: nothing written.
+    CHECK(!sync_rules_set_week_first_day(FILE_, sizeof(FILE_) - 1, 7, out, sizeof(out), &n));
+    CHECK(!sync_rules_set_week_first_day(FILE_, sizeof(FILE_) - 1, -1, out, sizeof(out), &n));
+    CHECK(!sync_rules_set_week_first_day("", 0, 1, out, sizeof(out), &n));
+    CHECK(!sync_rules_set_week_first_day(FILE_, sizeof(FILE_) - 1, 1, out, 40, &n));
+}
+
 // The same file with its weekly budget set, or taken off: every other key kept.
 static void test_set_week_budget(void)
 {
@@ -920,6 +943,7 @@ int main(void)
     test_budget_through_the_plan();
     test_budget_without_date_or_clock();
     test_set_breaks();
+    test_set_week_first_day();
     test_set_week_budget();
     test_order_kept_by_the_rules();
     test_console_lock_not_lifted();

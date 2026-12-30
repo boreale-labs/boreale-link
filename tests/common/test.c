@@ -5,6 +5,7 @@
 // settings that differ at the same revision, and the document.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "check.h"
@@ -39,6 +40,11 @@ static void world(World *w, const char *settings, bool three)
     sync_common_state_clear(&w->st);
     w->in.group = &w->group;
     w->in.peers = &w->peers;
+    // The day's limit the group shares, as the agent gives it: written here as
+    // "quota_min" among the settings (it is rules.json's, not group.json's).
+    const char *q = strstr(settings, "\"quota_min\":");
+    w->in.limit_ok = q != NULL;
+    w->in.limit_min = q ? (uint16_t)atoi(q + 12) : 0;
     w->in.date = TODAY;
     w->in.spent_ok = true;
     w->in.link = true;
@@ -348,28 +354,41 @@ static void test_conflict(void)
     world(&w, "\"quota_min\":120,\"offline_cap_min\":20", false);
     online(&w, B, true, 2000);
     state(&w, B, TODAY, 10, 10, 10);
-    // B's card: the same group and revision, another quota, buffer and reserve.
-    const char *card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":90,\"offline_cap_min\":30,\"reserved_min\":10,"
+    // B's card: the same group and revision, another buffer and reserve.
+    const char *card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"offline_cap_min\":30,\"reserved_min\":10,"
                        "\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
     sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
     plan(&w);
-    CHECK(w.plan.conflict && w.plan.quota_min == 90 && w.plan.offline_cap_min == 20 && w.plan.reserved_min == 10);
-    CHECK(w.plan.others_min == 20 && w.plan.limit_min == 70);
+    CHECK(w.plan.conflict && w.plan.quota_min == 120 && w.plan.offline_cap_min == 20 && w.plan.reserved_min == 10);
+    CHECK(w.plan.others_min == 20 && w.plan.limit_min == 100);
 
     // A lower revision is no conflict: that console takes ours at its next look.
-    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":2,\"quota_min\":90,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":2,\"offline_cap_min\":30,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
     sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
     plan(&w);
     CHECK(!w.plan.conflict && w.plan.quota_min == 120 && w.plan.limit_min == 110);
 
-    // The same settings: none either. A quota only the other one has is a conflict, and holds.
-    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":120,\"offline_cap_min\":20,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    // The same settings: none either.
+    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"offline_cap_min\":20,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
     sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
     plan(&w);
     CHECK(!w.plan.conflict);
-    w.group.quota_min = 0;
+    // The day's limit told differently by a linked console (it has not taken
+    // the group's yet): the agent gives the lower one, the document says so.
+    w.in.limit_min = 90;
+    w.in.limit_differs = true;
     plan(&w);
-    CHECK(w.plan.conflict && w.plan.quota_min == 120 && w.plan.apply && w.plan.limit_min == 110);
+    CHECK(w.plan.conflict && w.plan.quota_min == 90 && w.plan.apply && w.plan.limit_min == 80);
+    // A day without a limit shares nothing, whatever the consoles tell.
+    w.in.limit_ok = false;
+    plan(&w);
+    CHECK(w.plan.status == SyncCommon_Off && !w.plan.conflict && !w.plan.apply);
+    // A limit of 0 minutes is one: nobody plays today.
+    w.in.limit_ok = true;
+    w.in.limit_min = 0;
+    w.in.limit_differs = false;
+    plan(&w);
+    CHECK(w.plan.status == SyncCommon_Ok && w.plan.apply && w.plan.limit_min == 0);
 }
 
 // ---- the group's extra time ----
