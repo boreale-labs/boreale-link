@@ -182,8 +182,6 @@ static Result gated_once(const SyncExecCtx *ctx, SyncOutcome *out, const Write *
 
 // ---- the "time's up" screen left up with a bedtime (PlayGuard#867) ----
 
-// How long the bedtime stays off: the wait seen to close the screen.
-#define SCREEN_WAIT_MS 5000u
 // A bedtime about to start is left alone.
 #define BEDTIME_MARGIN_MIN 2
 
@@ -255,12 +253,12 @@ bool sync_exec_restore_bedtime(const SyncExecCtx *ctx, SyncOutcome *out)
     return true;
 }
 
-void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out)
+bool sync_exec_bedtime_off(const SyncExecCtx *ctx, SyncOutcome *out)
 {
     const int wd = ctx->weekday;
-    if (!ctx->wait_ms || !ctx->bedtime || !ctx->save_bedtime || !ctx->local_min_ok || wd < 0 || wd > 6) {
-        BL_TRACE(BL_LOG_VERBOSE, "pctl", "time's up screen: nothing to do here (no wait, no record or no clock)");
-        return;
+    if (!ctx->bedtime || !ctx->save_bedtime || !ctx->local_min_ok || wd < 0 || wd > 6) {
+        BL_TRACE(BL_LOG_VERBOSE, "pctl", "time's up screen: nothing to do here (no record or no clock)");
+        return false;
     }
     PtState pt;
     pctl_play_timer_query(&pt);
@@ -268,7 +266,7 @@ void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out)
         in_bedtime(&pt, wd, ctx->local_min)) {
         BL_TRACE(BL_LOG_VERBOSE, "pctl", "time's up screen: left as it is (restricted %d, bedtime %d, minute %d)",
                  pt.restricted, pt.bed[wd].on, ctx->local_min);
-        return;
+        return false;
     }
     SyncBedtime *b = ctx->bedtime;
     b->off = true;
@@ -280,9 +278,9 @@ void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out)
     if (!ctx->save_bedtime(ctx->ctx, b)) {
         b->off = false;
         BL_TRACE(BL_LOG_WARN, "pctl", "time's up screen: the bedtime could not be recorded, left on");
-        return;
+        return false;
     }
-    BL_TRACE(BL_LOG_INFO, "pctl", "bedtime of day %d off for %u ms to close the time's up screen", wd, SCREEN_WAIT_MS);
+    BL_TRACE(BL_LOG_INFO, "pctl", "bedtime of day %d off for %u ms to close the time's up screen", wd, SYNC_SCREEN_WAIT_MS);
     Write w;
     memset(&w, 0, sizeof(w));
     w.kind = W_BEDTIME;
@@ -294,12 +292,29 @@ void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out)
     SyncOutcome off;
     sync_outcome_init(&off);
     const Result rc = gated_once(ctx, &off, &w, NULL, NULL);
-    if (R_SUCCEEDED(rc)) ctx->wait_ms(ctx->ctx, SCREEN_WAIT_MS);
-    else BL_TRACE(BL_LOG_WARN, "pctl", "time's up screen: the bedtime was not turned off, rc 0x%x", (unsigned)rc);
+    out->relock_failed = off.relock_failed;
+    if (R_SUCCEEDED(rc)) return true;
+    BL_TRACE(BL_LOG_WARN, "pctl", "time's up screen: the bedtime was not turned off, rc 0x%x", (unsigned)rc);
     SyncOutcome back;
     sync_exec_restore_bedtime(ctx, &back);
     // Unlocked still only when the last lock failed.
     out->relock_failed = back.relock_failed || (off.relock_failed && !back.applied);
+    return false;
+}
+
+void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out)
+{
+    if (!ctx->wait_ms) {
+        BL_TRACE(BL_LOG_VERBOSE, "pctl", "time's up screen: nothing to do here (no wait)");
+        return;
+    }
+    const bool unlocked_still = out->relock_failed;
+    if (!sync_exec_bedtime_off(ctx, out)) return;
+    const bool off_unlocked = out->relock_failed;
+    ctx->wait_ms(ctx->ctx, SYNC_SCREEN_WAIT_MS);
+    SyncOutcome back;
+    sync_exec_restore_bedtime(ctx, &back);
+    out->relock_failed = unlocked_still || back.relock_failed || (off_unlocked && !back.applied);
 }
 
 // A limit write; the screen is closed when the write lifted the restriction.

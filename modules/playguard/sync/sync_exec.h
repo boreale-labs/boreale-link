@@ -170,6 +170,16 @@ void sync_exec_resume_timer(void);
 // each of the two writes; `out` gets relock_failed.
 void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out);
 
+// How long the bedtime stays off: the wait seen to close the screen.
+#define SYNC_SCREEN_WAIT_MS 5000u
+
+// The first half of sync_exec_close_screen, for a host that cannot block while
+// it waits (PlayGuard's screen): same conditions (wait_ms not needed), records
+// the bedtime and turns it off. True when it is off: call
+// sync_exec_restore_bedtime() SYNC_SCREEN_WAIT_MS later. False: nothing left to
+// do (the record stays only if the bedtime could not be set again).
+bool sync_exec_bedtime_off(const SyncExecCtx *ctx, SyncOutcome *out);
+
 // Sets the recorded bedtime again, after a restart, a crash or a write that
 // did not go through: call it at start and, while bedtime->off, now and
 // then. Reads the console back before dropping the record; a bedtime already

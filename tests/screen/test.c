@@ -194,6 +194,23 @@ static void test_left_alone(void)
     CHECK(M.bed_writes == 0 && !bedtime.off);
 }
 
+// A host that cannot block: off now, set again later.
+static void test_in_two_halves(void)
+{
+    reset();
+    M.restricted = false;
+    SyncExecCtx ctx = context(600);
+    ctx.wait_ms = NULL;
+    SyncOutcome out;
+    sync_outcome_init(&out);
+    CHECK(sync_exec_bedtime_off(&ctx, &out) && !out.relock_failed);
+    CHECK(!M.bed[TODAY].on && M.saved.off && bedtime.off && M.waits == 0 && !M.unlocked);
+    CHECK(sync_exec_restore_bedtime(&ctx, &out) && bedtime_as_before() && !M.saved.off && M.bed_writes == 2);
+    // Nothing to turn off within the bedtime's hours.
+    ctx.local_min = 22 * 60;
+    CHECK(!sync_exec_bedtime_off(&ctx, &out) && M.bed_writes == 2);
+}
+
 // The second write does not go through, then the process stops.
 static void test_set_again_later(void)
 {
@@ -254,6 +271,7 @@ int main(void)
 {
     test_closed();
     test_left_alone();
+    test_in_two_halves();
     test_set_again_later();
     test_newer_bedtime_kept();
     test_file();
