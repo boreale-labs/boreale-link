@@ -756,6 +756,42 @@ static void test_takes_bonus(void)
     CHECK(!sync_group_takes_bonus(&g, 60, false, false));
 }
 
+// The fullest card there can be (eight consoles, every category, a bedtime for
+// each day) is still read whole: the tokens a card is cut into hold it.
+static void test_full_card(void)
+{
+    SyncGroup g;
+    char text[1024] = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":9,\"offline_cap_min\":10,\"reserved_min\":5,\"extra_min\":30,\"extra_date\":\"2026-12-30\","
+                      "\"sync\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"j\",\"k\",\"l\"],\"members\":[";
+    for (int i = 1; i <= SYNC_GROUP_MEMBERS_MAX; i++)
+        snprintf(text + strlen(text), sizeof(text) - strlen(text), "%s{\"id\":\"bbbb000%d\",\"state\":\"linked\"}", i > 1 ? "," : "", i);
+    strcat(text, "]}");
+    sync_group_parse(&g, text, strlen(text));
+    CHECK(g.valid && g.n_members == SYNC_GROUP_MEMBERS_MAX && g.n_sync == SYNC_GROUP_SYNC_MAX);
+    SyncTime t;
+    sync_time_clear(&t);
+    t.set = true;
+    t.rev = 4;
+    t.breaks = true;
+    t.break_interval_min = 30;
+    t.break_pause_min = 5;
+    uint16_t start[7], end[7];
+    for (int d = 0; d < 7; d++) {
+        t.days[d] = 1000;
+        start[d] = (uint16_t)(1200 + d);
+        end[d] = 420;
+    }
+    sync_time_set_bed_days(&t, 0x7F, start, end);
+    t.warn_only = 1;
+    t.alarm_off = 0;
+    char card[SYNC_GROUP_FILE_MAX];
+    const size_t n = sync_group_card_build(&g, "A console with a long name, as long as a name is", "switch2", &t, card, sizeof(card));
+    CHECK(n);
+    SyncGroup back;
+    sync_group_parse(&back, card, n);
+    CHECK(back.valid && back.n_members == SYNC_GROUP_MEMBERS_MAX && back.time.set && back.time.alarm_off == 0 && sync_time_same(&back.time, &t));
+}
+
 int main(void)
 {
     test_parse();
@@ -774,5 +810,6 @@ int main(void)
     test_card_and_view();
     test_buffer_and_reserved();
     test_takes_bonus();
+    test_full_card();
     return CHECK_DONE("group: linked consoles");
 }
