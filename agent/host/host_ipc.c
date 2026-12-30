@@ -11,6 +11,9 @@
 //   relay shutdown | relay resume            a manager asks the agent to leave / come back
 //   pg open <version> | pg close | pg foreground <0|1>   PlayGuard's pg:agent session
 //   pg reload                                PlayGuard saved its files (ReloadConfig)
+//   pg confirms                             PlayGuard says it can confirm orders for the group
+//   pg order                                 PlayGuard takes the next order: `OK order <id> <entity> <kind> <minutes>` or `OK order none`
+//   pg answer <id> <yes|no>                  the parent's answer to it
 //   console <command…>                       the made-up console (fake_console.c)
 //   crash                                    exit at once, the last will not sent
 //
@@ -178,6 +181,45 @@ static void pg_reload(void)
     say(rc ? "ERR pg reload (rc 0x%x)" : "OK pg reload", (unsigned)rc);
 }
 
+static void pg_confirms(void)
+{
+    const uint8_t v = 1;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &v; c.in_len = 1;
+    const uint32_t rc = call_pg(AgentCmd_ConfirmsGroup, &c);
+    say(rc ? "ERR pg confirms (rc 0x%x)" : "OK pg confirms", (unsigned)rc);
+}
+
+static void pg_order(void)
+{
+    AgentOrder o;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf_out = &o; c.buf_out_cap = sizeof(o);
+    const uint32_t rc = call_pg(AgentCmd_PopOrder, &c);
+    if (rc) { say("ERR pg order (rc 0x%x)", (unsigned)rc); return; }
+    if (!o.id) { say("OK order none"); return; }
+    const char *kind = o.intent.kind == SyncIntent_GroupBonusTime    ? "group_bonus"
+                       : o.intent.kind == SyncIntent_GroupOfflineCap ? "group_cap"
+                                                                     : "other";
+    say("OK order %u %s %s %u", (unsigned)o.id, o.entity, kind, (unsigned)o.intent.minutes);
+}
+
+static void pg_answer(unsigned id, bool yes)
+{
+    AgentResult r;
+    memset(&r, 0, sizeof(r));
+    r.id = id;
+    r.applied = yes;
+    r.reason = yes ? SyncReason_None : SyncReason_NotConfirmed;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &r; c.in_len = sizeof(r);
+    const uint32_t rc = call_pg(AgentCmd_OrderResult, &c);
+    say(rc ? "ERR pg answer (rc 0x%x)" : "OK pg answer", (unsigned)rc);
+}
+
 static void pg_close(void)
 {
     pthread_mutex_lock(&g_lock);
@@ -236,6 +278,12 @@ static void command(char *line)
         relay_control(BlRelayCmd_Resume, "resume");
     } else if (sscanf(line, "pg open %23s", a) == 1) {
         pg_open(a);
+    } else if (!strcmp(line, "pg confirms")) {
+        pg_confirms();
+    } else if (!strcmp(line, "pg order")) {
+        pg_order();
+    } else if (sscanf(line, "pg answer %d %39s", &at, b) == 2) {
+        pg_answer((unsigned)at, !strcmp(b, "yes"));
     } else if (!strcmp(line, "pg reload")) {
         pg_reload();
     } else if (!strcmp(line, "pg close")) {

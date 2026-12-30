@@ -53,6 +53,9 @@ broker sends it).
 | `relay shutdown`, `relay resume` | a manager asks the agent to leave the broker, or to come back |
 | `pg open <version>`, `pg foreground <0\|1>`, `pg close` | PlayGuard's `pg:agent` session |
 | `pg reload` | PlayGuard saved its files and says so (`ReloadConfig`) |
+| `pg confirms` | PlayGuard says it can confirm orders for the group (`ConfirmsGroup`) |
+| `pg order` | takes the next order (`PopOrder`): `OK order <id> <entity> <kind> <minutes>`, or `OK order none` |
+| `pg answer <id> <yes\|no>` | the parent's answer (`OrderResult`) |
 | `console <command>` | the made-up console, below |
 | `crash` | exits at once: the broker sends the last will |
 

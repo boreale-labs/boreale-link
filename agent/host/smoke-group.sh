@@ -276,7 +276,7 @@ check "console B starts again" "$WORK/b.out" '^READY$'
 check "B is back, linked" "$NAND_A/sync/group_view.json" "\"id\":\"$B\",.*\"status\":\"linked\",\"online\":true" 30
 
 check "B's buffer returns to the group" "$WORK/a/sdmc:/config/boreale/agent.log" "is back: its buffer returns to the group" 90
-if wait_for "$WORK/topics" "$CA.*\"status\":\"ok\",.*\"limit_min\":55,\"own_min\":35,\"others_min\":35" 30 && tac "$WORK/topics" | grep -m1 -E "$CA" | grep -q '"status":"ok"'; then
+if wait_for "$WORK/topics" "$CA.*\"status\":\"ok\",.*\"limit_min\":55,\"own_min\":35,\"others_min\":35" 30 && grep -m1 -E "$CA" <(tac "$WORK/topics") | grep -q '"status":"ok"'; then
     echo "ok   A's common time is whole again (B says 35 min after its restart)"
 else
     echo "FAIL A's common time did not come back"; FAILED=1
@@ -372,6 +372,82 @@ check "B takes it" "$WORK/b/sdmc:/config/boreale/agent.log" "when the time is up
 order "$A" play_timer_alarm OFF
 check "B's alarm follows A's" "$WORK/b/sdmc:/config/boreale/agent.log" "the group's \"time's up\" alarm written: off" 90
 
+# A set to "ask on the console": an order for the group waits, is shown by a
+# PlayGuard that can confirm it, and once confirmed there counts for both.
+# pg <line>: one line to A's PlayGuard. taken: the order it is shown next.
+pg() { printf '%s\n' "$1" >&3; sleep 1; }
+taken() {   # taken <entity> <kind> <minutes>: sets ID
+    local i
+    ID=""
+    for ((i = 0; i < 20; i++)); do
+        : > "$WORK/a.mark"; wc -l < "$WORK/a.out" > "$WORK/a.mark"
+        pg 'pg order'
+        ID=$(tail -n +"$(($(cat "$WORK/a.mark") + 1))" "$WORK/a.out" | sed -nE "s/^OK order ([0-9]+) $1 $2 $3\$/\1/p" | head -n 1)
+        [ -n "$ID" ] && { echo "ok   PlayGuard is shown $1 ($2, $3 min)"; return 0; }
+    done
+    echo "FAIL PlayGuard is not shown $1 ($2, $3 min)"; FAILED=1; return 1
+}
+# As Home Assistant sends one: retained, so that it waits.
+send() { mosquitto_pub -p "$PORT" -r -t "boreale/$A/playguard/$1/set" -m "$2"; }
+cap() { sed -nE 's/.*"offline_cap_min":([0-9]+).*/\1/p' "$1/group.json"; }
+extra() { sed -nE 's/.*"extra_min":([0-9]+).*/\1/p' "$NAND_A/group.json"; }
+policy() { sed -i "s/^policy=.*/policy=$1/" "$WORK/a/sdmc:/config/playguard/sync.conf"; pg 'pg reload'; }
+waits() { check "$1" "$WORK/topics" "$EA.*\"event_type\":\"command_waiting\",\"entity\":\"$2\",\"payload\":\"$3\""; }
+
+BEFORE=$(extra); BEFORE=${BEFORE:-0}; CAP=$(cap "$NAND_A")
+pg 'pg open 1.5.0'
+policy ask
+pg 'pg close'
+send group_add_bonus_time_15 PRESS
+waits "under \"ask\", PlayGuard closed: the order for the group waits" group_add_bonus_time_15 PRESS
+pg 'pg open 1.5.0'
+pg 'pg foreground 1'
+: > "$WORK/a.mark"; pg 'pg order'
+if tail -n 1 "$WORK/a.out" | grep -qx 'OK order none'; then echo "ok   a PlayGuard that cannot confirm it is not shown it"; else echo "FAIL a PlayGuard that did not say it can confirm was handed: $(tail -n 1 "$WORK/a.out")"; FAILED=1; fi
+pg 'pg confirms'
+if taken group_add_bonus_time_15 group_bonus 15; then
+    if [ "$(n=$(extra); echo "${n:-0}")" = "$BEFORE" ]; then echo "ok   nothing is given before the parent's answer"; else echo "FAIL given before the answer"; FAILED=1; fi
+    pg "pg answer $ID yes"
+fi
+check "confirmed: carried out" "$WORK/topics" "$EA.*\"event_type\":\"command_applied\",\"entity\":\"group_add_bonus_time_15\",\"payload\":\"PRESS\""
+check "it is the group's, once" "$NAND_A/group.json" "\"extra_min\":$((BEFORE + 15))," 30
+check "B takes it" "$NAND_B/group.json" "\"extra_min\":$((BEFORE + 15))," 30
+
+send group_offline_cap 45
+if taken group_offline_cap group_cap 45; then pg "pg answer $ID no"; fi
+check "refused on the console: Home Assistant is told" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_offline_cap\",\"payload\":\"45\".*not_confirmed"
+sleep 2
+if [ "$(cap "$NAND_A")" = "$CAP" ] && [ "$(cap "$NAND_B")" = "$CAP" ]; then echo "ok   refused: nothing changes on either console"; else echo "FAIL a refused order changed the group"; FAILED=1; fi
+
+# Extra time for this linked console is the group's here too.
+send add_bonus_time 30
+if taken add_bonus_time group_bonus 30; then pg "pg answer $ID yes"; fi
+check "one console's extra time, confirmed: the group's" "$NAND_A/group.json" "\"extra_min\":$((BEFORE + 45))," 30
+check "B has it as well" "$NAND_B/group.json" "\"extra_min\":$((BEFORE + 45))," 30
+
+# PlayGuard closed with the question on screen: the order waits, unanswered.
+send group_offline_cap 40
+if taken group_offline_cap group_cap 40; then pg 'pg close'; fi
+waits "PlayGuard closed on the question: the order waits again" group_offline_cap 40
+pg 'pg open 1.5.0'
+pg 'pg confirms'
+pg 'pg foreground 1'
+if taken group_offline_cap group_cap 40; then pg "pg answer $ID yes"; fi
+check "asked again, confirmed: the buffer" "$NAND_B/group.json" "\"offline_cap_min\":40" 30
+
+# A press left waiting too long (sent a day ago, met again when PlayGuard comes back).
+pg 'pg close'
+send group_add_bonus_time "{\"schema\":1,\"ts\":$(($(noon) - 86400)),\"value\":\"20\"}"
+sleep 1
+pg 'pg open 1.5.0'
+pg 'pg confirms'
+pg 'pg foreground 1'
+check "an expired one is refused, and told" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_add_bonus_time\",\"payload\":\"20\".*expired"
+if [ "$(extra)" = "$((BEFORE + 45))" ]; then echo "ok   it gives nothing"; else echo "FAIL an expired order gave time"; FAILED=1; fi
+policy auto
+pg 'pg foreground 0'
+pg 'pg close'
+
 # B unlinks: both sides are cleaned.
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"offline_cap_min\":10,\"members\":[{\"id\":\"$A\",\"state\":\"left\"}]}"
 gone "A drops the link: its group.json is removed" "$NAND_A/group.json"
@@ -381,15 +457,15 @@ gone "A forgets who plays with the group" "$NAND_A/people.json" 90
 gone "B forgets who plays with the group" "$NAND_B/people.json" 90
 check "A takes its table off the broker" "$WORK/people" "^boreale/$A/playguard/people 0 \$" 30
 gone "A erases what it kept of B" "$NAND_A/sync/peers/$B"
-if tac "$WORK/cards" | grep -m1 "^boreale/$A/" | grep -q '"id":null,.*"members":\[\]'; then echo "ok   A's last card: no group"; else echo "FAIL A's last card still has a group"; FAILED=1; fi
-if tac "$WORK/cards" | grep -m1 "^boreale/$B/" | grep -q '"id":null,.*"members":\[\]'; then echo "ok   B's last card: no group"; else echo "FAIL B's last card still has a group"; FAILED=1; fi
+if grep -m1 "^boreale/$A/" <(tac "$WORK/cards") | grep -q '"id":null,.*"members":\[\]'; then echo "ok   A's last card: no group"; else echo "FAIL A's last card still has a group"; FAILED=1; fi
+if grep -m1 "^boreale/$B/" <(tac "$WORK/cards") | grep -q '"id":null,.*"members":\[\]'; then echo "ok   B's last card: no group"; else echo "FAIL B's last card still has a group"; FAILED=1; fi
 gone "A's common time is over: its document for PlayGuard is removed" "$NAND_A/sync/common.json" 90
 gone "A's record of it is removed" "$NAND_A/sync/common_state.txt" 30
 check "A tells there is no common time" "$WORK/topics" "$CA\\{\"schema\":1,\"group\":null,\"active\":false,\"status\":\"off\"" 30
 check "A's limit is the parent's again, as the group left it" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":100," 90
 gone "A's record of the play-time settings is removed" "$NAND_A/sync/time_state.json" 30
 gone "B's too" "$NAND_B/sync/time_state.json" 30
-if tac "$WORK/cards" | grep -m1 "^boreale/$A/" | grep -q '"time":null'; then echo "ok   A's last card tells no play-time settings"; else echo "FAIL A's last card still tells play-time settings"; FAILED=1; fi
+if grep -m1 "^boreale/$A/" <(tac "$WORK/cards") | grep -q '"time":null'; then echo "ok   A's last card tells no play-time settings"; else echo "FAIL A's last card still tells play-time settings"; FAILED=1; fi
 check "A sees B as a console of the broker again" "$NAND_A/sync/group_view.json" "\"active\":false,.*\"id\":\"$B\",.*\"status\":\"seen\""
 
 # Without a group an order sets nothing up: linking is the parent's, on the consoles.

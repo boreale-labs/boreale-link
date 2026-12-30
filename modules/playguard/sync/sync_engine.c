@@ -1119,7 +1119,7 @@ static void publish_due(SyncEngine *e)
         SyncDevice console;
         memset(&console, 0, sizeof(console));
         if (e->host.device) e->host.device(e->host.ctx, &console);
-        const size_t n = sync_capabilities_build(e->sw_version, console.model == ConsoleModel_Switch2, !e->no_module, relayed, n_relayed, e->scratch,
+        const size_t n = sync_capabilities_build(e->sw_version, console.model == ConsoleModel_Switch2, !e->no_module, e->group_confirm, relayed, n_relayed, e->scratch,
                                                  sizeof(e->scratch));
         if (n && sync_engine_publish(e, "capabilities", e->scratch, n, true) == 0) e->want_capabilities = false;
     }

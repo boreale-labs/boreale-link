@@ -425,7 +425,7 @@ size_t sync_names_build(uint64_t ts, const SyncAppName *apps, size_t n_apps, con
     return bl_json_end(&j);
 }
 
-size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playguard, const SyncRelayModule *relayed,
+size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playguard, bool group_confirm, const SyncRelayModule *relayed,
                                size_t n_relayed, char *out, size_t cap)
 {
     BlJson j;
@@ -440,6 +440,7 @@ size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playgu
         bl_json_obj(&j);
         bl_json_kint(&j, "schema", SYNC_SCHEMA);
         bl_json_kstr_or_null(&j, "version", sw_version && *sw_version ? sw_version : NULL);
+        if (group_confirm) bl_json_kbool(&j, "group_confirm", true);
         bl_json_obj_end(&j);
     }
     for (size_t i = 0; relayed && i < n_relayed; i++) {
