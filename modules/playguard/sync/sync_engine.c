@@ -147,7 +147,7 @@ void sync_engine_sync_now(SyncEngine *e)
     e->want_state = e->want_activity = e->want_discovery = e->want_names = e->want_clear = true;
     e->want_capabilities = true;
     e->notices_hash = 0;
-    e->state_hash = e->system_hash = e->group_hash = e->common_hash = 0;
+    e->state_hash = e->system_hash = e->group_hash = e->common_hash = e->people_hash = 0;
     // "online" again: another client of the same console (PlayGuard's own
     // session, handing over to the agent) may have left "offline" behind.
     e->want_online = true;
@@ -374,6 +374,7 @@ static bool peer_message(SyncEngine *e, const MqttPublish *msg)
         { SYNC_MODULE "/activity", SyncPeerDoc_Activity, false },
         { SYNC_MODULE "/activity/", SyncPeerDoc_Day, true },
         { SYNC_MODULE "/names", SyncPeerDoc_Names, false },
+        { SYNC_MODULE "/" SYNC_PEOPLE_TOPIC, SyncPeerDoc_People, false },
     };
     // What that console asks or answers this one: `playguard/<this console>/want` and `…/days`.
     const char *self = e->base + pl + 1;
@@ -908,7 +909,7 @@ static void clear_unpublished(SyncEngine *e)
         // documents and the console's discovery as the agent published them.
         // The finished days (activity/<date>) are PlayGuard's to clear, which
         // knows their dates.
-        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report", SYNC_GROUP_TOPIC, SYNC_COMMON_TOPIC };
+        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report", SYNC_GROUP_TOPIC, SYNC_COMMON_TOPIC, SYNC_PEOPLE_TOPIC };
         for (size_t i = 0; i < sizeof(OWN) / sizeof(OWN[0]); i++) sync_engine_publish(e, OWN[i], "", 0, true);
         char topic[160];
         if (sync_discovery_topic(&e->conf, topic, sizeof(topic))) bl_session_publish_topic(&e->session, topic, "", 0, true);
@@ -1078,6 +1079,19 @@ static void publish_common(SyncEngine *e, uint64_t now)
     if (e->common_hash != before) BL_TRACE(BL_LOG_DEBUG, "common", "common time published (%u B)", (unsigned)n);
 }
 
+// Who plays on the linked consoles: each one publishes the table it holds, so
+// that a console away when it was written still gets it.
+static void publish_people(SyncEngine *e, uint64_t now)
+{
+    if (!e->host.people || e->no_module || !bl_session_online(&e->session)) return;
+    const size_t n = e->host.people(e->host.ctx, e->scratch, sizeof(e->scratch));
+    // No table: the topic is cleared once a connection.
+    if (!n && e->people_hash == doc_hash(e->scratch, 0)) return;
+    const uint32_t before = e->people_hash;
+    publish_changed(e, SYNC_PEOPLE_TOPIC, &e->people_hash, &e->people_pub_ms, now, n);
+    if (e->people_hash != before) BL_TRACE(BL_LOG_DEBUG, "group", n ? "who plays published (%u B)" : "who plays cleared (%u B)", (unsigned)n);
+}
+
 static void publish_due(SyncEngine *e)
 {
     const uint64_t now = e->now_ms();
@@ -1120,6 +1134,7 @@ static void publish_due(SyncEngine *e)
             publish_shared_bell(e);
             publish_group(e, now);
             publish_common(e, now);
+            publish_people(e, now);
             if (n && e->host.device && e->conf.ha_discovery && !e->no_module) {
                 SyncDevice dev;
                 e->host.device(e->host.ctx, &dev);
@@ -1151,14 +1166,14 @@ static void relay_filter(const SyncEngine *e, size_t i, char *out, size_t cap)
 static int subscribe_group(SyncEngine *e, size_t first, bool with_cards)
 {
     if (!e->host.peer || e->no_module) return 0;
-    // Five filters a console followed: its state, its availability, its play
+    // Six filters a console followed: its state, its availability, its play
     // time (today's and the finished days: `activity/#` is both), its names,
-    // and what it asks or answers this console (`<this console>/+`).
+    // what it asks or answers this console (`<this console>/+`), and who plays.
     // One SUBSCRIBE a console, so that the packet stays small.
-    char filters[5][160];
-    const char *topics[5];
-    static const uint8_t qos[5] = { 1, 1, 1, 1, 1 };
-    for (size_t i = 0; i < 5; i++) topics[i] = filters[i];
+    char filters[6][160];
+    const char *topics[6];
+    static const uint8_t qos[6] = { 1, 1, 1, 1, 1, 1 };
+    for (size_t i = 0; i < 6; i++) topics[i] = filters[i];
     const char *self = e->base + strlen(e->conf.topic_prefix) + 1;
     size_t count = 0;
     int refused = 0;
@@ -1174,9 +1189,10 @@ static int subscribe_group(SyncEngine *e, size_t first, bool with_cards)
         snprintf(filters[2], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/activity/#", e->conf.topic_prefix, id);
         snprintf(filters[3], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/names", e->conf.topic_prefix, id);
         snprintf(filters[4], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/%.*s/+", e->conf.topic_prefix, id, SYNC_ID_LEN, self);
-        const int r = bl_session_subscribe(&e->session, topics, qos, 5, 0);
+        snprintf(filters[5], sizeof(filters[0]), "%s/%s/" SYNC_MODULE "/" SYNC_PEOPLE_TOPIC, e->conf.topic_prefix, id);
+        const int r = bl_session_subscribe(&e->session, topics, qos, 6, 0);
         refused = r < 0 ? -1 : refused + r;
-        count += 5;
+        count += 6;
     }
     if (!count) return 0;
     BL_TRACE(refused != 0 ? BL_LOG_WARN : BL_LOG_DEBUG, "group", "subscribed to %u filter(s) of the group (%u console(s) followed): %s (%d refused)",
@@ -1216,6 +1232,12 @@ void sync_engine_group_follow(SyncEngine *e, const char (*ids)[SYNC_ID_LEN + 1],
 void sync_engine_common_changed(SyncEngine *e)
 {
     e->common_hash = 0;
+    e->want_state = true;
+}
+
+void sync_engine_people_changed(SyncEngine *e)
+{
+    e->people_hash = 0;
     e->want_state = true;
 }
 
