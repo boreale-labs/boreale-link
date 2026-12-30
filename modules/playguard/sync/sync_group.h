@@ -188,6 +188,12 @@ bool sync_group_set_sync(SyncGroup *g, const char (*words)[SYNC_GROUP_WORD_MAX],
 // A new revision too. false: no group, a date that is not one, 0 minutes, or
 // the day is already at its most.
 bool sync_group_add_extra(SyncGroup *g, const char *today, uint16_t minutes);
+
+// Whether extra time a parent gives this console alone (add_bonus_time) is
+// the group's: linked, today has a limit the group shares (`day_limit_min`,
+// 1440: none), and nothing here keeps it this console's (locked: refused as on
+// any console; stopped for today: this console's to lift).
+bool sync_group_takes_bonus(const SyncGroup *g, uint16_t day_limit_min, bool locked, bool stopped);
 // The group's extra time on `today`, minutes; 0 when it has none, when what it
 // has is of another day, or when the day is not known.
 uint16_t sync_group_extra(const SyncGroup *g, const char *today);

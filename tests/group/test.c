@@ -734,6 +734,28 @@ static void test_orders(void)
     CHECK(g.newer && sync_group_order(&g, &quota, TODAY, &changed) == SyncReason_Unsupported && !changed);
 }
 
+// Extra time a parent gives one linked console is the group's, unless that
+// console has nothing to add it to.
+static void test_takes_bonus(void)
+{
+    SyncGroup g;
+    const char *text = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":1,\"members\":[{\"id\":\"bbbb0002\",\"state\":\"linked\"}]}";
+    sync_group_parse(&g, text, strlen(text));
+    CHECK(sync_group_takes_bonus(&g, 60, false, false));
+    CHECK(sync_group_takes_bonus(&g, 0, false, false));
+    CHECK(!sync_group_takes_bonus(&g, 1440, false, false));   // no limit today: nothing shared
+    CHECK(!sync_group_takes_bonus(&g, 60, true, false));      // locked: refused as on any console
+    CHECK(!sync_group_takes_bonus(&g, 60, false, true));      // stopped for today here: this console's to lift
+    const char *asking = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":1,\"members\":[{\"id\":\"bbbb0002\",\"state\":\"asked\"}]}";
+    sync_group_parse(&g, asking, strlen(asking));
+    CHECK(!sync_group_takes_bonus(&g, 60, false, false));
+    sync_group_parse(&g, "", 0);
+    CHECK(!sync_group_takes_bonus(&g, 60, false, false));
+    const char *newer = "{\"schema\":9,\"id\":\"7f3a9c21\"}";
+    sync_group_parse(&g, newer, strlen(newer));
+    CHECK(!sync_group_takes_bonus(&g, 60, false, false));
+}
+
 int main(void)
 {
     test_parse();
@@ -751,5 +773,6 @@ int main(void)
     test_orders();
     test_card_and_view();
     test_buffer_and_reserved();
+    test_takes_bonus();
     return CHECK_DONE("group: linked consoles");
 }

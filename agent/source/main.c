@@ -1292,7 +1292,8 @@ static void exec_as(const SyncIntent *in, bool parent, bool timer_writes, SyncOu
 
 static void exec_breaks(const SyncIntent *in, SyncOutcome *out);
 static void exec_week_budget(const SyncIntent *in, SyncOutcome *out);
-static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *out);
+static void exec_group(const SyncIntent *in, const char *entity, bool limit_checked, SyncOutcome *out);
+static bool bonus_is_the_groups(void);
 
 static void exec_order(const SyncIntent *in, const char *entity, const char *payload, SyncOutcome *out)
 {
@@ -1313,6 +1314,17 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
                        bool retained, SyncOutcome *out)
 {
     (void)ctx;
+    // Extra time for one linked console is the group's (counted once, whichever
+    // console plays it). Under "ask" it stays the console's: PlayGuard confirms it.
+    SyncIntent shared;
+    bool for_group = false;
+    if (intent->kind == SyncIntent_BonusTime && g_conf.policy == SyncPolicy_Auto && bonus_is_the_groups()) {
+        ALOG(BL_LOG_INFO, "order", "#%u %.40s: this console is linked, the %u min are the group's", (unsigned)id, entity, (unsigned)intent->minutes);
+        shared = *intent;
+        shared.kind = SyncIntent_GroupBonusTime;
+        intent = &shared;
+        for_group = true;
+    }
     // An order for the group of linked consoles (the common limit, the offline
     // buffer, the group's extra time) is group.json's, which the agent writes
     // PlayGuard open or not (group_save): never handed over, so that a
@@ -1326,7 +1338,7 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
             out->reason = SyncReason_Waiting;
             return true;
         }
-        exec_group(intent, entity, out);
+        exec_group(intent, entity, for_group, out);
         ALOG(BL_LOG_INFO, "order", "%s: %s", entity, out->applied ? "applied" : sync_reason_name(out->reason));
         return true;
     }
@@ -2194,7 +2206,33 @@ static void group_tick(uint64_t now, bool app_front)
 // the next turn (the card, the view, the common time and the limit follow).
 // Nothing is written when the file changed since it was read (PlayGuard
 // saved): the order is told busy and tried again by its sender.
-static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *out)
+// Whether extra time given to this console goes to its group
+// (sync_group_takes_bonus), from the files as they are now.
+static bool bonus_is_the_groups(void)
+{
+    if (!GROUP_JSON[0] || !RULES_JSON[0]) return false;
+    size_t n = read_file(GROUP_JSON, g_group_text, sizeof(g_group_text));
+    SyncGroup g;
+    sync_group_parse(&g, g_group_text, n);
+    if (!sync_group_active(&g)) {
+        ALOG(BL_LOG_VERBOSE, "group", "extra time: this console is linked to none, it is its own");
+        return false;
+    }
+    char today[11];
+    int wd = -1;
+    today_text(today, &wd);
+    n = read_file(RULES_JSON, g_text, sizeof(g_text));
+    SyncRules r;
+    sync_rules_parse(&r, g_text, n);
+    const uint16_t limit = r.valid && r.active && wd >= 0 && wd < 7 && r.nominal[wd] < SYNC_TIME_NOLIMIT ? r.nominal[wd] : SYNC_TIME_NOLIMIT;
+    const bool stopped = today[0] && g_records.extra_weekday == wd && !strcmp(g_records.extra_date, today) && g_records.extra_value < g_records.extra_base;
+    const bool groups = sync_group_takes_bonus(&g, limit, g_records.console_lock, stopped);
+    ALOG(BL_LOG_DEBUG, "group", "extra time: day limit %u min%s%s: %s", (unsigned)limit, g_records.console_lock ? ", console locked" : "",
+         stopped ? ", stopped for today here" : "", groups ? "for the group" : "this console's own");
+    return groups;
+}
+
+static void exec_group(const SyncIntent *in, const char *entity, bool limit_checked, SyncOutcome *out)
 {
     out->applied = false;
     out->source = "remote_group";
@@ -2214,7 +2252,7 @@ static void exec_group(const SyncIntent *in, const char *entity, SyncOutcome *ou
     ALOG(BL_LOG_VERBOSE, "group", "order %.40s: group.json read (%u B), group %s, revision %u, %u linked, day %s", entity, (unsigned)n,
          g.id[0] ? "set" : "none", (unsigned)g.rev, group_linked(&g), today[0] ? "known" : "NOT known");
     // Extra time is added to what the group shares today: a day without a limit has nothing to add to.
-    out->reason = in->kind == SyncIntent_GroupBonusTime && sync_group_active(&g) && g_common.status == SyncCommon_Off
+    out->reason = !limit_checked && in->kind == SyncIntent_GroupBonusTime && sync_group_active(&g) && g_common.status == SyncCommon_Off
                       ? SyncReason_NoCommonLimit
                       : sync_group_order(&g, in, today, &changed);
     if (out->reason != SyncReason_None) {
@@ -3446,6 +3484,7 @@ static void days_done(void *ctx, bool written)
 static uint64_t g_time_at;
 static bool     g_time_cleaned;        // no group: the record was removed
 static bool     g_time_bed_refused;    // this console could not hold the group's bedtime: its own is no longer told
+static bool     g_time_mode_refused, g_time_alarm_refused;   // the same for what it does when the time is up, and its alarm
 static bool     g_time_front_said, g_time_unreadable_said, g_time_newer_said;
 static char     g_time_last[32];       // the last failure logged, not said again every minute
 
@@ -3468,38 +3507,27 @@ static void time_state_save(void)
     else ALOG(BL_LOG_DEBUG, "time", "record saved (%u B): revision %u", (unsigned)n, (unsigned)g_time_state.last.rev);
 }
 
-// The bedtime the console holds, when every day has the same one (-1: it
-// cannot be told, or the days differ: a bedtime per day is left to the console).
-static void time_bedtime(const PtState *pt, SyncTime *t)
+// What the console holds that only it can tell: the bedtime of each day, what
+// it does when the time is up, and whether its alarm sounds. What it could not
+// hold for the group is no longer told.
+static void time_console(const PtState *pt, SyncTime *t)
 {
-    t->bed = -1;
-    t->bed_start = 0;
-    t->bed_end = SYNC_TIME_END_UNKNOWN;
-    if (!pt->fw_supported || !pt->valid || g_time_bed_refused) return;
-    const PtBedtime *first = NULL;
-    bool uniform = true;
+    if (!pt->fw_supported) return;
+    if (pt->alarm_disabled_valid && !g_time_alarm_refused) t->alarm_off = pt->alarm_disabled;
+    if (!pt->valid) return;
+    bool any = false;
+    uint8_t on = 0;
+    uint16_t start[7], end[7];
     for (int d = 0; d < 7; d++) {
         const PtBedtime *b = &pt->bed[d];
-        if (!b->on) {
-            if (first) uniform = false;
-            continue;
-        }
-        if (!first) {
-            first = b;
-            if (d > 0) uniform = false;   // some days off, others on
-        } else if (b->hour != first->hour || b->minute != first->minute || b->end_hour != first->end_hour || b->end_minute != first->end_minute) {
-            uniform = false;
-        }
+        if (b->on) on |= (uint8_t)(1u << d);
+        start[d] = (uint16_t)(b->hour * 60 + b->minute);
+        end[d] = b->end_hour < 24 && b->end_minute < 60 ? (uint16_t)(b->end_hour * 60 + b->end_minute) : SYNC_TIME_END_UNKNOWN;
+        any = any || b->on || pt->day_min[d] != PT_DAY_NOLIMIT;
     }
-    if (!uniform) {
-        ALOG(BL_LOG_VERBOSE, "time", "the console's bedtime is not the same every day: left to this console, not told to the group");
-        return;
-    }
-    t->bed = first ? 1 : 0;
-    if (first) {
-        t->bed_start = (uint16_t)(first->hour * 60 + first->minute);
-        if (first->end_hour < 24 && first->end_minute < 60) t->bed_end = (uint16_t)(first->end_hour * 60 + first->end_minute);
-    }
+    if (!g_time_bed_refused) sync_time_set_bed_days(t, on, start, end);
+    // With neither a limit nor a bedtime the console cannot be set to one or the other: nothing to tell.
+    if (any && !g_time_mode_refused) t->warn_only = pt->alarm_only;
 }
 
 // What this console holds now: rules.json's week, weekly limit and pauses, the
@@ -3571,24 +3599,22 @@ static bool time_local(bool app_front, SyncTime *local)
     local->break_interval_min = r.breaks.enabled ? (uint16_t)r.breaks.interval_min : 0;
     local->break_pause_min = r.breaks.enabled ? (uint16_t)r.breaks.pause_min : 0;
     if (app_front) {
-        // The console is PlayGuard's to read: the bedtime last known stands until it leaves.
-        if (g_time_state.known) {
-            local->bed = g_time_state.last.bed;
-            local->bed_start = g_time_state.last.bed_start;
-            local->bed_end = g_time_state.last.bed_end;
-        }
+        // The console is PlayGuard's to read: what was last known of it stands until it leaves.
+        if (g_time_state.known) sync_time_fill(local, &g_time_state.last);
     } else {
         if (!pt_read) {
             const char *was = phase("the play-time settings (pctl)");
             pctl_play_timer_query(&pt);
             phase(was);
         }
-        time_bedtime(&pt, local);
+        time_console(&pt, local);
     }
+    ALOG(BL_LOG_VERBOSE, "time", "this console: when the time is up %s, alarm %s", local->warn_only < 0 ? "not told" : local->warn_only ? "a warning only" : "software suspended",
+         local->alarm_off < 0 ? "not told" : local->alarm_off ? "off" : "on");
     ALOG(BL_LOG_VERBOSE, "time", "this console holds: days %u,%u,%u,%u,%u,%u,%u, weekly limit %u min (week from day %u), pauses %s (%u/%u), bedtime %s (%u to %u)%s",
          (unsigned)local->days[0], (unsigned)local->days[1], (unsigned)local->days[2], (unsigned)local->days[3], (unsigned)local->days[4], (unsigned)local->days[5],
          (unsigned)local->days[6], (unsigned)local->week_budget_min, (unsigned)local->week_first_day, local->breaks ? "on" : "off", (unsigned)local->break_interval_min,
-         (unsigned)local->break_pause_min, local->bed < 0 ? "not told" : local->bed ? "on" : "off", (unsigned)local->bed_start, (unsigned)local->bed_end,
+         (unsigned)local->break_pause_min, local->bed < 0 ? "not told" : local->bed == SYNC_TIME_BED_BY_DAY ? "by day" : local->bed ? "on" : "off", (unsigned)local->bed_start, (unsigned)local->bed_end,
          app_front ? ", PlayGuard open" : "");
     return true;
 }
@@ -3601,6 +3627,86 @@ static void time_refused(const char *what, SyncReason why)
     if (!strcmp(now, g_time_last)) return;
     snprintf(g_time_last, sizeof(g_time_last), "%s", now);
     ALOG(BL_LOG_WARN, "time", "the group's %s could not be written on this console (%s): tried again every minute", what, sync_reason_name(why));
+}
+
+// The group's bedtime, where both tell one: the days that differ, those that
+// share one bedtime written together. A console that cannot hold it keeps its
+// own, and stops telling it.
+static void time_apply_bedtime(const SyncTime *set, const SyncTime *local, const char *from)
+{
+    bool on[7], lon[7];
+    uint16_t start[7], end[7], lstart[7], lend[7];
+    uint8_t todo = 0;
+    for (int d = 0; d < 7; d++) {
+        if (!sync_time_bed_day(set, d, &on[d], &start[d], &end[d]) || !sync_time_bed_day(local, d, &lon[d], &lstart[d], &lend[d])) return;
+        if (on[d] != lon[d] || (on[d] && (start[d] != lstart[d] || (end[d] != SYNC_TIME_END_UNKNOWN && end[d] != lend[d])))) todo |= (uint8_t)(1u << d);
+    }
+    if (!todo) return;
+    const uint8_t changed = todo;
+    while (todo) {
+        int first = 0;
+        while (!((todo >> first) & 1u)) first++;
+        uint8_t mask = 0;
+        for (int d = first; d < 7; d++)
+            if (((todo >> d) & 1u) && on[d] == on[first] && (!on[d] || (start[d] == start[first] && end[d] == end[first]))) mask |= (uint8_t)(1u << d);
+        todo &= (uint8_t)~mask;
+        SyncIntent in;
+        SyncOutcome out;
+        memset(&in, 0, sizeof(in));
+        sync_outcome_init(&out);
+        in.mask = mask;
+        if (!on[first]) {
+            in.kind = SyncIntent_BedtimeEnabled;
+            in.on = false;
+        } else {
+            in.kind = SyncIntent_Bedtime;
+            in.hour = (uint8_t)(start[first] / 60);
+            in.minute = (uint8_t)(start[first] % 60);
+        }
+        exec_as(&in, false, true, &out);
+        bool ok = out.applied;
+        out.source = "group";
+        if (ok && out.changed) append_event("group_bedtime", from, &out);
+        if (ok && on[first] && end[first] != SYNC_TIME_END_UNKNOWN) {
+            sync_outcome_init(&out);
+            in.kind = SyncIntent_BedtimeEnd;
+            in.hour = (uint8_t)(end[first] / 60);
+            in.minute = (uint8_t)(end[first] % 60);
+            exec_as(&in, false, true, &out);
+            ok = out.applied;
+            out.source = "group";
+            if (ok && out.changed) append_event("group_bedtime_end", from, &out);
+        }
+        if (!ok) {
+            g_time_bed_refused = true;
+            ALOG(BL_LOG_WARN, "time", "the group's bedtime could not be written on this console (%s): it keeps its own, which it no longer tells the group", sync_reason_name(out.reason));
+            return;
+        }
+        ALOG(BL_LOG_DEBUG, "time", "bedtime of days 0x%x written: %s (%u to %u)", (unsigned)mask, on[first] ? "on" : "off", (unsigned)start[first], (unsigned)end[first]);
+    }
+    sync_engine_state_changed(&g_engine);
+    ALOG(BL_LOG_INFO, "time", "the group's bedtime written (days 0x%x)", (unsigned)changed);
+}
+
+static void time_apply_alarm(const SyncTime *set, const SyncTime *local, const char *from)
+{
+    if (local->alarm_off < 0 || set->alarm_off == local->alarm_off) return;
+    SyncIntent in;
+    SyncOutcome out;
+    memset(&in, 0, sizeof(in));
+    sync_outcome_init(&out);
+    in.kind = SyncIntent_Alarm;
+    in.on = set->alarm_off == 0;
+    exec_as(&in, false, true, &out);
+    if (!out.applied) {
+        g_time_alarm_refused = true;
+        ALOG(BL_LOG_WARN, "time", "the group's \"time's up\" alarm could not be written on this console (%s): it keeps its own", sync_reason_name(out.reason));
+        return;
+    }
+    out.source = "group";
+    if (out.changed) append_event("group_alarm", from, &out);
+    sync_engine_state_changed(&g_engine);
+    ALOG(BL_LOG_INFO, "time", "the group's \"time's up\" alarm written: %s", in.on ? "on" : "off");
 }
 
 // The console and rules.json take `set` (the group's), from what they hold
@@ -3676,52 +3782,29 @@ static bool time_apply(const SyncTime *set, const SyncTime *local, const char *f
         ALOG(BL_LOG_INFO, "time", "the group's weekly limit %u min (week from day %u) and pauses %s (every %u min, %u min) written to rules.json", (unsigned)set->week_budget_min,
              (unsigned)set->week_first_day, set->breaks ? "on" : "off", (unsigned)set->break_interval_min, (unsigned)set->break_pause_min);
     }
-    // The bedtime, where both tell one. A console that cannot hold it keeps its own, and stops telling it.
-    if (set->bed >= 0 && local->bed >= 0 &&
-        (set->bed != local->bed || (set->bed == 1 && (set->bed_start != local->bed_start ||
-                                                     (set->bed_end != SYNC_TIME_END_UNKNOWN && set->bed_end != local->bed_end))))) {
+    time_apply_bedtime(set, local, from);
+    // What the console does when the time is up, and its alarm: an alarm is
+    // turned on before the mode changes, and off after (a console that only
+    // warns must keep it, one that suspends need not).
+    if (set->alarm_off == 0) time_apply_alarm(set, local, from);
+    bool limited = set->bed == 1 || set->bed == SYNC_TIME_BED_BY_DAY;
+    for (int d = 0; d < 7; d++) limited = limited || set->days[d] < SYNC_TIME_NOLIMIT;
+    if (limited && set->warn_only >= 0 && set->warn_only != local->warn_only && !g_time_mode_refused) {
         SyncIntent in;
         SyncOutcome out;
         memset(&in, 0, sizeof(in));
         sync_outcome_init(&out);
-        bool ok = true;
-        if (set->bed == 0) {
-            in.kind = SyncIntent_BedtimeEnabled;
-            in.on = false;
-            exec_as(&in, false, true, &out);
-            ok = out.applied;
-            out.source = "group";
-            if (ok && out.changed) append_event("group_bedtime", from, &out);
+        in.kind = SyncIntent_WarnOnly;
+        in.on = set->warn_only == 1;
+        exec_as(&in, false, true, &out);
+        if (!out.applied) {
+            g_time_mode_refused = true;
+            ALOG(BL_LOG_WARN, "time", "the group's choice for when the time is up could not be written on this console (%s): it keeps its own", sync_reason_name(out.reason));
         } else {
-            if (local->bed != 1 || set->bed_start != local->bed_start) {
-                in.kind = SyncIntent_Bedtime;
-                in.hour = (uint8_t)(set->bed_start / 60);
-                in.minute = (uint8_t)(set->bed_start % 60);
-                exec_as(&in, false, true, &out);
-                ok = out.applied;
-                out.source = "group";
-                if (ok && out.changed) append_event("group_bedtime", from, &out);
-            }
-            if (ok && set->bed_end != SYNC_TIME_END_UNKNOWN) {
-                memset(&in, 0, sizeof(in));
-                sync_outcome_init(&out);
-                in.kind = SyncIntent_BedtimeEnd;
-                in.hour = (uint8_t)(set->bed_end / 60);
-                in.minute = (uint8_t)(set->bed_end % 60);
-                exec_as(&in, false, true, &out);
-                ok = out.applied;
-                out.source = "group";
-                if (ok && out.changed) append_event("group_bedtime_end", from, &out);
-            }
-        }
-        if (!ok) {
-            g_time_bed_refused = true;
-            ALOG(BL_LOG_WARN, "time", "the group's bedtime could not be written on this console (%s): it keeps its own, which it no longer tells the group", sync_reason_name(out.reason));
-        } else {
-            sync_engine_state_changed(&g_engine);
-            ALOG(BL_LOG_INFO, "time", "the group's bedtime written: %s (%u to %u)", set->bed ? "on" : "off", (unsigned)set->bed_start, (unsigned)set->bed_end);
+            ALOG(BL_LOG_INFO, "time", "when the time is up, the group's choice: %s", in.on ? "a warning only" : "the software is suspended");
         }
     }
+    if (set->alarm_off == 1) time_apply_alarm(set, local, from);
     g_time_last[0] = '\0';
     return true;
 }
@@ -3737,7 +3820,7 @@ static void time_tick(uint64_t now, bool app_front)
             sync_time_state_clear(&g_time_state);
             g_time_state_read = true;
             g_time_cleaned = true;
-            g_time_bed_refused = false;
+            g_time_bed_refused = g_time_mode_refused = g_time_alarm_refused = false;
         }
         g_time_asked = false;
         g_time_news = false;
@@ -3788,6 +3871,8 @@ static void time_tick(uint64_t now, bool app_front)
         }
         if (!time_apply(&plan.set, &local, from)) return;
         if (g_time_bed_refused) plan.set.bed = -1;
+        if (g_time_mode_refused) plan.set.warn_only = -1;
+        if (g_time_alarm_refused) plan.set.alarm_off = -1;
     }
     const uint32_t was = g_time_state.known ? g_time_state.last.rev : 0;
     sync_time_done(&g_time_state, &plan);

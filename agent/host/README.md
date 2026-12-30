@@ -61,7 +61,7 @@ An order for a relaying homebrew comes out as `ORDER <module> <sub> <payload>`.
 `console` commands: `limits <7 minutes, Sunday first, 65535 none>`,
 `spent <seconds>`, `playing <hex id or 0>`, `waiting <hex id>`,
 `game <hex id> <seconds today>`, `battery <percent>`, `docked <0|1>`,
-`clock <posix>`, `unlocked <0|1>`, `alarm_only <0|1>`, `nickname <word>`,
+`clock <posix>`, `unlocked <0|1>`, `bedtime <day> <start> <end>`, `alarm_only <0|1>`, `nickname <word>`,
 `firmware <major.minor.micro>`, `emummc <0|1>`. Orders the agent carries out
 (under the *auto* policy, with PlayGuard's `nro_state.txt` allowing writes)
 change this model, and the next state says so.

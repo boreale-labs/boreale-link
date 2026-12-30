@@ -73,6 +73,12 @@ subscribers() {
 }
 subscribers
 
+# The made-up consoles live around noon (UTC): run just after midnight, the
+# minutes they say they played would be more than the day is old, and be
+# taken for yesterday's.
+TODAY_NOON=$(( $(date -u +%s) / 86400 * 86400 + 43200 ))
+noon() { echo $((TODAY_NOON + SECONDS)); }
+
 # console <dir> <id> <name>: an SD card with the broker and PlayGuard installed.
 console() {
     local sd="$WORK/$1/sdmc:"
@@ -94,12 +100,12 @@ CONF
     : > "$sd/switch/PlayGuard.nro"
     printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$sd/config/playguard/nand/sysmmc/sync/nro_state.txt"
     printf 'schema=1\npolicy=auto\nremote_timer_writes=1\n' > "$sd/config/playguard/sync.conf"
-    printf 'spent 2100\n' > "$WORK/$1.init"
+    printf 'clock %s\nspent 2100\n' "$(noon)" > "$WORK/$1.init"
 }
 console a "$A" "Living room"
 console b "$B" "Bedroom"
 # B's console holds another week than A's before they are linked.
-printf 'limits 100 100 100 100 100 100 100\nspent 2100\n' > "$WORK/b.init"
+printf 'clock %s\nlimits 100 100 100 100 100 100 100\nspent 2100\n' "$(noon)" > "$WORK/b.init"
 NAND_A="$WORK/a/sdmc:/config/playguard/nand/sysmmc"
 NAND_B="$WORK/b/sdmc:/config/playguard/nand/sysmmc"
 
@@ -196,7 +202,7 @@ TA="$WORK/a/sdmc:/config/boreale/agent.log"
 TB="$WORK/b/sdmc:/config/boreale/agent.log"
 check "B's agent makes rules.json from the week its console holds" "$TB" "this console is linked: rules.json made"
 check "A asked: its play-time settings are the group's" "$TA" "this console asked for the link, its play-time settings are the group's"
-check "A's card tells them, with a revision" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\"time\":\{\"rev\":[1-9][0-9]*,\"days\":\[120,120,120,120,120,120,120\],\"week_budget_min\":0,\"week_first_day\":1,\"breaks\":null,\"bedtime\":\{\"on\":false\}\}" 30
+check "A's card tells them, with a revision" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\"time\":\{\"rev\":[1-9][0-9]*,\"days\":\[120,120,120,120,120,120,120\],\"week_budget_min\":0,\"week_first_day\":1,\"breaks\":null,\"bedtime\":\{\"on\":false\},\"warn_only\":false,\"alarm_off\":false\}" 30
 check "B takes A's limits: its rules.json" "$NAND_B/rules.json" "\"nominal\":\[120,120,120,120,120,120,120\]" 30
 check "B's journal says where they come from" "$TB" "play-time settings taken from console"
 check "B's card tells the same days" "$WORK/cards" "^boreale/$B/playguard/group 0 .*\"time\":\{\"rev\":[1-9][0-9]*,\"days\":\[120,120,120,120,120,120,120\]" 30
@@ -250,6 +256,7 @@ check "A tells the group is degraded, B's buffer set aside" "$WORK/topics" "$CA.
 check "A's journal says so" "$WORK/a/sdmc:/config/boreale/agent.log" "linked console .* is lost: 10 min set aside"
 exec 4<>"$WORK/in_b"
 : > "$WORK/b.out"
+sed -i "s/^clock .*/clock $(noon)/" "$WORK/b.init"
 "$BIN" "$WORK/b" "$WORK/b.init" < "$WORK/in_b" > "$WORK/b.out" 2>&1 &
 PIDS+=($!)
 check "console B starts again" "$WORK/b.out" '^READY$'
@@ -333,6 +340,24 @@ check "an offline buffer beyond a day is refused" "$WORK/topics" "$EA.*\"event_t
 order "$A" group_add_bonus_time 500
 check "extra time beyond three hours is refused" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_add_bonus_time\",\"payload\":\"500\".*out_of_range"
 if grep -q '"rev":6,' "$NAND_A/group.json"; then echo "ok   a refused order writes nothing"; else echo "FAIL a refused order changed group.json"; FAILED=1; fi
+
+# Extra time given to one linked console is the group's, counted once.
+order "$A" add_bonus_time 30
+check "extra time for one linked console is carried out" "$WORK/topics" "$EA.*\"event_type\":\"command_applied\",\"entity\":\"add_bonus_time\",\"payload\":\"30\""
+check "it is added to the group's extra time" "$NAND_A/group.json" "\"rev\":7,.*\"extra_min\":105,"
+check "B has it" "$WORK/topics" "$CB.*\"extra_min\":105,.*\"limit_min\":170," 90
+
+# The bedtime (the same every day or not), the alarm and what happens when the
+# time is up are play-time settings too.
+printf 'console bedtime 1 1260 420\nconsole bedtime 6 1350 480\n' >&3
+check "A tells a bedtime that differs from day to day" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\"bed_days\":\[null,\[1260,420\],null,null,null,null,\[1350,480\]\]" 90
+check "B writes it, day by day" "$WORK/b/sdmc:/config/boreale/agent.log" "the group's bedtime written \(days 0x42\)" 90
+check "B tells the same" "$WORK/cards" "^boreale/$B/playguard/group 0 .*\"bed_days\":\[null,\[1260,420\],null,null,null,null,\[1350,480\]\]" 90
+printf 'console alarm_only 1\n' >&3
+check "A tells the console only warns" "$WORK/cards" "^boreale/$A/playguard/group 0 .*\"warn_only\":true" 90
+check "B takes it" "$WORK/b/sdmc:/config/boreale/agent.log" "when the time is up, the group's choice: a warning only" 90
+order "$A" play_timer_alarm OFF
+check "B's alarm follows A's" "$WORK/b/sdmc:/config/boreale/agent.log" "the group's \"time's up\" alarm written: off" 90
 
 # B unlinks: both sides are cleaned.
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"offline_cap_min\":10,\"members\":[{\"id\":\"$A\",\"state\":\"left\"}]}"

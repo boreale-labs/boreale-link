@@ -431,8 +431,13 @@ minutes shared, 60 played on each of two consoles and 30 minutes given, each
 console may play 30 more, and what one plays of them is no longer there for
 the other. It lifts today's limit above the week the parent set on a console
 (by at most the extra time), then the group's ceiling holds the total. A
-console's own extra time (`add_bonus_time`) is unchanged: it stays that
-console's, on top.
+console's own extra time order (`add_bonus_time`), sent to a **linked**
+console, is the group's too: it is added to the group's extra time, exactly as
+`group_add_bonus_time`. It stays that console's alone when the group has
+nothing to add it to (no limit today), when the console is locked (refused,
+`console_locked`) or stopped for today by `stop_today` (lifting the stop is
+this console's business), and under the policy `ask` (PlayGuard confirms it,
+and gives it to that console).
 
 They are orders like the others: refused when the link only publishes
 (`policy_off`), without `remote_timer_writes` (`timer_writes_disabled`), in
@@ -473,7 +478,14 @@ when the console is unlinked (each console keeps what it then has).
 | The limit of each day | `rules.json` `nominal` (the parent's week) | `days`, 7 values Sunday first, 1440: none |
 | The weekly limit and the first day of the week | `rules.json` `week_budget_min`, `week_first_day` | the same keys |
 | The breaks | `rules.json` `breaks` | `breaks`: `{"interval":30,"pause":5}`, `null` none |
-| The bedtime | the console's parental control | `bedtime`: `{"on":true,"start":1260,"end":420}` (minutes of the day), `{"on":false}`, `null` when the console cannot tell it |
+| The bedtime | the console's parental control | `bedtime`: `{"on":true,"start":1260,"end":420}` (minutes of the day), `{"on":false}`, `null` when it differs from day to day or cannot be told |
+| A bedtime that differs from day to day | the same | `bed_days`: seven entries Sunday first, `null` (none that day) or `[start,end]` |
+| When the time is up | the console's parental control | `warn_only`: `true` a warning only, `false` the software is suspended |
+| The "time's up" alarm | the console's parental control | `alarm_off` |
+
+The last three keys are left out when a console cannot tell them, and an older
+version skips them. `warn_only` is only told while a limit or a bedtime is set
+(a console cannot be set to one or the other without).
 
 Each console tells them in its card (`sync_time`, pure):
 
@@ -491,16 +503,18 @@ Each console tells them in its card (`sync_time`, pure):
 - **Two changes made at once** (the same revision, different settings): each
   console takes the stricter of each setting (the lower limit, the lower
   weekly limit, breaks rather than none and the more frequent ones, a bedtime
-  rather than none, the earlier one) as a new revision, the same on both, so
-  they agree without the parent.
-- What a console cannot tell or hold is skipped, never guessed: a bedtime
-  that differs from day to day is left to that console (`"bedtime":null`).
+  rather than none, the earlier one, day by day; the software suspended, but a
+  warning only when the pauses are on and one console says so, since they need
+  it; the alarm sounding) as a new revision, the same on both, so they agree
+  without the parent.
+- What a console cannot tell or hold is skipped, never guessed.
 
 The agent applies what it takes like a parent's order: `rules.json` is
 rewritten with every other key kept (`sync_rules_set_week`,
 `sync_rules_set_week_first_day`, the breaks and the weekly limit), the
-console's week and bedtime are written, and PlayGuard's history gets
-`group_limits` / `group_bedtime` with source `group` and the id of the console
+console's week, bedtimes, alarm and what happens when the time is up are
+written, and PlayGuard's history gets `group_limits` / `group_bedtime` /
+`group_alarm` with source `group` and the id of the console
 it came from. A linked console that has no `rules.json` gets one, made from
 the week its console holds (`{"schema":1,"active":true,"nominal":[…]}`), and
 rules that were off are turned on: the group's time is held by them. A
@@ -515,9 +529,11 @@ limit of the day applies meanwhile (below). The record,
 the revision across a restart; it follows the `schema` rule and is removed
 when the console is linked to none.
 
-**Known limits.** A limit changed in the console's own settings, or from
-Nintendo's app, is not seen as a change: the rules put the group's back. The
-alarm mode of the bedtime and a bedtime per day are not carried.
+**Known limits.** A day's limit changed in the console's own settings, or from
+Nintendo's app, is not seen as a change: while the rules are on they hold the
+week in `rules.json`, linked or not, and put it back. The bedtime, the alarm
+and what happens when the time is up are read from the console, so a change
+made there does reach the group.
 
 ### The time the group shares
 
@@ -627,8 +643,8 @@ that console's `availability`.
 fast, and each learns the other's minutes with its state (a minute or so). A
 linked console whose counter has not gone back to zero just after its
 midnight is counted for a moment with yesterday's time. A console's own
-extra time (`add_bonus_time`) is that console's alone: for the whole group,
-give it with `group_add_bonus_time`. The group's extra time is for the day of
+extra time (`add_bonus_time`) on a linked console is the group's (see the
+orders for the group). The group's extra time is for the day of
 the console that gave it: a console whose clock tells another day ignores it.
 While PlayGuard is on screen the agent writes no limit, so the group's extra
 time reaches that console's limit when PlayGuard leaves the screen. If the
