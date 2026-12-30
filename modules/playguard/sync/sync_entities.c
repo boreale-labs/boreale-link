@@ -116,12 +116,11 @@ static const SyncEntity ENTITIES[] = {
     { "week_left", "sensor", SyncWrite_None, "Left this week", "{{ value_json.week.left_min }}",
       E_MEASURE ",\"ic\":\"mdi:calendar-end\"", D_STATE },
 
-    // The group of linked consoles (sync_group.h): the play time it shares in a
-    // day (0: none) and the offline buffer, as the common document tells them.
-    // An order goes to any one console of the group, the others take its
-    // revision. Off until asked for: most consoles are in no group.
-    { "group_quota", "number", SyncWrite_Timer, "Common limit", "{{ value_json.quota_min }}",
-      "\"min\":0,\"max\":1440,\"step\":5,\"mode\":\"box\"," E_MINUTES ",\"ent_cat\":\"config\",\"ic\":\"mdi:account-group\"" E_OFF, T_COMMON },
+    // The group of linked consoles (sync_group.h): its offline buffer, as the
+    // common document tells it. An order goes to any one console of the group,
+    // the others take its revision. Off until asked for: most consoles are in
+    // no group. What the group shares in a day is the day's limit: the limit
+    // numbers above set it for the whole group.
     { "group_offline_cap", "number", SyncWrite_Timer, "Offline buffer", "{{ value_json.offline_cap_min }}",
       "\"min\":0,\"max\":1440,\"step\":1,\"mode\":\"box\"," E_MINUTES ",\"ent_cat\":\"config\",\"ic\":\"mdi:wifi-off\"" E_OFF, T_COMMON },
 

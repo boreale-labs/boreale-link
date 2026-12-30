@@ -54,7 +54,6 @@ typedef enum {
     SyncIntent_Discovery,       // on
     // The group of linked consoles (sync_group.h): group.json, not the console.
     // New kinds go here, at the end: the values cross the agent's IPC.
-    SyncIntent_GroupQuota,      // minutes the group shares in a day, 0 = no common limit
     SyncIntent_GroupOfflineCap, // minutes of the offline buffer
     SyncIntent_GroupBonusTime,  // minutes of extra time for the whole group, today
 } SyncIntentKind;
