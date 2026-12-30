@@ -62,6 +62,15 @@ uint32_t bl_relay_agent_version(char *out, size_t cap);
 uint32_t bl_relay_shutdown(void);
 uint32_t bl_relay_resume(void);
 
+// The waiting backup of `homebrew` (boreale-kit's core/outbox.h), before an
+// app writes or reads it: the agent leaves it alone, and stops a sending under
+// way. `*busy` true: it has not let go yet, call again before touching the
+// files. The hold lasts until bl_relay_outbox_release or the end of the
+// process, on a session of its own. An error: no agent, or one that does not
+// send backups (too old, or on a Switch 2): the app goes on as without one.
+uint32_t bl_relay_outbox_hold(const char *homebrew, bool *busy);
+void bl_relay_outbox_release(void);
+
 #ifdef __cplusplus
 }
 #endif

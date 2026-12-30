@@ -15,6 +15,7 @@
 //   pg order                                 PlayGuard takes the next order: `OK order <id> <entity> <kind> <minutes>` or `OK order none`
 //   pg answer <id> <yes|no>                  the parent's answer to it
 //   console <command…>                       the made-up console (fake_console.c)
+//   outbox hold <homebrew> | outbox release  an app takes its waiting backup (one session, `release` ends it)
 //   crash                                    exit at once, the last will not sent
 //
 // Answers: `OK …` or `ERR …`; and, as they come, `ORDER <module> <sub> <payload>`.
@@ -138,6 +139,30 @@ static void relay_control(uint32_t cmd, const char *what)
     memset(&c, 0, sizeof(c));
     const uint32_t rc = call_relay(&slot, cmd, &c);
     say(rc ? "ERR %s (rc 0x%x)" : "OK %s", what, (unsigned)rc);
+}
+
+#define HOLD_SESSION 1000   // the one session that holds here
+
+static void outbox_hold(const char *homebrew)
+{
+    uint32_t busy = 0;
+    int slot = -1;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.session = HOLD_SESSION;
+    c.buf = homebrew; c.buf_len = strlen(homebrew) + 1;
+    c.out = &busy; c.out_cap = sizeof(busy);
+    const uint32_t rc = call_relay(&slot, BlRelayCmd_OutboxHold, &c);
+    if (rc) say("ERR outbox hold (rc 0x%x)", (unsigned)rc);
+    else say("OK outbox hold %s", busy ? "busy" : "free");
+}
+
+static void outbox_release(void)
+{
+    pthread_mutex_lock(&g_lock);
+    agent_relay_unhold(&g_relay, HOLD_SESSION);
+    pthread_mutex_unlock(&g_lock);
+    say("OK outbox release");
 }
 
 static uint32_t call_pg(uint32_t cmd, AgentCall *c)
@@ -290,6 +315,10 @@ static void command(char *line)
         pg_close();
     } else if (sscanf(line, "pg foreground %39s", b) == 1) {
         pg_foreground(b[0] == '1');
+    } else if (sscanf(line, "outbox hold %39s", a) == 1) {
+        outbox_hold(a);
+    } else if (!strcmp(line, "outbox release")) {
+        outbox_release();
     } else if (!strcmp(line, "crash")) {
         _exit(0);
     } else {

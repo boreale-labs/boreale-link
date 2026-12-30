@@ -50,6 +50,11 @@ typedef enum {
     BlRelayCmd_Resume   = 7,   // come back: the update did not happen, or is done (a restart comes back by itself)
     BlRelayCmd_SetVersion  = 8,   // in buffer: the homebrew's whole version (after Hello, whose copy may be cut)
     BlRelayCmd_InfoVersion = 9,   // control. out buffer: the agent's whole version, NUL-terminated
+    // control. in buffer: a homebrew's id. out: a u32, 1 while the agent is at
+    // that homebrew's waiting backup (boreale-kit's core/outbox.h): ask again.
+    // Once 0, the box is the session's until it releases it or ends.
+    BlRelayCmd_OutboxHold    = 10,
+    BlRelayCmd_OutboxRelease = 11,  // control. in buffer: the homebrew's id
     // kaiHEN plugin only, first on a session: the rest of it is the relay's.
     // Outside `pg:agent`'s numbers (AgentCmd_*): a plugin from before it answers
     // an unknown command, and the homebrew keeps its own connection.

@@ -253,6 +253,35 @@ uint32_t bl_relay_resume(void)
     return rc;
 }
 
+// The hold lives as long as its session: one of its own, apart from the
+// module's and from the control calls'.
+static Service s_hold;
+static bool    s_holding;
+
+uint32_t bl_relay_outbox_hold(const char *homebrew, bool *busy)
+{
+    *busy = false;
+    if (!s_holding) {
+        const Result rc = control_open(&s_hold);
+        if (R_FAILED(rc)) return rc;
+        s_holding = true;
+    }
+    u32 at_it = 0;
+    const Result rc = serviceDispatchOut(&s_hold, BlRelayCmd_OutboxHold, at_it,
+                                         .buffer_attrs = { SfBufferAttr_In | SfBufferAttr_HipcMapAlias },
+                                         .buffers = { { homebrew, strlen(homebrew) + 1 } });
+    if (R_SUCCEEDED(rc)) *busy = at_it != 0;
+    else bl_relay_outbox_release();
+    return rc;
+}
+
+void bl_relay_outbox_release(void)
+{
+    if (!s_holding) return;
+    serviceClose(&s_hold);   // the agent drops the session's holds
+    s_holding = false;
+}
+
 #else   // not the console: no agent
 
 bool bl_relay_available(void)
@@ -319,5 +348,14 @@ uint32_t bl_relay_resume(void)
 {
     return 1;
 }
+
+uint32_t bl_relay_outbox_hold(const char *homebrew, bool *busy)
+{
+    (void)homebrew;
+    *busy = false;
+    return 1;
+}
+
+void bl_relay_outbox_release(void) {}
 
 #endif

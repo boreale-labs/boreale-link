@@ -23,6 +23,8 @@ extern "C" {
 
 #define AGENT_RELAY_SESSIONS 2
 #define AGENT_RELAY_OUTBOX   4    // publications waiting, per session
+#define AGENT_RELAY_HOLDS    4    // waiting backups held by their apps
+#define AGENT_HOMEBREW_MAX   129  // a homebrew's id, with its NUL (outbox.h's)
 
 // The wire structures (BlRelayHello, BlRelayHelloReply, BlRelayStatus) are
 // boreale-link's bl_relay.h, the same text the homebrews' client compiles.
@@ -44,7 +46,15 @@ typedef struct {
 } AgentRelaySession;
 
 typedef struct {
+    uint32_t session;   // 0: free
+    char     homebrew[AGENT_HOMEBREW_MAX];
+} AgentRelayHold;
+
+typedef struct {
     AgentRelaySession sessions[AGENT_RELAY_SESSIONS];
+    AgentRelayHold    holds[AGENT_RELAY_HOLDS];
+    char              sending[AGENT_HOMEBREW_MAX];   // the box the agent is at ("" none)
+    bool              backups;    // the agent sends waiting backups: false, the holds are unknown commands
     char              console_id[SYNC_ID_LEN + 1];
     bool              online;     // written by the main loop
     bool              leaving;    // a manager asked it to leave the broker (BlRelayCmd_Shutdown), until Resume or BL_RELAY_LEAVE_MS
@@ -72,6 +82,14 @@ bool agent_relay_leaving(AgentRelay *r, uint64_t now_ms);
 uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall *c);
 // The session ended (Close, exit or crash): its orders and publications go.
 void agent_relay_closed(AgentRelay *r, int slot);
+
+// A session of any kind ended: the boxes it held are the agent's again.
+void agent_relay_unhold(AgentRelay *r, uint32_t session);
+// The agent's side of the waiting backups (agent_outbox.c): it begins on one
+// only when no session holds it, and ends before a hold is told it is free.
+bool agent_relay_send_begin(AgentRelay *r, const char *homebrew);
+void agent_relay_send_end(AgentRelay *r);
+bool agent_relay_held(const AgentRelay *r, const char *homebrew);
 
 // The main loop's side. Moves the oldest publication of any session into
 // `topic` (`<module>/<sub>`, to append to the base) and `payload`; false when

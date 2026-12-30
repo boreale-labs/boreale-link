@@ -197,6 +197,8 @@ jobs:
         run: boreale-link/agent/host/smoke.sh
       - name: Two consoles linked as a group, against a broker
         run: boreale-link/agent/host/smoke-group.sh
+      - name: A waiting backup, sent to a made-up Lantern server
+        run: boreale-link/agent/host/smoke-outbox.py
 
   # The one required check: fails if a job that ran failed or was cancelled;
   # skipped jobs (nothing relevant in the diff) pass.

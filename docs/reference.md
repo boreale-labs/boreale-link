@@ -886,6 +886,49 @@ The oldest kaiHEN supported is 1.0.0. `console_kaihen_support_read()`
 a homebrew to ask for the update; see
 [the agent's README](../agent/README.md#the-oldest-kaihen-supported).
 
+## The waiting backups
+
+An app of the console writes a backup, already encrypted, on the SD card before
+it sends it (boreale-kit's `core/outbox.h`,
+`sd:/config/boreale/outbox/<homebrew>/`). When the app is closed before the
+end, the agent sends it (`agent/source/agent_outbox.c`), with the access the
+app sealed in `lantern.json`. It never has the key the backup is encrypted
+with.
+
+**Holding a box.** Before it writes or reads its box, an app calls
+`bl_relay_outbox_hold(homebrew, &busy)` and waits while `busy`
+(`BlRelayCmd_OutboxHold`): the agent leaves a held box alone and stops a
+sending under way. The hold ends with `bl_relay_outbox_release` or with the
+process. The protocol stays 1: an agent from before these commands, or one
+that sends no backups (a Switch 2 for now), answers an unknown command, and
+the app goes on as without one.
+
+**When it sends.** Only with no game in front, the network up and the agent not
+asked to leave; the remote link may be off. A game started, a hold or a
+Shutdown stops an upload, and that try does not count. A failure that may pass
+is tried again after 1, 5 and 30 minutes, then each hour, until `expires`
+(seven days at most).
+
+**What it asks first.** The handshake without the token, to check the server's
+`uid` (a LAN address is another device's on another network), then with it.
+
+| What the server says | `send.json` |
+|---|---|
+| `200` or `201` | `state` `sent` |
+| `403` `agreement_required` | `failed`, `terms` |
+| `401`, or an anonymous account | `failed`, `signed_out` |
+| Backups closed, the right withdrawn, `404`, another `403` | `failed`, `closed` |
+| A frozen account, `400`, `422` | `failed`, `refused` |
+| Above `app_backup_size`; `413` under it | `failed`, `too_large`; `full` |
+| Another `uid` at the box's only address | `failed`, `other_server` |
+| No answer, `408`, `429`, `5xx` | still `pending`, `tries` and `tried` written |
+
+A pinned server key is `failed`, `pinned`, with nothing sent. A signature
+refused as expired is made again with the server's clock (SPEC.md `L-5.4-8`).
+When `lantern.json` no longer holds the server, both files of the box are
+erased. Once `sent` or `failed`, `send.bin` is erased and `send.json` stays for
+the app to read. A newer `send.json` or `lantern.json` is left as it is.
+
 ## Tests
 
 ```sh

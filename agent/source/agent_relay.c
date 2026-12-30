@@ -201,6 +201,67 @@ static uint32_t info_version(const AgentRelay *r, AgentCall *c)
     return 0;
 }
 
+bool agent_relay_held(const AgentRelay *r, const char *homebrew)
+{
+    for (int i = 0; i < AGENT_RELAY_HOLDS; i++)
+        if (r->holds[i].session && !strcmp(r->holds[i].homebrew, homebrew)) return true;
+    return false;
+}
+
+void agent_relay_unhold(AgentRelay *r, uint32_t session)
+{
+    for (int i = 0; i < AGENT_RELAY_HOLDS; i++)
+        if (session && r->holds[i].session == session) memset(&r->holds[i], 0, sizeof(r->holds[i]));
+}
+
+bool agent_relay_send_begin(AgentRelay *r, const char *homebrew)
+{
+    if (r->sending[0] || strlen(homebrew) >= sizeof(r->sending) || agent_relay_held(r, homebrew)) return false;
+    snprintf(r->sending, sizeof(r->sending), "%s", homebrew);
+    return true;
+}
+
+void agent_relay_send_end(AgentRelay *r) { r->sending[0] = '\0'; }
+
+// The homebrew's id of a hold or a release, "" when the buffer has none.
+static void homebrew_of(const AgentCall *c, char out[AGENT_HOMEBREW_MAX])
+{
+    const char *b = (const char *)c->buf;
+    size_t n = b ? strnlen(b, c->buf_len) : 0;
+    if (n >= AGENT_HOMEBREW_MAX) n = 0;
+    if (n) memcpy(out, b, n);
+    out[n] = '\0';
+}
+
+static uint32_t hold(AgentRelay *r, AgentCall *c)
+{
+    char id[AGENT_HOMEBREW_MAX];
+    homebrew_of(c, id);
+    if (!id[0] || !c->session || !c->out || c->out_cap < sizeof(uint32_t)) return AGENT_RC_BAD_INPUT;
+    AgentRelayHold *h = NULL;
+    for (int i = 0; i < AGENT_RELAY_HOLDS; i++) {
+        if (r->holds[i].session == c->session && !strcmp(r->holds[i].homebrew, id)) h = &r->holds[i];
+    }
+    for (int i = 0; i < AGENT_RELAY_HOLDS && !h; i++)
+        if (!r->holds[i].session) h = &r->holds[i];
+    if (!h) return AGENT_RC_FULL;
+    h->session = c->session;
+    snprintf(h->homebrew, sizeof(h->homebrew), "%s", id);
+    const uint32_t busy = !strcmp(r->sending, id);
+    memcpy(c->out, &busy, sizeof(busy));
+    c->out_len = sizeof(busy);
+    return 0;
+}
+
+static uint32_t release(AgentRelay *r, const AgentCall *c)
+{
+    char id[AGENT_HOMEBREW_MAX];
+    homebrew_of(c, id);
+    for (int i = 0; i < AGENT_RELAY_HOLDS; i++)
+        if (r->holds[i].session == c->session && !strcmp(r->holds[i].homebrew, id)) memset(&r->holds[i], 0, sizeof(r->holds[i]));
+    return 0;
+}
+
 uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall *c)
 {
     if (cmd == BlRelayCmd_Hello) return hello(r, slot, c);
@@ -209,6 +270,8 @@ uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall 
     case BlRelayCmd_InfoVersion: return info_version(r, c);
     case BlRelayCmd_Shutdown: r->leaving = true; r->leaving_at = 0; return 0;
     case BlRelayCmd_Resume:   r->leaving = false; return 0;
+    case BlRelayCmd_OutboxHold:    return r->backups ? hold(r, c) : AGENT_RC_UNKNOWN_CMD;
+    case BlRelayCmd_OutboxRelease: return r->backups ? release(r, c) : AGENT_RC_UNKNOWN_CMD;
     default: break;
     }
     AgentRelaySession *s = session_at(r, *slot);

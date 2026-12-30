@@ -23,7 +23,7 @@ SOURCES = [AGENT / "source", ROOT / "modules/playguard/core", ROOT / "modules/pl
 # them must be listed, but for pctl's last resort, which only applications have.
 LIBNX = {
     "set": ["set"], "setsys": ["set:sys"], "psm": ["psm"], "ts": ["ts"], "apm": ["apm"], "nifm": ["nifm:u"],
-    "spl": ["spl:"], "fs": ["fsp-srv"], "time": ["time:u"], "pdmqry": ["pdm:qry"], "ssl": ["ssl"],
+    "spl": ["spl:"], "splCrypto": ["spl:mig"], "fs": ["fsp-srv"], "time": ["time:u"], "pdmqry": ["pdm:qry"], "ssl": ["ssl"],
     "socket": ["bsd:u", "bsd:s", "sfdnsres"], "pctl": ["pctl:a", "pctl:s", "pctl:r"],
 }
 NO_SERVICE = {"sm"}   # sm itself is a named port
@@ -59,7 +59,7 @@ def main():
             opened.setdefault(arg.strip('"') if arg[0] == '"' else defines.get(arg, arg), name)
         for arg in re.findall(r'\bsmRegisterService\([^,]+,\s*smEncodeName\(("[^"]+"|\w+)\)', src):
             offered.setdefault(arg.strip('"') if arg[0] == '"' else defines.get(arg, arg), name)
-        for lib in re.findall(r"\b([a-z]+)Initialize\(", src):
+        for lib in re.findall(r"\b([a-z]+(?:Crypto)?)Initialize\(", src):
             if lib in NO_SERVICE or APPS_ONLY.get(lib) == name:
                 continue
             if lib not in LIBNX:
