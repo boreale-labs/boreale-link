@@ -7,8 +7,8 @@ name: components
 # at the commit agent/KIT_REF names (agent/README.md).
 #
 # The artifact is named after the build, as PlayGuard names its own:
-# boreale-link-<version>-<ref>-<commit>-agent. <ref> is pr101, main, release (a tag) or the
-# branch of a run by hand; <commit> is a pull request's head, not its merge commit.
+# boreale-link-<version>-<ref>-<commit>-agent. <ref> is pr101, main, release (a tag) or dev
+# (a run by hand on another branch); <commit> is a pull request's head, not its merge commit.
 on:
   workflow_call:
     inputs:
@@ -62,8 +62,11 @@ jobs:
             HEAD_SHA=$(git rev-parse HEAD)
             ref=release channel=release
           elif [ -n "$PR" ]; then ref="pr$PR" channel=pr
-          else ref=$(printf '%s' "$REF_NAME" | tr -c 'A-Za-z0-9._' '-' | tr -s '-' | cut -c1-20)
-            if [ "$REF_NAME" = main ]; then channel=main; else channel=commit; fi
+          elif [ "$REF_NAME" = main ]; then ref=main channel=main
+          # A run by hand on any other branch (the release pull request's dry
+          # run among them): a branch name does not fit in a version shown on
+          # screen, and the commit says which build it is.
+          else ref=dev channel=commit
           fi
           sha7=${HEAD_SHA:0:7}
           if [ -n "$TAG" ]; then build="$version+$sha7"; else build="$version-$ref+$sha7"; fi
