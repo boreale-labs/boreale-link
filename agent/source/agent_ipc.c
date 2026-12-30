@@ -33,6 +33,8 @@ static Thread s_thread;
 static Handle s_handles[MAX_HANDLES];
 static Kind   s_kind[MAX_HANDLES];
 static int    s_slot[MAX_HANDLES];           // a relay session's place in g_relay (-1: not open)
+static u32     s_serial[MAX_HANDLES];         // each accepted session's own number (bl:link's holds)
+static u32     s_serials;
 static s32    s_count;
 static Handle s_app;                         // the session that said Hello
 
@@ -72,6 +74,8 @@ static const char *relay_cmd_name(uint32_t cmd)
     case BlRelayCmd_Resume: return "Resume";
     case BlRelayCmd_SetVersion: return "SetVersion";
     case BlRelayCmd_InfoVersion: return "InfoVersion";
+    case BlRelayCmd_OutboxHold: return "OutboxHold";
+    case BlRelayCmd_OutboxRelease: return "OutboxRelease";
     default: return "?";
     }
 }
@@ -84,6 +88,7 @@ static void close_session(s32 index)
     if (s_kind[index] == K_RELAY) {
         mutexLock(&g_lock);
         agent_relay_closed(&g_relay, s_slot[index]);
+        agent_relay_unhold(&g_relay, s_serial[index]);
         mutexUnlock(&g_lock);
     } else if (h == s_app) {
         s_app = INVALID_HANDLE;
@@ -96,6 +101,7 @@ static void close_session(s32 index)
         s_handles[i] = s_handles[i + 1];
         s_kind[i] = s_kind[i + 1];
         s_slot[i] = s_slot[i + 1];
+        s_serial[i] = s_serial[i + 1];
     }
     s_count--;
 }
@@ -158,6 +164,7 @@ static bool handle(s32 index)
     u8 out[sizeof(AgentRecords) > sizeof(AgentHelloReply) ? sizeof(AgentRecords) : sizeof(AgentHelloReply)];
     c.out = out;
     c.out_cap = sizeof(out);
+    c.session = s_serial[index];
 
 #ifdef AGENT_CARDS
     // Another homebrew's cards, drawn by the agent while its own are on
@@ -308,6 +315,7 @@ static void serve(void *arg)
                     s_handles[i] = s_handles[i + 1];
                     s_kind[i] = s_kind[i + 1];
                     s_slot[i] = s_slot[i + 1];
+                    s_serial[i] = s_serial[i + 1];
                 }
                 s_count--;
                 continue;
@@ -336,6 +344,7 @@ static void serve(void *arg)
                 s_handles[s_count] = session;
                 s_kind[s_count] = s_kind[index] == K_PORT_PG ? K_PG : K_RELAY;
                 s_slot[s_count] = -1;
+                s_serial[s_count] = ++s_serials;
                 s_count++;
             } else {
                 ALOG(BL_LOG_WARN, "ipc", "no room for another session (%d handles): refused", (int)s_count);

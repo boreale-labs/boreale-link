@@ -26,6 +26,7 @@
 		"apm",
 		"omm",
 		"spl:",
+		"spl:mig",
 		"time:u",
 		"pdm:qry",
 		"bsd:u",

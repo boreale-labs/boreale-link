@@ -39,6 +39,7 @@
 #include <switch.h>
 
 #include "agent_core.h"
+#include "agent_outbox.h"
 #include "agent_host.h"
 #include "agent_relay.h"
 #include "bl_agent_conf.h"
@@ -3338,6 +3339,82 @@ static void checks_conf(BlAgentConf *conf, uint64_t *mtime)
     log_conf_apply(conf);
 }
 
+// ---- the waiting backups ----
+// agent_outbox.c, on the checks thread. It needs the network with the link on
+// or off, and no game in front: the loop brings the sockets up and reads what
+// is in front while a backup is due (outbox_look).
+
+#ifndef CHECKS_TICK_MS
+#define CHECKS_TICK_MS 10000
+#endif
+#define OUTBOX_LOOK_MS 2000ULL
+
+static volatile bool g_outbox_due;
+static volatile int  g_outbox_game = -1;   // -1 not known, 0 none in front, 1 one is
+
+static bool sockets_up(void);
+
+static void outbox_look(uint64_t now)
+{
+    static uint64_t looked;
+    if (!g_outbox_due) {
+        g_outbox_game = -1;
+        return;
+    }
+    if (!g_stopped) sockets_up();
+    if (looked && now - looked < OUTBOX_LOOK_MS) return;
+    looked = now;
+    u64 playing = 0, since = 0, waiting = 0;
+    // A read that fails keeps a game in front: rather late than in its way.
+    g_outbox_game = R_SUCCEEDED(playstats_front(&playing, &since, &waiting)) && !playing ? 0 : 1;
+}
+
+#ifndef __SWITCH2__
+static bool outbox_ready(void *ctx)
+{
+    (void)ctx;
+    return g_sockets && !g_stopped && g_outbox_game == 0 && !agent_exit_requested();
+}
+
+static bool outbox_begin(void *ctx, const char *homebrew)
+{
+    (void)ctx;
+    mutexLock(&g_lock);
+    const bool ours = agent_relay_send_begin(&g_relay, homebrew);
+    mutexUnlock(&g_lock);
+    return ours;
+}
+
+static bool outbox_held(void *ctx, const char *homebrew)
+{
+    (void)ctx;
+    mutexLock(&g_lock);
+    const bool held = agent_relay_held(&g_relay, homebrew);
+    mutexUnlock(&g_lock);
+    return held;
+}
+
+static void outbox_end(void *ctx)
+{
+    (void)ctx;
+    mutexLock(&g_lock);
+    agent_relay_send_end(&g_relay);
+    mutexUnlock(&g_lock);
+}
+
+static int64_t outbox_now(void *ctx)
+{
+    (void)ctx;
+    return checks_now();
+}
+
+static void outbox_hide(void *ctx, const char *host)
+{
+    (void)ctx;
+    log_hide(BlRedact_Broker, host);
+}
+#endif
+
 static uint64_t checks_retry_ms(unsigned fails)
 {
     const unsigned shift = fails > 4 ? 4 : (fails ? fails - 1 : 0);
@@ -3354,10 +3431,19 @@ static void checks_thread(void *arg)
     unsigned versions_fails = 0, clock_fails = 0;
     bool loaded = false;
     bl_agent_conf_defaults(&conf);
+#ifndef __SWITCH2__
+    static AgentOutboxEnv outbox = { .root = "sdmc:/", .now = outbox_now, .ready = outbox_ready, .begin = outbox_begin,
+                                     .held = outbox_held, .end = outbox_end, .hide = outbox_hide };
+    agent_outbox_platform(&outbox);
+#endif
     for (;;) {
-        svcSleepThread(10000000000ULL);
+        svcSleepThread((u64)CHECKS_TICK_MS * 1000000ULL);
         if (!s_sd_mounted) continue;
         checks_conf(&conf, &conf_mtime);
+#ifndef __SWITCH2__
+        // Not on a Switch 2 yet: spl and ssl were never tried in a kaiHEN plugin.
+        g_outbox_due = agent_outbox_step(&outbox);
+#endif
         if (!loaded) {
             // The last reading, from the card: a restart does not start over.
             static char text[1024];
@@ -4892,6 +4978,9 @@ int agent_run(void)
     agent_shared_init(&g_shared, AGENT_VERSION);
     agent_relay_init(&g_relay);
     agent_relay_set_version(&g_relay, AGENT_VERSION);
+#ifndef __SWITCH2__
+    g_relay.backups = true;
+#endif
     {
         char fw[16];
         sysinfo_version_string(hosversionGet(), fw, sizeof(fw));
@@ -4960,6 +5049,7 @@ int agent_run(void)
         const bool shutdown = agent_relay_leaving(&g_relay, now);
         const bool front = agent_app_in_front(&g_shared);
         mutexUnlock(&g_lock);
+        outbox_look(now);
         if (shutdown && !g_stopped) {
             engine_stop();   // "offline", DISCONNECT
             g_stopped = true;

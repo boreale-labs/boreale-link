@@ -21,6 +21,7 @@ and pure code; `agent/KIT_REF` names the commit).
 ```sh
 make -C agent/host                      # -> agent/host/out/boreale-link-host
 agent/host/smoke.sh                     # needs mosquitto and mosquitto-clients
+agent/host/smoke-outbox.py              # waiting backups sent to a made-up Lantern server, the link off (Python only)
 agent/host/smoke-group.sh               # two agents linked as a group: the same play-time settings, the day's limit shared, orders; one takes the other's play time
 agent/host/out/boreale-link-host <dir> [<commands>]
 ```
@@ -57,6 +58,7 @@ broker sends it).
 | `pg order` | takes the next order (`PopOrder`): `OK order <id> <entity> <kind> <minutes>`, or `OK order none` |
 | `pg answer <id> <yes\|no>` | the parent's answer (`OrderResult`) |
 | `console <command>` | the made-up console, below |
+| `outbox hold <homebrew>`, `outbox release` | an app takes its waiting backup (`OK outbox hold free` or `busy`), and gives it back |
 | `crash` | exits at once: the broker sends the last will |
 
 An order for a relaying homebrew comes out as `ORDER <module> <sub> <payload>`.

@@ -89,7 +89,8 @@ bool lantern_request(const LanternRequest *rq, BlHttpResult *out)
     };
     char headers[1280];
     size_t n = bl_sign_headers(&s, rq->scratch, rq->scratch_size, headers, sizeof(headers));
-    if (!n || (rq->headers && strlen(rq->headers) >= sizeof(headers) - n)) {
+    // Nothing to write is not a failure: the look taken without a token.
+    if ((!n && (rq->token || rq->read_body)) || (rq->headers && strlen(rq->headers) >= sizeof(headers) - n)) {
         wipe(headers, sizeof(headers));
         return refuse(out, "cannot write the request's headers");
     }

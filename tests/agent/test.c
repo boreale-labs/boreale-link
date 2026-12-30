@@ -383,6 +383,43 @@ static void test_unsent(void)
     CHECK(agent_take_doc(s.names, &s.names_info, out, sizeof(out)) == 2);
 }
 
+// A waiting backup: held by its app, or the agent's, never both.
+static void test_holds(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    int slot = -1;
+    uint32_t busy = 9;
+    static const char GUARD[] = "dev.boreale.playguard";
+    AgentCall c = { .buf = GUARD, .buf_len = sizeof(GUARD), .out = &busy, .out_cap = sizeof(busy), .session = 7 };
+    // An agent that sends none: an app takes the command as unknown.
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxHold, &c) == AGENT_RC_UNKNOWN_CMD);
+    r.backups = true;
+    CHECK(agent_relay_send_begin(&r, GUARD) && !agent_relay_held(&r, GUARD));
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxHold, &c) == 0 && c.out_len == 4 && busy == 1);
+    CHECK(agent_relay_held(&r, GUARD));
+    agent_relay_send_end(&r);
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxHold, &c) == 0 && busy == 0);   // again: the same hold
+    CHECK(!agent_relay_send_begin(&r, GUARD) && agent_relay_send_begin(&r, "org.example.shelf"));
+    agent_relay_send_end(&r);
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxRelease, &c) == 0 && !agent_relay_held(&r, GUARD));
+    // The session's end lets go, another session's release does not.
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxHold, &c) == 0);
+    c.session = 8;
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxRelease, &c) == 0 && agent_relay_held(&r, GUARD));
+    agent_relay_unhold(&r, 7);
+    CHECK(!agent_relay_held(&r, GUARD));
+    // No room, no id.
+    for (uint32_t i = 1; i <= AGENT_RELAY_HOLDS; i++) {
+        c.session = i;
+        CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxHold, &c) == 0);
+    }
+    c.session = 99;
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxHold, &c) == AGENT_RC_FULL);
+    c.buf_len = 0;
+    CHECK(agent_relay_dispatch(&r, &slot, BlRelayCmd_OutboxHold, &c) == AGENT_RC_BAD_INPUT);
+}
+
 static void test_utc_offset(void)
 {
     // 2026-12-21 23:06:06 UTC is 2026-12-22 00:06:06 in Paris: one hour, not minus 23.
@@ -404,6 +441,7 @@ int main(void)
     test_confirms_group();
     test_relay();
     test_leaving_ends();
+    test_holds();
     test_records_file();
     test_whose_records();
     test_unsent();
