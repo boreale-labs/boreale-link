@@ -15,6 +15,7 @@
 //     log_max_kb=512              size of agent.log before it rotates (256-2048)
 //     log_keep_files=3            rotated files kept, agent.log.1 … .N (1-10)
 //     pulse=1                     life marks in agent-pulse.log, to date a freeze (default; 0 stops them)
+//     notify=0                    cards on the screen (Switch 2 only; off by default, 1 turns them on)
 //
 // schema 2 added the three log keys (a schema 1 file reads with their
 // defaults, and is written as schema 2 on the next save). The journal is
@@ -22,7 +23,8 @@
 // homebrew to offer only in its developer mode, it costs the agent nothing
 // while off. `pulse` came later without a new schema (a key added): a file
 // without it reads as on, and an older writer keeps it as a key it does not know.
-// The marks are BL_AGENT_PULSE_FILE (bl_pulse.h gives the line).
+// The marks are BL_AGENT_PULSE_FILE (bl_pulse.h gives the line). `notify`
+// came the same way; sync_cards.h says what the cards tell.
 //
 // A homebrew offers the keys through the setters below, then writes the
 // file with bl_agent_conf_write (after bl_agent_conf_may_write); the agent
@@ -60,6 +62,7 @@ typedef struct {
     uint32_t log_max_kb;
     uint32_t log_keep_files;
     bool     pulse;             // life marks on the card
+    bool     notify;            // cards on the screen (Switch 2)
     BlKvFile file;
     char     kept[BL_AGENT_CONF_KEPT_MAX];
 } BlAgentConf;
@@ -75,6 +78,7 @@ bool   bl_agent_ntp_valid(const char *host);
 void   bl_agent_conf_set_check_versions(BlAgentConf *c, bool on);
 void   bl_agent_conf_set_check_clock(BlAgentConf *c, bool on);
 void   bl_agent_conf_set_pulse(BlAgentConf *c, bool on);
+void   bl_agent_conf_set_notify(BlAgentConf *c, bool on);
 bool   bl_agent_conf_set_ntp_server(BlAgentConf *c, const char *host);
 // Warn is not a setting (it comes with Info): refused (false, nothing changed).
 bool   bl_agent_conf_set_log_level(BlAgentConf *c, BlLogLevel level);

@@ -75,6 +75,8 @@
 #include "sync_seen.h"
 #include "sync_titles.h"
 #include "sync_watch.h"
+#include "agent_cards.h"
+#include "sync_cards.h"
 #include "core/sysinfo.h"
 #include "time_ops.h"
 #include "core/write_guard.h"
@@ -328,8 +330,12 @@ static void log_flush(uint64_t now)
 
 // agent.conf's level and rotation, applied: the checks thread reads the file
 // when its date changes, and once at start (before the first line).
+static bool g_notify;   // agent.conf's notify: cards on the screen (agent_cards.h)
+static bool g_cards_reading;   // a reading for the cards alone: no event of the broker to tell
+
 static void log_conf_apply(const BlAgentConf *c)
 {
+    __atomic_store_n(&g_notify, c->notify, __ATOMIC_RELAXED);
     const int was = g_log_level;
     g_log_level = (int)c->log_level;
     bl_trace_level_set(c->log_level);
@@ -1025,6 +1031,8 @@ static const char *remember_app_version(void)
     return g_conf_app_version[0] ? g_conf_app_version : NULL;
 }
 
+static void cards_feed(const SyncSnapshot *s);
+
 static size_t own_state(char *out, size_t cap)
 {
     static PctlStatus st;
@@ -1145,10 +1153,13 @@ static size_t own_state(char *out, size_t cap)
     }
     // What changed since the last snapshot (a game started, a few minutes
     // left, games blocked): events, published after this state.
-    static SyncWatch watch;
-    SyncNotice notices[SYNC_NOTICE_MAX];
-    const size_t n_notices = sync_watch_step(&watch, &s, notices);
-    sync_engine_notices(&g_engine, notices, n_notices);
+    if (!g_cards_reading) {
+        static SyncWatch watch;
+        SyncNotice notices[SYNC_NOTICE_MAX];
+        const size_t n_notices = sync_watch_step(&watch, &s, notices);
+        sync_engine_notices(&g_engine, notices, n_notices);
+    }
+    cards_feed(&s);
     return sync_state_build(&s, out, cap);
 }
 
@@ -4707,6 +4718,60 @@ static void relay_pump(void)
     }
 }
 
+// ---- the cards on the screen ----
+
+static uint64_t g_cards_read_at;
+
+// What this snapshot says to the player. The cards keep their own watch: the
+// events of the broker are not touched by them.
+static void cards_feed(const SyncSnapshot *s)
+{
+    static SyncWatch watch;
+    static SyncCards cards;
+    if (!agent_cards_on()) {
+        memset(&watch, 0, sizeof(watch));
+        memset(&cards, 0, sizeof(cards));
+        return;
+    }
+    g_cards_read_at = bl_now_ms();
+    SyncNotice notices[SYNC_NOTICE_MAX];
+    const size_t n_notices = sync_watch_step(&watch, s, notices);
+    // Today's extra time: this console's, and the group's.
+    int extra = g_common.extra_min;
+    if (s->local_date && s->weekday >= 0 && g_records.extra_weekday == s->weekday && !strcmp(g_records.extra_date, s->local_date) &&
+        g_records.extra_base != PT_DAY_NOLIMIT && g_records.extra_value > g_records.extra_base)
+        extra += g_records.extra_value - g_records.extra_base;
+    const bool alarm_on = !s->timer || !s->timer->alarm_disabled_valid || !s->timer->alarm_disabled;
+    SyncCard out[SYNC_CARDS_MAX];
+    const size_t n = sync_cards_step(&cards, notices, n_notices, s->local_date, extra, alarm_on, out);
+    if (!n) return;
+    // PlayGuard's words, read when there is something to say.
+    static char file[1024];
+    static SyncCardTexts texts;
+    sync_cards_texts(&texts, file, read_file("sdmc:/" SYNC_CARDS_FILE, file, sizeof(file)));
+    for (size_t i = 0; i < n; i++) {
+        char title[SYNC_CARDS_TITLE_MAX], text[SYNC_CARDS_TEXT_MAX];
+        sync_cards_words(&texts, &out[i], title, text);
+        agent_cards_show(title, text, out[i].kind != SyncCard_Added);
+    }
+}
+
+#define CARDS_EVERY_MS 30000u
+
+// The engine reads the console only while the broker answers: without it, the
+// cards still need a reading of their own.
+static void cards_tick(uint64_t now, bool app_front)
+{
+    agent_cards_set(__atomic_load_n(&g_notify, __ATOMIC_RELAXED) && g_module_on && !g_stopped);
+    if (!agent_cards_on() || app_front || sync_engine_online(&g_engine)) return;
+    if (g_cards_read_at && now - g_cards_read_at < CARDS_EVERY_MS) return;
+    static char doc[SYNC_SCRATCH_SIZE];
+    phase("the cards on the screen");
+    g_cards_reading = true;
+    own_state(doc, sizeof(doc));
+    g_cards_reading = false;
+}
+
 static void publish_status(void)
 {
     mutexLock(&g_lock);
@@ -4921,6 +4986,7 @@ int agent_run(void)
             }
             relay_pump();   // the homebrews are told that the link is off
             rules_tick(now, front);
+            cards_tick(now, front);
             group_tick(now, front);   // the list is read without a broker too
             ga_tick(now, false);      // what waited is put away without one too
             time_tick(now, front);
@@ -4953,6 +5019,7 @@ int agent_run(void)
         }
         relay_pump();
         rules_tick(now, front);
+        cards_tick(now, front);
         phase("the linked consoles");
         group_tick(now, front);
         ga_tick(now, sync_engine_online(&g_engine));
@@ -4968,6 +5035,7 @@ int agent_run(void)
         if (sleep_ms > 0) svcSleepThread((u64)(sleep_ms > 1000 ? 1000 : sleep_ms) * 1000000ULL);
     }
     // Asked to exit (kaiHEN's Stop): offline, and the journal on the card.
+    agent_cards_set(false);
     engine_stop();
     orders_done_save();
     ALOG(BL_LOG_INFO, "agent", "stopped: asked to exit");

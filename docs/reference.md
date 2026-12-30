@@ -19,7 +19,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `source/bl_notices.{h,c}` | `sd:/config/boreale/notices/<module>.json`, the shared bell: each homebrew's notices (to do, going on, failed, for information), already written in the console's language, each with a route that opens its homebrew at a screen (`--open=<route>`). |
 | `source/bl_updates.{h,c}` | `sd:/config/boreale/updates.conf`, the newest release of each homebrew as the last update check found it: one homebrew checks for all, at most once a day. |
 | `source/bl_latest.{h,c}` | `sd:/config/boreale/latest.conf`, what the console runs on as the agent last saw it: the newest Atmosphère, hekate, sys-patch, Nintendo firmware, Home Assistant integration and agent (`agent=`, this library's releases), and how far the network and user clocks are from a time server. Also reads a version out of a release tag, a redirect and switchbrew's table. |
-| `source/bl_agent_conf.{h,c}` | `sd:/config/boreale/agent.conf`, the agent's own settings: `check_versions`, `check_clock` (both on by default), `ntp_server`, the journal's `log_level`, `log_max_kb`, `log_keep_files` (`schema` 2), and `pulse` (the life marks, on by default), with setters for a settings screen. |
+| `source/bl_agent_conf.{h,c}` | `sd:/config/boreale/agent.conf`, the agent's own settings: `check_versions`, `check_clock` (both on by default), `ntp_server`, the journal's `log_level`, `log_max_kb`, `log_keep_files` (`schema` 2), `pulse` (the life marks, on by default) and `notify` (the cards on the screen of a Switch 2, off by default), with setters for a settings screen. |
 | `source/bl_trace.{h,c}` | How the transport (net, TLS, MQTT, session, HTTP, NTP) and the console readers write to the caller's journal: `BL_TRACE(level, module, fmt, …)` hands one line to the sink the caller installed (`bl_trace_set`, `bl_trace_level_set`); no sink or a level over the threshold is one integer comparison, before any argument is evaluated. Host-tested (`tests/log`). `bl_trace_fail_level` says a failure that keeps coming back once, `bl_trace_sm_hint` what a refusal of the service manager means. |
 | `source/bl_log.{h,c}` | The journal's line format (`HH:MM:SS.mmm L module text`) and its reader (older lines still read), the levels and the zero-cost test before formatting, the write buffer, and the size-rotated file (`agent.log`, `.1` … `.N`). Host-tested (`tests/log`). |
 | `source/bl_redact.{h,c}` | What names the console or its network, kept out of a journal: the broker's address and the console's ids (given by the caller, the ones before too), and any IPv4, IPv6, MAC or local-network name, replaced by the marks of boreale-kit's report filter (`<broker>`, `<id>`, `<lan-ip>`, `<ip>`, `<mac>`, `<lan-host>`). Host-tested (`tests/redact`). |
@@ -36,6 +36,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `modules/playguard/sync/sync_breaks.{h,c}` | The eye-care pauses: after I minutes of play in a row the day's limit is armed as an alarm at the end of the block; a pause (the play time standing still for P minutes) or playing on starts the next one. The same rule as PlayGuard's `break_logic`. Pure, host-tested (`tests/breaks`). |
 | `modules/playguard/sync/sync_seen.{h,c}` | When PlayGuard last opened and closed, as the agent saw its sessions (`app_seen.txt`, `schema` 1). Pure, host-tested (`tests/seen`). |
 | `modules/playguard/sync/sync_week.{h,c}` | The weekly play budget's rule: local dates, the day ledger (`week_ledger.txt`, `schema` 1) and the week to hold from the budget, what was played and the days to come. Pure, host-tested (`tests/week`); used by `sync_rules`. |
+| `modules/playguard/sync/sync_cards.{h,c}` | What the cards on the screen of a Switch 2 say and when: time left warning, time added today, limit reached or bedtime (only when the console's own alarm is off), from the agent's state readings and notices. Their words come from `sd:/config/boreale/agent-cards.txt` (`schema` 1, written by PlayGuard in the console's language; English without it). Pure, host-tested (`tests/cards`); the agent shows them (`agent/source/agent_cards.c`). |
 | `modules/playguard/sync/sync_group.{h,c}` | The consoles linked to this one, on the same broker: `nand/<system>/group.json` (`schema` 1, PlayGuard's list of members, a newer one read as absent and never written over, unknown keys and members kept), the console's card on `<base>/playguard/group`, the link asked for and confirmed on both consoles, the other consoles as their cards, state and availability tell them, and `sync/group_view.json` for PlayGuard. Pure, host-tested (`tests/group`, and `tests/engine` for the topics). See [The linked consoles](#the-linked-consoles). |
 | `modules/playguard/sync/sync_group_activity.{h,c}` | The play time the linked consoles give each other: the other console's finished days, today's activity and names read from the broker, its older days asked for (`<base>/playguard/<other>/want`, retained) and answered from PlayGuard's dated history a day a message (`…/days`), as far back as PlayGuard chose in `group_history.json` (a date, everything, or nothing), kept apart in `nand/<system>/sync/peers/<console>/` (`activity-daily` year files and an index, `schema` 1) and erased on unlinking. Host-tested (`tests/group_activity`). See [The play time of the linked consoles](#the-play-time-of-the-linked-consoles). |
 | `modules/playguard/sync/sync_people.{h,c}` | Who plays on the linked consoles: which account of one is the same person as which of another (`people.json`, `schema` 1, written by PlayGuard), published on `<base>/playguard/people` and taken from a linked console when newer. Host-tested (`tests/people`). See [Who plays on the linked consoles](#who-plays-on-the-linked-consoles). |
@@ -226,6 +227,25 @@ log_level=info           the agent's journal: error, warn, info (default), debug
 log_max_kb=512           agent.log's size before it rotates (256-2048)
 log_keep_files=3         rotated files kept, agent.log.1 … .N (1-10)
 pulse=1                  life marks in agent-pulse.log, to date a freeze (default; 0 stops them)
+notify=0                 cards on the screen of a Switch 2 (default: none; 1 shows them)
+```
+
+### The cards' words
+
+`sd:/config/boreale/agent-cards.txt` holds what the cards say, a `bl_kv` file
+that PlayGuard writes in the console's language. A key missing or empty keeps
+the English words, and so does a file with a newer `schema`, which the agent
+never rewrites. `{}` stands for the minutes.
+
+```
+schema=1
+warning_title=Play time
+warning={} min left today
+added_title=Play time
+added={} more min today
+blocked_title=Play time
+limit=Today's play time is over
+bedtime=It is bedtime
 ```
 
 ### The agent's journal
@@ -872,7 +892,7 @@ make test          # the host tests, with the address and undefined-behaviour sa
 the `key=value` reader with its schema and round trip; `tests/link_conf` the
 shared broker settings; `tests/app` the registry's files; `tests/cache` the
 shared cache of icons and names; `tests/prefs` the shared look;
-`tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
+`tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/cards` the cards on a Switch 2 (when one is due, its words, a newer file); `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
 the shared bell's files; `tests/relay` the relay's module and topic rules and its
 queue of orders; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
 broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `tests/people` who plays (the schema rule, unknown keys kept, the changes, which of two tables wins); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto, shares a quota between them (a console lost, the broker gone, unlinking), passes who plays from one to the other and has one take the other's history. CI runs them under gcc and
