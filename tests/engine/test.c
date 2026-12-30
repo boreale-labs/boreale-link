@@ -554,6 +554,7 @@ static void test_restarted_engine(void)
 
 static struct {
     int  cards, states, avails;
+    int  days, todays, names, wants, answers;   // the play time the linked consoles give each other
     char last_console[SYNC_ID_LEN + 1];
     char last[256];
     char card[256];   // this console's card ("" none)
@@ -571,7 +572,12 @@ static void h_peer(void *ctx, const char *console, SyncPeerDoc what, const char 
     (void)ctx;
     if (what == SyncPeerDoc_Group) grp.cards++;
     else if (what == SyncPeerDoc_State) grp.states++;
-    else grp.avails++;
+    else if (what == SyncPeerDoc_Availability) grp.avails++;
+    else if (what == SyncPeerDoc_Day) grp.days++;
+    else if (what == SyncPeerDoc_Activity) grp.todays++;
+    else if (what == SyncPeerDoc_Names) grp.names++;
+    else if (what == SyncPeerDoc_Want) grp.wants++;
+    else if (what == SyncPeerDoc_Days) grp.answers++;
     snprintf(grp.last_console, sizeof(grp.last_console), "%s", console);
     snprintf(grp.last, sizeof(grp.last), "%.*s", (int)len, payload);
 }
@@ -647,6 +653,27 @@ static void test_group(void)
     publish_text(topic, "online");
     turns(2);
     CHECK(grp.states == 1 && grp.avails == 2);
+    // Its play time comes too: today's, each finished day, its names; and what it
+    // asks or answers this console, never what it tells another one.
+    static const char *const SUBS[] = { "playguard/activity", "playguard/activity/2026-12-27", "playguard/activity/2026-12-28", "playguard/names",
+                                        "playguard/0a1b2c3d/want", "playguard/0a1b2c3d/days", "playguard/0c0c0c0c/want",
+                                        "playguard/0c0c0c0c/days", "playguard/week", "playguard/0a1b2c3d/later" };
+    for (size_t i = 0; i < sizeof(SUBS) / sizeof(SUBS[0]); i++) {
+        snprintf(topic, sizeof(topic), "%s/0b0b0b0b/%s", conf.topic_prefix, SUBS[i]);
+        publish_text(topic, "{\"schema\":1}");
+    }
+    turns(4);
+    CHECK(grp.todays == 1 && grp.days == 2 && grp.names == 1 && grp.wants == 1 && grp.answers == 1);
+    CHECK(grp.states == 1 && grp.avails == 2 && grp.cards == 3);
+    // A day larger than the 4096 bytes an older version received comes whole.
+    static char big[6000];
+    memset(big, ' ', sizeof(big) - 1);
+    memcpy(big, "{\"schema\":1", 11);
+    big[sizeof(big) - 2] = '}';
+    snprintf(topic, sizeof(topic), "%s/0b0b0b0b/playguard/activity/2026-12-26", conf.topic_prefix);
+    publish_text(topic, big);
+    turns(3);
+    CHECK(grp.days == 3);
     // Orders still arrive beside the group's topics.
     snprintf(topic, sizeof(topic), "%s/0a1b2c3d/playguard/stop_today/set", conf.topic_prefix);
     retained_order(topic, "PRESS");

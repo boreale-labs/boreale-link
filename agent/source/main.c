@@ -16,9 +16,14 @@
 // read-only) and names.txt, and, written here, agent_state.txt (the records of
 // what the agent changed) and agent_events.log (its orders, imported into
 // PlayGuard's history); one folder up, homebrew_owners.json (which account
-// plays each homebrew, read only); logs/reports/report_*.txt (reports asked for, named
-// and pruned as PlayGuard's).
+// plays each homebrew, read only), group.json and group_history.json (the
+// linked consoles and how far back their play time is taken, read only but to
+// settle the list) and activity/<year>.json (PlayGuard's dated history, read
+// to answer a linked console); written here, sync/peers/<console>/ (what a
+// linked console gave of its play time); logs/reports/report_*.txt (reports
+// asked for, named and pruned as PlayGuard's).
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>
@@ -64,6 +69,7 @@
 #include "sync_owners.h"
 #include "sync_rules.h"
 #include "sync_group.h"
+#include "sync_group_activity.h"
 #include "sync_common.h"
 #include "sync_seen.h"
 #include "sync_titles.h"
@@ -101,7 +107,8 @@ static char ICONS[96], AGENT_ICONS[96], TITLES[96];
 static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
 static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];
 static char COMMON_JSON[96], COMMON_STATE[96];   // the time the linked consoles share: the agent's document for PlayGuard, and its record
-static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard's list, and the agent's view for it   // the local rules: PlayGuard's, and the agent's record
+static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard's list, and the agent's view for it
+static char GROUP_HISTORY[96], PEERS_DIR[96], ACTIVITY_DIR[96];   // their play time: PlayGuard's choice, what they gave, and this console's own history
 static bool g_emummc;
 
 #define ACTIVITY_EVERY_MS (5 * 60 * 1000ULL)
@@ -494,6 +501,9 @@ static void system_paths(void)
     snprintf(RULES_STATE, sizeof(RULES_STATE), "%s/sync/rules_state.txt", g_system_dir);
     snprintf(GROUP_JSON, sizeof(GROUP_JSON), "%s/group.json", g_system_dir);
     snprintf(GROUP_VIEW, sizeof(GROUP_VIEW), "%s/sync/group_view.json", g_system_dir);
+    snprintf(GROUP_HISTORY, sizeof(GROUP_HISTORY), "%s/group_history.json", g_system_dir);
+    snprintf(PEERS_DIR, sizeof(PEERS_DIR), "%s/sync/peers", g_system_dir);
+    snprintf(ACTIVITY_DIR, sizeof(ACTIVITY_DIR), "%s/activity", g_system_dir);
     snprintf(COMMON_JSON, sizeof(COMMON_JSON), "%s/sync/common.json", g_system_dir);
     snprintf(COMMON_STATE, sizeof(COMMON_STATE), "%s/sync/common_state.txt", g_system_dir);
     snprintf(WEEK_LEDGER, sizeof(WEEK_LEDGER), "%s/sync/week_ledger.txt", g_system_dir);
@@ -1682,8 +1692,12 @@ static size_t host_group(void *ctx, char *out, size_t cap)
     return n;
 }
 
-// What another console published: its card (every console's), its state and
-// availability (the linked ones').
+static void ga_peer(const char *console, SyncPeerDoc what, const char *payload, size_t len);
+static void ga_members(uint64_t now);
+static uint32_t group_hash(const char *s, size_t n);
+
+// What another console published: its card (every console's), and for the
+// linked ones their state, their availability and their play time.
 static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const char *payload, size_t len)
 {
     (void)ctx;
@@ -1725,6 +1739,9 @@ static void host_peer(void *ctx, const char *console, SyncPeerDoc what, const ch
         } else {
             ALOG(BL_LOG_VERBOSE, "group", "state of console ..%s: %s (%u B)", SYNC_GROUP_TAIL(console), sync_group_member(&g_group, console) ? "nothing new" : "not a member, ignored", (unsigned)len);
         }
+        break;
+    default:   // its play time, what it asks and what it answers
+        ga_peer(console, what, payload, len);
         break;
     }
     if (changed) g_group_view_dirty = true;
@@ -2066,6 +2083,7 @@ static void group_tick(uint64_t now, bool app_front)
         }
         // Unlinked: what that console told of its day is not kept.
         if (sync_group_peers_prune(&g_peers, &g_group)) ALOG(BL_LOG_DEBUG, "group", "what a console no longer linked had told is erased");
+        ga_members(now);
         if (card_changed) g_common_news = true;   // another quota, a member more or less: the common time is worked out now
         if (card_changed && g_engine_on) sync_engine_group_changed(&g_engine);
         if (g_engine_on) {
@@ -2076,6 +2094,243 @@ static void group_tick(uint64_t now, bool app_front)
         g_group_view_dirty = true;
     }
     if (g_group_view_dirty) group_view_save(self);
+}
+
+// ---- the play time the linked consoles give each other (sync_group_activity.h) ----
+// For each linked console: its finished days, today's activity and its names
+// are read from the broker and put away in sync/peers/<console>/; what the
+// broker no longer has is asked for, as far back as PlayGuard chose
+// (group_history.json), and this console answers the same request from
+// PlayGuard's dated history. Unlinking, or choosing to keep nothing, erases
+// what was kept. Everything here runs on the main thread.
+#define GA_TODAY_EVERY_MS 300000ULL   // today's activity of another console: on the card every five minutes at most
+#define GA_SENDS_A_TURN   2           // days answered a turn of the loop: a few a second, the game is not slowed
+static SyncGaWork    g_ga_work;
+static SyncGaStore   g_ga_stores[SYNC_GROUP_MEMBERS_MAX];
+static bool          g_ga_peer_online[SYNC_GROUP_MEMBERS_MAX];
+static SyncGaSend    g_ga_sends[SYNC_GROUP_MEMBERS_MAX];
+static uint32_t      g_ga_refused[SYNC_GROUP_MEMBERS_MAX];   // the request last said no to, by slot of g_ga_sends
+static SyncGaChoices g_ga_choices;
+static char          g_ga_clear[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];   // requests to take off the broker
+static char          g_ga_msg[SYNC_GA_MSG_MAX + 1];
+static bool          g_ga_was_online, g_ga_swept, g_ga_newer_said;
+
+static bool ga_linked(const char *console)
+{
+    const SyncGroupMember *m = sync_group_member(&g_group, console);
+    return m && m->state == SyncMember_Linked;
+}
+
+static SyncGaStore *ga_store(const char *console)
+{
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++)
+        if (g_ga_stores[i].dir[0] && !strcmp(g_ga_stores[i].console, console)) return &g_ga_stores[i];
+    return NULL;
+}
+
+static void ga_clear_later(const char *console)
+{
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++)
+        if (!g_ga_clear[i][0] || !strcmp(g_ga_clear[i], console)) {
+            snprintf(g_ga_clear[i], sizeof(g_ga_clear[i]), "%s", console);
+            return;
+        }
+}
+
+// Nothing is kept of `console` any more: its folder, its request on the broker, the answer it was sent.
+static void ga_forget(const char *console, const char *why)
+{
+    SyncGaStore *s = ga_store(console);
+    const bool had = sync_ga_store_erase(PEERS_DIR, console);
+    if (s || had) ALOG(BL_LOG_INFO, "gact", "console ..%s: %s, what it gave of its play time is erased", SYNC_GROUP_TAIL(console), why);
+    if (s) {
+        memset(s, 0, sizeof(*s));
+        ga_clear_later(console);
+    }
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++)
+        if (!strcmp(g_ga_sends[i].console, console)) {
+            if (g_ga_sends[i].active) ALOG(BL_LOG_DEBUG, "gact", "the answer to console ..%s stops at %u day(s) of %u", SYNC_GROUP_TAIL(console), (unsigned)g_ga_sends[i].n, (unsigned)g_ga_sends[i].of);
+            memset(&g_ga_sends[i], 0, sizeof(g_ga_sends[i]));
+            g_ga_refused[i] = 0;
+        }
+}
+
+// The list of linked consoles was read: the stores follow it, and PlayGuard's choice.
+static void ga_members(uint64_t now)
+{
+    const size_t n = read_file(GROUP_HISTORY, g_group_text, sizeof(g_group_text));
+    sync_ga_choices_parse(&g_ga_choices, g_group_text, n);
+    if (g_ga_choices.newer && !g_ga_newer_said)
+        ALOG(BL_LOG_WARN, "gact", "group_history.json is of a newer version (%u B): the days of the broker only, the file is left alone", (unsigned)n);
+    g_ga_newer_said = g_ga_choices.newer;
+    // Folders of consoles no longer linked, left by an agent that was stopped meanwhile.
+    if (!g_ga_swept) {
+        g_ga_swept = true;
+        DIR *d = opendir(PEERS_DIR);
+        char stale[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
+        size_t n_stale = 0;
+        for (struct dirent *e; d && (e = readdir(d));)
+            if (sync_group_console_ok(e->d_name) && !ga_linked(e->d_name) && n_stale < SYNC_GROUP_MEMBERS_MAX) memcpy(stale[n_stale++], e->d_name, SYNC_ID_LEN + 1);
+        if (d) closedir(d);
+        for (size_t i = 0; i < n_stale; i++) ga_forget(stale[i], "no longer linked");
+    }
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++)
+        if (g_ga_stores[i].dir[0] && !ga_linked(g_ga_stores[i].console)) {
+            char id[SYNC_ID_LEN + 1];
+            memcpy(id, g_ga_stores[i].console, sizeof(id));
+            ga_forget(id, "unlinked");
+        }
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++)
+        if (g_ga_sends[i].console[0] && !ga_linked(g_ga_sends[i].console)) {
+            memset(&g_ga_sends[i], 0, sizeof(g_ga_sends[i]));
+            g_ga_refused[i] = 0;
+        }
+    for (size_t m = 0; m < g_group.n_members; m++) {
+        const char *id = g_group.members[m].id;
+        if (g_group.members[m].state != SyncMember_Linked) continue;
+        char from[11];
+        const SyncGaMode mode = sync_ga_choice(&g_ga_choices, id, from);
+        SyncGaStore *s = ga_store(id);
+        if (mode == SyncGaMode_None) {
+            ga_forget(id, "PlayGuard keeps nothing of it");
+            continue;
+        }
+        if (!s) {
+            for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX && !s; i++)
+                if (!g_ga_stores[i].dir[0]) s = &g_ga_stores[i];
+            if (!s) continue;
+            sync_ga_store_open(s, PEERS_DIR, id, now);
+            g_ga_peer_online[s - g_ga_stores] = false;
+            ALOG(BL_LOG_INFO, "gact", "console ..%s: its play time is taken (%s%s%s), %u day(s) held", SYNC_GROUP_TAIL(id), sync_ga_mode_name(mode), from[0] ? " " : "", from,
+                 (unsigned)sync_ga_index_days(&s->index));
+        }
+        // Keeping less erases what is older.
+        if (sync_ga_store_trim(s, &g_ga_work, mode == SyncGaMode_From ? from : ""))
+            ALOG(BL_LOG_DEBUG, "gact", "console ..%s: kept from %s", SYNC_GROUP_TAIL(id), mode == SyncGaMode_From ? from : "as far back as it goes");
+    }
+}
+
+// What a linked console published of its play time, asked, or answered.
+static void ga_peer(const char *console, SyncPeerDoc what, const char *payload, size_t len)
+{
+    if (!ga_linked(console)) {
+        ALOG(BL_LOG_VERBOSE, "gact", "a document of console ..%s that is not linked: passed over (%u B)", SYNC_GROUP_TAIL(console), (unsigned)len);
+        return;
+    }
+    const uint64_t now = bl_now_ms();
+    if (what == SyncPeerDoc_Want) {
+        size_t slot = SYNC_GROUP_MEMBERS_MAX;
+        for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++)
+            if (!strcmp(g_ga_sends[i].console, console)) slot = i;
+        for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX && slot == SYNC_GROUP_MEMBERS_MAX; i++)
+            if (!g_ga_sends[i].console[0]) slot = i;
+        if (slot == SYNC_GROUP_MEMBERS_MAX) return;
+        SyncGaSend *send = &g_ga_sends[slot];
+        SyncGaWant want;
+        if (!len) {
+            if (send->active) ALOG(BL_LOG_INFO, "gact", "console ..%s took its request back: the answer stops at %u day(s) of %u", SYNC_GROUP_TAIL(console), (unsigned)send->n, (unsigned)send->of);
+            send->active = false;
+            return;
+        }
+        if (!sync_ga_want_parse(&want, payload, len)) {
+            ALOG(BL_LOG_WARN, "gact", "the request of console ..%s is not one this version reads (%u B): not answered", SYNC_GROUP_TAIL(console), (unsigned)len);
+            return;
+        }
+        if (!g_conf.publish_activity) {
+            // Play time is not published by this console: it does not leave it this way either.
+            snprintf(send->console, sizeof(send->console), "%s", console);
+            if (g_ga_refused[slot] == want.seq) return;
+            char sub[48];
+            snprintf(sub, sizeof(sub), "%.8s/" SYNC_GA_DAYS_TOPIC, console);
+            const size_t n = sync_ga_send_refuse(want.seq, g_ga_msg, sizeof(g_ga_msg));
+            if (n && sync_engine_publish(&g_engine, sub, g_ga_msg, n, false) == 0) g_ga_refused[slot] = want.seq;
+            ALOG(BL_LOG_INFO, "gact", "console ..%s asks for this console's history: play time is not published here, told so", SYNC_GROUP_TAIL(console));
+            return;
+        }
+        if (send->console[0] && send->seq == want.seq) {
+            ALOG(BL_LOG_VERBOSE, "gact", "request %u of console ..%s again: %s", (unsigned)want.seq, SYNC_GROUP_TAIL(console), send->active ? "being answered" : "answered already");
+            return;
+        }
+        sync_ga_send_start(send, &g_ga_work, ACTIVITY_DIR, console, &want);
+        return;
+    }
+    SyncGaStore *s = ga_store(console);
+    if (!s) {
+        ALOG(BL_LOG_VERBOSE, "gact", "nothing is kept of console ..%s: its document is passed over (%u B)", SYNC_GROUP_TAIL(console), (unsigned)len);
+        return;
+    }
+    switch (what) {
+    case SyncPeerDoc_Activity: sync_ga_store_today(s, payload, len, now, GA_TODAY_EVERY_MS); break;
+    case SyncPeerDoc_Names:    sync_ga_store_names(s, payload, len); break;
+    case SyncPeerDoc_Day:      if (len) sync_ga_store_day(s, &g_ga_work, payload, len, now); break;   // a day cleared on the broker stays kept here
+    case SyncPeerDoc_Days:     sync_ga_store_days(s, &g_ga_work, payload, len, now); break;
+    default: break;
+    }
+}
+
+static void ga_tick(uint64_t now, bool online)
+{
+    const bool resumed = online && !g_ga_was_online;
+    g_ga_was_online = online;
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++) {
+        SyncGaStore *s = &g_ga_stores[i];
+        if (!s->dir[0]) continue;
+        char from[11];
+        const SyncGaMode mode = sync_ga_choice(&g_ga_choices, s->console, from);
+        const char *floor = mode == SyncGaMode_From ? from : "";
+        if (sync_ga_store_fold_due(s, now)) {
+            const uint64_t t0 = bl_now_ms();
+            const bool ok = sync_ga_store_fold(s, &g_ga_work, floor, now);
+            ALOG(ok ? BL_LOG_DEBUG : BL_LOG_WARN, "gact", "console ..%s: what waited %s in %u ms", SYNC_GROUP_TAIL(s->console), ok ? "put away" : "could not be put away",
+                 (unsigned)(bl_now_ms() - t0));
+        }
+        if (!online) continue;
+        const SyncGroupPeer *q = sync_group_peer(&g_peers, s->console);
+        const bool peer_online = q && q->online == 1;
+        const bool back = resumed || (peer_online && !g_ga_peer_online[i]);
+        g_ga_peer_online[i] = peer_online;
+        sync_ga_store_plan(s, mode, from, back, peer_online, now);
+        if (resumed) s->want_dirty = true;   // a broker that lost its retained messages gets the request again
+        if (!s->want_dirty) continue;
+        char sub[48];
+        snprintf(sub, sizeof(sub), "%.8s/" SYNC_GA_WANT_TOPIC, s->console);
+        const size_t n = sync_ga_store_want(s, g_ga_msg, sizeof(g_ga_msg));
+        const uint32_t h = n ? group_hash(g_ga_msg, n) : 0;
+        if (!n && !s->want_hash && !resumed) {
+            s->want_dirty = false;   // none was on the broker
+        } else if (sync_engine_publish(&g_engine, sub, g_ga_msg, n, true) == 0) {
+            s->want_dirty = false;
+            s->want_hash = h;
+            ALOG(BL_LOG_DEBUG, "gact", "request to console ..%s %s (%u B)", SYNC_GROUP_TAIL(s->console), n ? "published" : "taken off the broker", (unsigned)n);
+        }
+    }
+    if (!online) return;
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX; i++) {
+        if (!g_ga_clear[i][0]) continue;
+        char sub[48];
+        snprintf(sub, sizeof(sub), "%.8s/" SYNC_GA_WANT_TOPIC, g_ga_clear[i]);
+        if (sync_engine_publish(&g_engine, sub, "", 0, true) != 0) continue;
+        ALOG(BL_LOG_DEBUG, "gact", "request to console ..%s taken off the broker", SYNC_GROUP_TAIL(g_ga_clear[i]));
+        g_ga_clear[i][0] = '\0';
+    }
+    // The answers: a few days a turn, each kept until the broker took it.
+    int left = GA_SENDS_A_TURN;
+    for (size_t i = 0; i < SYNC_GROUP_MEMBERS_MAX && left > 0; i++) {
+        SyncGaSend *send = &g_ga_sends[i];
+        while (send->active && left > 0) {
+            const SyncGaSend before = *send;
+            const size_t n = sync_ga_send_next(send, &g_ga_work, ACTIVITY_DIR, NULL, 0, g_ga_msg, sizeof(g_ga_msg));
+            if (!n) break;
+            char sub[48];
+            snprintf(sub, sizeof(sub), "%.8s/" SYNC_GA_DAYS_TOPIC, send->console);
+            left--;
+            if (sync_engine_publish(&g_engine, sub, g_ga_msg, n, false) != 0) {
+                *send = before;   // not sent: the same day again at the next turn
+                ALOG(BL_LOG_DEBUG, "gact", "a day for console ..%s was not sent: tried again", SYNC_GROUP_TAIL(send->console));
+                left = 0;
+            }
+        }
+    }
 }
 
 static const SyncHost HOST = {
@@ -3706,6 +3961,7 @@ int agent_run(void)
             relay_pump();   // the homebrews are told that the link is off
             rules_tick(now, front);
             group_tick(now, front);   // the list is read without a broker too
+            ga_tick(now, false);      // what waited is put away without one too
             publish_status();
             phase("waiting (link off)");
             svcSleepThread(1000000000ULL);
@@ -3737,6 +3993,7 @@ int agent_run(void)
         rules_tick(now, front);
         phase("the linked consoles");
         group_tick(now, front);
+        ga_tick(now, sync_engine_online(&g_engine));
         phase(PHASE_LINK);
         const int sleep_ms = sync_engine_step(&g_engine, 500);
         g_link_up = sync_engine_online(&g_engine);
