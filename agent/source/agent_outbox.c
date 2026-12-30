@@ -2,6 +2,7 @@
 #include "agent_outbox.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,8 +102,13 @@ static bool save(const AgentOutboxEnv *env, Work *w)
     if (!n || !path_of(env, w->box.homebrew, OUTBOX_JSON, "", path, sizeof(path)) ||
         !path_of(env, w->box.homebrew, OUTBOX_JSON, ".tmp", tmp, sizeof(tmp)))
         return false;
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return false;
+    // Its own mode: fopen would ask for 0666.
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "wb");
+    if (!f) {
+        if (fd >= 0) close(fd);
+        return false;
+    }
     bool ok = fwrite(out, 1, n, f) == n;
     ok = fclose(f) == 0 && ok;
     if (ok) {
