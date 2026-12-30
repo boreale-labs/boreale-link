@@ -212,6 +212,10 @@ typedef struct {
     bool        relay_open[SYNC_RELAY_MODULES];   // its session is open: it is in `capabilities`
     size_t      n_relay_modules;
 
+    // Set by a host that hands PlayGuard the orders for the group to confirm
+    // (the agent): told in `capabilities`.
+    bool        group_confirm;
+
     // The group: this console's card as last published, and the linked
     // consoles whose state and availability are subscribed to.
     uint32_t    group_hash;

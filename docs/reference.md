@@ -439,17 +439,34 @@ console, is the group's too: it is added to the group's extra time, exactly as
 `group_add_bonus_time`. It stays that console's alone when the group has
 nothing to add it to (no limit today), when the console is locked (refused,
 `console_locked`) or stopped for today by `stop_today` (lifting the stop is
-this console's business), and under the policy `ask` (PlayGuard confirms it,
-and gives it to that console).
+this console's business). Under the policy `ask` it is the group's too when the
+PlayGuard that confirms it can do so for the group (below), and is that
+console's alone with an older one.
 
 They are orders like the others: refused when the link only publishes
 (`policy_off`), without `remote_timer_writes` (`timer_writes_disabled`), in
 read-only mode (`read_only`), and out of their bounds (`out_of_range`,
-`invalid`). Under the policy `ask` they wait (`command_waiting`): they are
-only carried out under `auto`, by the agent itself, PlayGuard open or not
-(they are never handed to PlayGuard, whose `group.json` the agent writes with
-the same care as for the cards: nothing is written if the file changed since
-it was read, and the order is then `busy`, to be sent again). Their own
+`invalid`). Under `auto` the agent carries them out itself, PlayGuard open or
+not. Under the policy `ask` of the console that receives it, the order waits
+(`command_waiting`) until a PlayGuard that can confirm it is in front: the
+agent hands it over, PlayGuard asks the parent and answers, writing nothing.
+Confirmed, the agent carries it out once and the other consoles take the
+group's new revision, whatever their own policy; refused (`not_confirmed`) or
+expired (`expired`, a press older than the order delay when it is met again),
+nothing changes anywhere. An order that would be refused, or that the group
+already satisfies, is answered at once without asking. `group.json` is the
+agent's to write in every case, with the same care as for the cards: nothing is
+written if the file changed since it was read, and the order is then `busy`, to
+be sent again.
+
+**The contract with PlayGuard** (`agent_ipc.h`): after `Hello`, it sends
+`AgentCmd_ConfirmsGroup` (19, one byte 1). Only then does `PopOrder` give it an
+order whose intent is `SyncIntent_GroupOfflineCap` or
+`SyncIntent_GroupBonusTime` (the latter also for an `add_bonus_time…` sent to a
+linked console). PlayGuard shows it, and answers `OrderResult` with `applied` 1,
+or 0 and `not_confirmed`. An agent from before answers
+`AGENT_RC_UNKNOWN_CMD`; no schema and no protocol goes up. The agent says it can
+do this in `capabilities` (`modules.playguard.group_confirm`). Their own
 refusals:
 
 | Reason | When |

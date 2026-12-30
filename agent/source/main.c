@@ -1297,6 +1297,53 @@ static void exec_breaks(const SyncIntent *in, SyncOutcome *out);
 static void exec_week_budget(const SyncIntent *in, SyncOutcome *out);
 static void exec_group(const SyncIntent *in, const char *entity, bool limit_checked, SyncOutcome *out);
 static bool bonus_is_the_groups(void);
+static bool group_needs_answer(const SyncIntent *in, const char *entity, bool converted, SyncOutcome *out);
+
+// The orders for the group that PlayGuard is asking the parent about (policy
+// "ask"): carried out by the agent when the answer is yes. Kept by the order's
+// id, the loop thread's alone.
+typedef struct {
+    uint32_t   id;          // 0: free
+    bool       converted;   // a console's own extra time, the group's since it is linked
+    SyncIntent intent;
+    char       entity[SYNC_ENTITY_MAX];
+} GroupAsk;
+static GroupAsk g_group_asks[AGENT_ORDERS_MAX];
+
+static GroupAsk *group_ask_of(uint32_t id)
+{
+    for (int i = 0; i < AGENT_ORDERS_MAX; i++)
+        if (g_group_asks[i].id == id) return &g_group_asks[i];
+    return NULL;
+}
+
+// The order left PlayGuard unanswered (closed, or never taken).
+static void group_ask_drop(uint32_t id)
+{
+    GroupAsk *a = id ? group_ask_of(id) : NULL;
+    if (a) a->id = 0;
+}
+
+// PlayGuard's answer `o` to order `id`: a confirmed order for the group is
+// carried out here and `o` becomes what came of it. A refusal stays PlayGuard's.
+static void group_answered(uint32_t id, SyncOutcome *o)
+{
+    GroupAsk *a = id ? group_ask_of(id) : NULL;
+    if (!a) return;
+    a->id = 0;
+    if (!o->applied) {
+        ALOG(BL_LOG_INFO, "group", "order %.40s: not confirmed on this console (%s), nothing changes for the group", a->entity, sync_reason_name(o->reason));
+        return;
+    }
+    ALOG(BL_LOG_INFO, "group", "order %.40s confirmed on this console: carried out for the group", a->entity);
+    sync_outcome_init(o);
+    if (a->converted && !bonus_is_the_groups()) {   // unlinked, locked, stopped or no limit since it was asked
+        ALOG(BL_LOG_INFO, "group", "order %.40s: the group no longer takes this console's extra time, nothing given", a->entity);
+        o->reason = SyncReason_NoCommonLimit;
+        return;
+    }
+    exec_group(&a->intent, a->entity, a->converted, o);
+}
 
 static void exec_order(const SyncIntent *in, const char *entity, const char *payload, SyncOutcome *out)
 {
@@ -1318,10 +1365,14 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
 {
     (void)ctx;
     // Extra time for one linked console is the group's (counted once, whichever
-    // console plays it). Under "ask" it stays the console's: PlayGuard confirms it.
+    // console plays it). Under "ask" too when PlayGuard is here to confirm it
+    // for the group; an older one confirms it for this console only.
+    mutexLock(&g_lock);
+    const bool confirms = agent_app_in_front(&g_shared) && g_shared.app_confirms_group;
+    mutexUnlock(&g_lock);
     SyncIntent shared;
     bool for_group = false;
-    if (intent->kind == SyncIntent_BonusTime && g_conf.policy == SyncPolicy_Auto && bonus_is_the_groups()) {
+    if (intent->kind == SyncIntent_BonusTime && (g_conf.policy == SyncPolicy_Auto || confirms) && bonus_is_the_groups()) {
         ALOG(BL_LOG_INFO, "order", "#%u %.40s: this console is linked, the %u min are the group's", (unsigned)id, entity, (unsigned)intent->minutes);
         shared = *intent;
         shared.kind = SyncIntent_GroupBonusTime;
@@ -1337,8 +1388,37 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
              (int)intent->kind);
         ALOG(BL_LOG_VERBOSE, "order", "#%u payload %.100s", (unsigned)id, payload);
         if (g_conf.policy != SyncPolicy_Auto) {
-            ALOG(BL_LOG_INFO, "order", "#%u %.40s waits (policy ask): an order for the group is only carried out under \"auto\"", (unsigned)id, entity);
-            out->reason = SyncReason_Waiting;
+            // Nothing to ask about an order that would be refused, or that changes nothing.
+            if (!group_needs_answer(intent, entity, for_group, out)) {
+                ALOG(BL_LOG_INFO, "order", "%s: %s", entity, out->applied ? "applied" : sync_reason_name(out->reason));
+                return true;
+            }
+            GroupAsk *a = confirms ? group_ask_of(id) : NULL;
+            if (confirms && !a) a = group_ask_of(0);
+            bool asked = false;
+            if (a) {
+                AgentOrder o;
+                memset(&o, 0, sizeof(o));
+                o.id = id;
+                o.retained = retained;
+                snprintf(o.entity, sizeof(o.entity), "%s", entity);
+                snprintf(o.payload, sizeof(o.payload), "%s", payload);
+                o.intent = *intent;
+                mutexLock(&g_lock);
+                asked = agent_forward(&g_shared, &o);
+                mutexUnlock(&g_lock);
+            }
+            if (asked) {
+                a->id = id;
+                a->converted = for_group;
+                a->intent = *intent;
+                snprintf(a->entity, sizeof(a->entity), "%s", entity);
+                ALOG(BL_LOG_INFO, "order", "#%u %.40s: PlayGuard asks the parent, for all the linked consoles", (unsigned)id, entity);
+                return false;   // PlayGuard answers it (OrderResult)
+            }
+            ALOG(BL_LOG_INFO, "order", "#%u %.40s waits (policy ask): %s", (unsigned)id, entity,
+                 confirms ? "PlayGuard is busy" : "no PlayGuard in front that can confirm it for the group");
+            out->reason = confirms ? SyncReason_Busy : SyncReason_Waiting;
             return true;
         }
         exec_group(intent, entity, for_group, out);
@@ -2366,7 +2446,25 @@ static bool bonus_is_the_groups(void)
     return groups;
 }
 
+static void group_order(const SyncIntent *in, const char *entity, bool limit_checked, bool *ask, SyncOutcome *out);
+
 static void exec_group(const SyncIntent *in, const char *entity, bool limit_checked, SyncOutcome *out)
+{
+    group_order(in, entity, limit_checked, NULL, out);
+}
+
+// Whether the parent has something to answer: false when `out` already says
+// what comes of the order (refused, or the group is already so). Nothing is written.
+static bool group_needs_answer(const SyncIntent *in, const char *entity, bool converted, SyncOutcome *out)
+{
+    bool ask = false;
+    group_order(in, entity, converted, &ask, out);
+    return ask;
+}
+
+// The order applied to group.json; with `ask`, only tried: *ask says that it
+// would change the group.
+static void group_order(const SyncIntent *in, const char *entity, bool limit_checked, bool *ask, SyncOutcome *out)
 {
     out->applied = false;
     out->source = "remote_group";
@@ -2403,6 +2501,11 @@ static void exec_group(const SyncIntent *in, const char *entity, bool limit_chec
     out->applied = true;
     if (!changed) {
         ALOG(BL_LOG_DEBUG, "group", "order %.40s: already so (%u min), nothing written, revision %u stays", entity, (unsigned)in->minutes, (unsigned)g.rev);
+        return;
+    }
+    if (ask) {
+        out->applied = false;
+        *ask = true;
         return;
     }
     const GroupSave saved = group_save(&g, read_hash);
@@ -2743,6 +2846,7 @@ static void engine_start(void)
         sync_engine_restart(&g_engine, &g_conf, io);
     } else {
         sync_engine_init(&g_engine, &g_conf, io, &HOST, bl_now_ms, "agent", AGENT_VERSION);
+        g_engine.group_confirm = true;
         g_engine_made = true;
         orders_done_load();
     }
@@ -4359,6 +4463,7 @@ static void app_moved(bool front)
         mutexUnlock(&g_lock);
         for (size_t i = 0; i < n; i++) {
             ALOG(BL_LOG_DEBUG, "order", "#%u not taken by PlayGuard: it comes to the agent", (unsigned)back[i]);
+            group_ask_drop(back[i]);
             sync_engine_order_requeue(&g_engine, back[i]);
         }
     }
@@ -4397,6 +4502,7 @@ static void hand_over(void)
         o.changed = results[i].changed;
         o.reason = (SyncReason)results[i].reason;
         o.relock_failed = results[i].relock_failed;
+        group_answered(results[i].id, &o);
         sync_engine_order_done(&g_engine, results[i].id, &o);
     }
     if (want_reload) {
@@ -4419,6 +4525,7 @@ static void hand_over(void)
                 SyncOutcome o;
                 sync_outcome_init(&o);
                 o.reason = SyncReason_Waiting;
+                group_ask_drop(waiting[i]);
                 ALOG(BL_LOG_DEBUG, "order", "#%u was with PlayGuard, which closed: it waits on the broker", (unsigned)waiting[i]);
                 sync_engine_order_done(&g_engine, waiting[i], &o);
             }

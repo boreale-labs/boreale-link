@@ -85,6 +85,14 @@ typedef enum {
     AgentCmd_PushGames       = 16,  // in buffer: the games document
     AgentCmd_SetAppVersion   = 17,  // in buffer: PlayGuard's whole version (after Hello; Hello's copy may be cut)
     AgentCmd_GetVersion      = 18,  // out buffer: the agent's whole version, NUL-terminated (no session needed)
+    // in u8 1, after Hello: this PlayGuard can ask the parent about an order
+    // for the group of linked consoles (SyncIntent_GroupOfflineCap,
+    // SyncIntent_GroupBonusTime). Under "ask" the agent then hands it over;
+    // PlayGuard only asks and answers (OrderResult: applied, or
+    // not_confirmed), it writes nothing: the agent writes group.json. Without
+    // this, such an order is never handed over. An agent from before answers
+    // AGENT_RC_UNKNOWN_CMD. Forgotten at each Hello and at the session's end.
+    AgentCmd_ConfirmsGroup   = 19,
 } AgentCmd;
 
 // Frozen across protocols, as is its reply: any PlayGuard must be able to

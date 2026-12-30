@@ -170,7 +170,10 @@ static inline const char *sync_platform(bool switch2)
     return switch2 ? SYNC_PLATFORM_SWITCH2 : SYNC_PLATFORM;
 }
 #define SYNC_CAPABILITIES_SCHEMA 1
-size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playguard, const SyncRelayModule *relayed,
+// `group_confirm` (the agent's): under "ask", an order for the group of linked
+// consoles can be confirmed in PlayGuard; said as playguard.group_confirm,
+// absent otherwise, so that a sender knows the order will not wait for nothing.
+size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playguard, bool group_confirm, const SyncRelayModule *relayed,
                                size_t n_relayed, char *out, size_t cap);
 
 // Minutes played today by the console timer's own count (today's limit minus

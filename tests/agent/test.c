@@ -171,6 +171,27 @@ static void test_background(void)
     CHECK(agent_take_closed(&s, back, AGENT_ORDERS_MAX) == 0 && agent_session_closed(&s) == 1);
 }
 
+// PlayGuard says it can ask about an order for the group, for its session only.
+static void test_confirms_group(void)
+{
+    static AgentShared s;
+    agent_shared_init(&s, FULL);
+    const uint8_t yes = 1;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &yes;
+    c.in_len = 1;
+    CHECK(call(&s, AgentCmd_ConfirmsGroup, &c) == AGENT_RC_NO_SESSION && !s.app_confirms_group);
+    s.app_session = s.app_foreground = true;
+    CHECK(call(&s, AgentCmd_ConfirmsGroup, &c) == 0 && s.app_confirms_group && s.foreground_changed);   // what waited comes again
+    s.foreground_changed = false;
+    CHECK(call(&s, AgentCmd_ConfirmsGroup, &c) == 0 && !s.foreground_changed);
+    c.in_len = 0;
+    CHECK(call(&s, AgentCmd_ConfirmsGroup, &c) == AGENT_RC_BAD_INPUT);
+    agent_session_closed(&s);
+    CHECK(!s.app_confirms_group);
+}
+
 static void test_relay(void)
 {
     static AgentRelay r;
@@ -380,6 +401,7 @@ int main(void)
     test_pg_agent();
     test_pushed_documents();
     test_background();
+    test_confirms_group();
     test_relay();
     test_leaving_ends();
     test_records_file();
