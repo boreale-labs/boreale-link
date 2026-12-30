@@ -97,44 +97,75 @@ static void stage_end(void)
 
 // ---- a Switch 2: whose kaiHEN ----
 
-// HEN's homebrew session and the one command of it only okaihen has
-// (libkaihen/include/kaihen/protocol.h): it reads its notification setting and
+// HEN's homebrew session, its status, and the one command of it only okaihen
+// has (libkaihen/include/kaihen/protocol.h): that one reads its notification setting and
 // changes nothing. The others answer "unknown command".
 #define RO_ATTACH_PROCESS                 65019
 #define RO_HOMEBREW_SESSION               65004
+#define HEN_GET_STATUS                    0
 #define HEN_GET_NOTIFICATION_SETTING      32
 
-static bool okaihen_answers(void)
+// A homebrew session of the running HEN. A homebrew has ldr:ro from kaiHEN's
+// loader; a plugin asks HEN's sm for one and binds it to itself first. `ro`
+// stays open as long as `hen` does.
+static bool hen_open(Service *ro, Service *hen)
 {
-    // A homebrew has ldr:ro from kaiHEN's loader; a plugin asks HEN's sm for
-    // one and binds it to itself first.
     const Handle given = smGetServiceOverride(smEncodeName("ldr:ro"));
-    Service ro;
     const u64 pid = 0;
     Result rc = 0;
     if (given != INVALID_HANDLE) {
-        serviceCreate(&ro, given);
-        ro.own_handle = 0;   // the loader's: not to be closed
+        serviceCreate(ro, given);
+        ro->own_handle = 0;   // the loader's: not to be closed
     } else {
-        rc = smGetService(&ro, "ldr:ro");
+        rc = smGetService(ro, "ldr:ro");
         if (R_FAILED(rc)) return false;
-        rc = serviceDispatchIn(&ro, RO_ATTACH_PROCESS, pid, .in_send_pid = true, .in_num_handles = 1,
+        rc = serviceDispatchIn(ro, RO_ATTACH_PROCESS, pid, .in_send_pid = true, .in_num_handles = 1,
                                .in_handles = { CUR_PROCESS_HANDLE });
     }
     Handle session = INVALID_HANDLE;
     if (R_SUCCEEDED(rc))
-        rc = serviceDispatchIn(&ro, RO_HOMEBREW_SESSION, pid, .in_send_pid = true,
+        rc = serviceDispatchIn(ro, RO_HOMEBREW_SESSION, pid, .in_send_pid = true,
                                .out_handle_attrs = { SfOutHandleAttr_HipcCopy }, .out_handles = &session);
-    bool yes = false;
-    if (R_SUCCEEDED(rc)) {
-        Service hen;
-        serviceCreate(&hen, session);
-        u8 setting = 0;
-        yes = R_SUCCEEDED(serviceDispatchOut(&hen, HEN_GET_NOTIFICATION_SETTING, setting));
-        serviceClose(&hen);
+    if (R_FAILED(rc)) {
+        BL_TRACE(BL_LOG_DEBUG, "kaihen", "no HEN session: 0x%x", (unsigned)rc);
+        serviceClose(ro);
+        return false;
     }
+    serviceCreate(hen, session);
+    return true;
+}
+
+static bool okaihen_answers(void)
+{
+    Service ro, hen;
+    if (!hen_open(&ro, &hen)) return false;
+    u8 setting = 0;
+    const bool yes = R_SUCCEEDED(serviceDispatchOut(&hen, HEN_GET_NOTIFICATION_SETTING, setting));
+    serviceClose(&hen);
     serviceClose(&ro);
     return yes;
+}
+
+// The running HEN's protocol, 0 when it cannot be asked (libkaihen/protocol.h: HenStatus).
+static uint32_t hen_protocol(void)
+{
+    Service ro, hen;
+    if (!hen_open(&ro, &hen)) return 0;
+    struct {
+        u64    process_id;
+        u32    protocol_version;
+        Result initialization_result;
+    } status = {0};
+    const Result rc = serviceDispatchOut(&hen, HEN_GET_STATUS, status);
+    serviceClose(&hen);
+    serviceClose(&ro);
+    if (R_FAILED(rc)) {
+        BL_TRACE(BL_LOG_WARN, "kaihen", "HEN's status not read: 0x%x", (unsigned)rc);
+        return 0;
+    }
+    BL_TRACE(BL_LOG_VERBOSE, "kaihen", "HEN protocol %u, startup 0x%x", (unsigned)status.protocol_version,
+             (unsigned)status.initialization_result);
+    return status.protocol_version;
 }
 
 bool console_kaihen_read(char version[32], char fork[12])
@@ -146,6 +177,27 @@ bool console_kaihen_read(char version[32], char fork[12])
     return true;
 }
 
+static ConsoleKaihen support_of(const char *version)
+{
+    const uint32_t protocol = hen_protocol();
+    const ConsoleKaihen support = console_kaihen_support(protocol, version);
+    if (support == ConsoleKaihen_Old || support == ConsoleKaihen_Restart)
+        BL_TRACE(BL_LOG_WARN, "kaihen", "too old: protocol %u, card \"%s\", %s needed%s", (unsigned)protocol,
+                 version, CONSOLE_KAIHEN_MIN, support == ConsoleKaihen_Restart ? " (restart the console)" : "");
+    else
+        BL_TRACE(BL_LOG_DEBUG, "kaihen", "protocol %u, card \"%s\": %s", (unsigned)protocol, version,
+                 support == ConsoleKaihen_Ok ? "supported" : "unknown");
+    return support;
+}
+
+ConsoleKaihen console_kaihen_support_read(void)
+{
+    if (!sys_platform_get_is_switch2()) return ConsoleKaihen_Unknown;
+    char version[32];
+    if (!console_kaihen("sdmc:/", version)) version[0] = '\0';
+    return support_of(version);
+}
+
 static void read_setsys(ConsoleLive *out)
 {
     stage_begin("set:sys (model, nickname)");
@@ -155,6 +207,7 @@ static void read_setsys(ConsoleLive *out)
         if (sys_platform_get_is_switch2()) {
             out->model = ConsoleModel_Switch2;
             console_kaihen_read(out->kaihen, out->kaihen_fork);
+            out->kaihen_support = (uint8_t)support_of(out->kaihen);
         }
         nickname_of(out->nickname);
         setsysExit();

@@ -4,9 +4,11 @@
 #   make -f switch2.mk AGENT_VERSION=1.2.0
 #
 # out/switch2/kaihen/plugins/boreale-link/ is what goes on the SD card: the
-# .nso, toolbox.json and flags/manual.flag. It never starts with kaiHEN
-# ("auto_start": false; manual.flag on upstream's main): kaiHEN waits without
-# limit for a plugin it starts, so one that dies first holds the boot.
+# .nso, toolbox.json and flags/manual.flag. It never starts with kaiHEN:
+# manual.flag says so to kaiHEN 1.0.0, which starts every other plugin at boot.
+# "auto_start": false in toolbox.json stays for a card still on an older one
+# (1.0.0 ignores it): those waited without limit for a plugin they started, so
+# one that died first held the boot.
 ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
 endif

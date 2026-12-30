@@ -46,7 +46,21 @@ typedef struct {
     uint64_t     uptime_s;         // since the console started (not since it woke up); 0 unknown
     char         kaihen[32];       // Switch 2: kaiHEN's release on the SD card ("20261219.1"); "" unknown or elsewhere
     char         kaihen_fork[12];  // Switch 2: whose kaiHEN ("sean", "okaihen", "ouncebrew", "unknown")
+    uint8_t      kaihen_support;   // Switch 2: a ConsoleKaihen; unknown elsewhere
 } ConsoleLive;
+
+// The oldest kaiHEN the Boréale homebrews support, and the protocol its HEN
+// speaks (HEN_PROTOCOL_VERSION): no earlier release, of any fork, says more
+// than 14. A homebrew under an older one asks for the update; it still runs.
+#define CONSOLE_KAIHEN_MIN          "1.0.0"
+#define CONSOLE_KAIHEN_MIN_PROTOCOL 15
+
+typedef enum {
+    ConsoleKaihen_Unknown = 0,   // not a Switch 2, or nothing said which
+    ConsoleKaihen_Ok,            // CONSOLE_KAIHEN_MIN or later is running
+    ConsoleKaihen_Old,           // an older one: ask for the update
+    ConsoleKaihen_Restart,       // the card is up to date, the running HEN is not: restart the console
+} ConsoleKaihen;
 
 // Space on a storage, in MiB; -1 unknown.
 typedef struct {
@@ -108,15 +122,22 @@ bool console_kaihen(const char *sd_root, char out[32]);
 
 // Whose kaiHEN runs: "okaihen" when its HEN answered a command only it has,
 // else the fork that alone published this release, else "unknown". The forks
-// share HEN's other commands and number their releases by date, so a number
-// two of them used, or one not listed, names nobody.
+// share HEN's other commands: a number two of them used (1.0.0 among them), or
+// one not listed, names nobody.
 const char *console_kaihen_fork(bool okaihen_answers, const char *version);
+// Whether the kaiHEN is one the homebrews support. `hen_protocol` is the
+// running HEN's (0: not asked or no answer) and decides; `version` is the
+// card's release, which alone only tells an old one.
+ConsoleKaihen console_kaihen_support(uint32_t hen_protocol, const char *version);
 
 // The kaiHEN of this console and nothing else (libnx, console_info.c): the
 // card's release ("" unreadable) and whose it is. false, both empty, on
 // anything but a Switch 2. What console_live_read puts in ConsoleLive, for a
 // homebrew that does not want the rest of that read.
 bool console_kaihen_read(char version[32], char fork[12]);
+// console_kaihen_support of this console's running HEN and card (libnx,
+// console_info.c). Unknown on anything but a Switch 2.
+ConsoleKaihen console_kaihen_support_read(void);
 
 #ifdef __cplusplus
 }

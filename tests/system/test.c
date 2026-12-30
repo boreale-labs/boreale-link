@@ -96,6 +96,29 @@ static void test_kaihen_fork(void)
     CHECK(!strcmp(console_kaihen_fork(false, "20261201.1"), "unknown"));   // both released it
     CHECK(!strcmp(console_kaihen_fork(false, "dev"), "unknown"));
     CHECK(!strcmp(console_kaihen_fork(false, ""), "unknown"));
+    // 1.0.0 was published by both, with the same code: it names nobody.
+    CHECK(!strcmp(console_kaihen_fork(false, "1.0.0"), "unknown"));
+}
+
+static void test_kaihen_support(void)
+{
+    // The running HEN decides: protocol 15 is 1.0.0's.
+    CHECK(console_kaihen_support(15, "1.0.0") == ConsoleKaihen_Ok);
+    CHECK(console_kaihen_support(16, "") == ConsoleKaihen_Ok);
+    CHECK(console_kaihen_support(14, "20261219.1") == ConsoleKaihen_Old);
+    CHECK(console_kaihen_support(13, "") == ConsoleKaihen_Old);
+    // A newer card under an older HEN: the console has not been restarted.
+    CHECK(console_kaihen_support(14, "1.0.0") == ConsoleKaihen_Restart);
+    // HEN not asked: a dated release is old; nothing else is claimed. 1.0.0
+    // sorts below every date as a number, and is not one.
+    CHECK(console_kaihen_support(0, "20261219.1") == ConsoleKaihen_Old);
+    CHECK(console_kaihen_support(0, "20261201") == ConsoleKaihen_Old);
+    CHECK(console_kaihen_support(0, "1.0.0") == ConsoleKaihen_Unknown);
+    CHECK(console_kaihen_support(0, "0.9.0") == ConsoleKaihen_Old);
+    CHECK(console_kaihen_support(14, "0.9.0") == ConsoleKaihen_Old);
+    CHECK(console_kaihen_support(0, "dev") == ConsoleKaihen_Unknown);
+    CHECK(console_kaihen_support(0, "") == ConsoleKaihen_Unknown);
+    CHECK(console_kaihen_support(0, NULL) == ConsoleKaihen_Unknown);
 }
 
 static void test_kaihen_version(void)
@@ -117,5 +140,6 @@ int main(void)
     test_switch1_unchanged();
     test_kaihen_version();
     test_kaihen_fork();
+    test_kaihen_support();
     return CHECK_DONE("system: assertions passed");
 }

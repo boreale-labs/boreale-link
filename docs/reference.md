@@ -857,6 +857,11 @@ hands homebrews, opens the plugin through HEN and says `BlRelayCmd_Attach`
 before the usual commands; a homebrew changes nothing. A plugin from before the
 relay refuses it, and the homebrew keeps its own connection.
 
+The oldest kaiHEN supported is 1.0.0. `console_kaihen_support_read()`
+(`modules/playguard/core/console_info.h`) says whether the running one is, for
+a homebrew to ask for the update; see
+[the agent's README](../agent/README.md#the-oldest-kaihen-supported).
+
 ## Tests
 
 ```sh

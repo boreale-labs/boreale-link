@@ -268,9 +268,27 @@ make -C agent -f switch2.mk AGENT_VERSION=1.2.0   # ounce-devkit, boreale-kit be
 
 `out/switch2/kaihen/plugins/boreale-link/` holds what goes on the SD card:
 `boreale-link.nso`, `toolbox.json` and `flags/manual.flag`. **It never starts
-with kaiHEN**: kaiHEN waits without limit for a plugin it starts, so one that
-dies first holds the boot. A homebrew starts it once the console is up (kaiHEN
-SeanHeuc 20261219.1).
+with kaiHEN**: `manual.flag` says so to kaiHEN 1.0.0, which starts every other
+plugin at boot, and `"auto_start": false` to a card still on an older one. A
+homebrew starts it once the console is up, and again after kaiHEN itself is
+reloaded.
+
+## The oldest kaiHEN supported
+
+**kaiHEN 1.0.0**, the original being ouncebrew/kaihen; forks are named when the
+release tells them apart, and are not promised. `console_kaihen_support_read()` (and
+`ConsoleLive.kaihen_support`) tells a homebrew which case it is in, to say so;
+it keeps running either way:
+
+| `ConsoleKaihen` | When |
+|---|---|
+| `Ok` | the running HEN speaks protocol 15 (1.0.0's) or later |
+| `Old` | it speaks an earlier one, or could not be asked and the card's release is a dated one |
+| `Restart` | the card holds 1.0.0 or later, the running HEN is older: restart the console |
+| `Unknown` | not a Switch 2, or nothing said |
+
+Release numbers are never compared as numbers: `1.0.0` would sort before
+`20261219.1`.
 
 | | Atmosphère sysmodule | kaiHEN plugin |
 |---|---|---|
@@ -294,7 +312,7 @@ it beside the release. The plugin and the relay use only what the forks share.
 | `okaihen` | its running HEN answers a command only it has (it reads its notification setting, changes nothing) |
 | `sean` | the card's release is one only SeanHeuc/kaihen published |
 | `ouncebrew` | the card's release is one only ouncebrew/kaihen (the original) published |
-| `unknown` | anything else: a release both published, a newer one, a local build |
+| `unknown` | anything else: a release both published (1.0.0 among them), a newer one, a local build |
 
 Sean's fork and the original answer HEN the same way, so only the release tells
 them apart: the list is `KAIHEN_RELEASES` in
