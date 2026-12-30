@@ -3369,6 +3369,7 @@ static void outbox_look(uint64_t now)
     g_outbox_game = R_SUCCEEDED(playstats_front(&playing, &since, &waiting)) && !playing ? 0 : 1;
 }
 
+#ifndef __SWITCH2__
 static bool outbox_ready(void *ctx)
 {
     (void)ctx;
@@ -3412,6 +3413,7 @@ static void outbox_hide(void *ctx, const char *host)
     (void)ctx;
     log_hide(BlRedact_Broker, host);
 }
+#endif
 
 static uint64_t checks_retry_ms(unsigned fails)
 {
