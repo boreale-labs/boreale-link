@@ -103,7 +103,7 @@
 
 // This system's (nand/<key>/sync/), once the system is known (system_paths()).
 static char g_system_dir[64];
-static char NRO_STATE[96], AGENT_STATE[96], AGENT_EVENTS[96], NAMES[96], INTEGRATION[96], AGENT_WATCHDOG[96];
+static char NRO_STATE[96], AGENT_STATE[96], AGENT_BEDTIME[96], AGENT_EVENTS[96], NAMES[96], INTEGRATION[96], AGENT_WATCHDOG[96];
 static char ICONS[96], AGENT_ICONS[96], TITLES[96];
 static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
 static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];
@@ -492,6 +492,7 @@ static void system_paths(void)
              nand_key_name(storage != SysStorage_Unknown, g_emummc));
     snprintf(NRO_STATE, sizeof(NRO_STATE), "%s/sync/nro_state.txt", g_system_dir);
     snprintf(AGENT_STATE, sizeof(AGENT_STATE), "%s/sync/agent_state.txt", g_system_dir);
+    snprintf(AGENT_BEDTIME, sizeof(AGENT_BEDTIME), "%s/sync/bedtime_off.txt", g_system_dir);
     snprintf(AGENT_EVENTS, sizeof(AGENT_EVENTS), "%s/sync/agent_events.log", g_system_dir);
     snprintf(NAMES, sizeof(NAMES), "%s/sync/names.txt", g_system_dir);
     snprintf(INTEGRATION, sizeof(INTEGRATION), "%s/sync/integration.json", g_system_dir);
@@ -1247,6 +1248,43 @@ static bool save_records_first(void *ctx, const SyncRecords *r)
     return n && write_file(AGENT_STATE, out, n);
 }
 
+// sync_exec's wait, and the time of day it needs, for the "time's up" screen.
+static void wait_for_screen(void *ctx, uint32_t ms)
+{
+    (void)ctx;
+    svcSleepThread((uint64_t)ms * 1000000ULL);
+}
+
+// sync/bedtime_off.txt, read before each use: PlayGuard writes it too.
+static SyncBedtime g_bedtime;
+
+static void load_bedtime(void)
+{
+    char text[256];
+    const size_t n = read_file(AGENT_BEDTIME, text, sizeof(text));
+    sync_bedtime_parse(&g_bedtime, n ? text : NULL, n);
+}
+
+static bool save_bedtime(void *ctx, const SyncBedtime *b)
+{
+    (void)ctx;
+    char out[256];
+    const size_t n = sync_bedtime_write(b, out, sizeof(out));
+    return n && write_file(AGENT_BEDTIME, out, n);
+}
+
+static void screen_ctx(SyncExecCtx *ctx)
+{
+    load_bedtime();
+    ctx->bedtime = &g_bedtime;
+    ctx->save_bedtime = save_bedtime;
+    u64 now = 0;
+    LocalTime local;
+    ctx->wait_ms = wait_for_screen;
+    ctx->local_min_ok = time_local_now(&now, &local);
+    ctx->local_min = ctx->local_min_ok ? local.hour * 60 + local.minute : 0;
+}
+
 static bool take_days(void *ctx, uint16_t days[7], uint8_t mask);
 static void days_done(void *ctx, bool written);
 static bool parent_today(void *ctx, uint16_t console, uint16_t *limit);
@@ -1278,6 +1316,7 @@ static void exec_as(const SyncIntent *in, bool parent, bool timer_writes, SyncOu
     ctx.rec = &g_records;
     ctx.profile_days = profile_days;
     ctx.save_records = save_records_first;
+    screen_ctx(&ctx);
     ctx.take_days = order ? take_days : NULL;
     ctx.days_done = order ? days_done : NULL;
     ctx.parent_today = order ? parent_today : NULL;
@@ -4399,6 +4438,7 @@ static void put_extra_back(uint64_t now_ms, const char *today, int weekday, bool
     ctx.weekday = weekday;
     ctx.today = today;
     ctx.rec = &g_records;
+    screen_ctx(&ctx);
     core_set_read_only(false);
     SyncOutcome out;
     const char *was = phase("the usual limit put back (pctl)");
@@ -4409,6 +4449,34 @@ static void put_extra_back(uint64_t now_ms, const char *today, int weekday, bool
         if (out.applied && out.changed) append_event("restore_extra", "", &out);
         ALOG(BL_LOG_INFO, "rules", "usual limit put back: %s", out.applied ? "done" : sync_reason_name(out.reason));
     }
+}
+
+// A bedtime turned off to close the "time's up" screen and not set again (a
+// restart, a crash, a write that did not go through): set again at once at
+// start, then every BEDTIME_RETRY_MS. Not a remote order.
+#define BEDTIME_RETRY_MS (30 * 1000ULL)
+static uint64_t g_bedtime_tried;
+
+static void put_bedtime_back(uint64_t now_ms, const char *today, int weekday)
+{
+    if (!may_write()) return;
+    if (g_bedtime_tried && now_ms - g_bedtime_tried < BEDTIME_RETRY_MS) return;
+    g_bedtime_tried = now_ms;
+    load_bedtime();
+    if (!g_bedtime.off) return;
+    SyncExecCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.weekday = weekday;
+    ctx.today = today;
+    ctx.rec = &g_records;
+    ctx.save_records = save_records_first;
+    screen_ctx(&ctx);
+    core_set_read_only(false);
+    SyncOutcome out;
+    const char *was = phase("the bedtime set again (pctl)");
+    sync_exec_restore_bedtime(&ctx, &out);
+    phase(was);
+    if (out.records_changed) save_records();
 }
 
 // A new local day: the finished one, and extra time put back (PlayGuard does
@@ -4431,6 +4499,7 @@ static void new_day(uint64_t now_ms, bool app_front)
     }
     if (app_front) return;
     publish_finished_days(now_ms, today);
+    put_bedtime_back(now_ms, today, weekday);
     put_extra_back(now_ms, today, weekday, changed);
 }
 

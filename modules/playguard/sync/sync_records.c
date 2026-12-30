@@ -137,6 +137,45 @@ bool sync_records_agent_newer(uint32_t save, uint32_t nro_save, bool by_time)
 }
 
 
+// ---- sync/bedtime_off.txt ----
+
+static void on_bedtime(void *ctx, const char *key, const char *value)
+{
+    SyncBedtime *b = (SyncBedtime *)ctx;
+    if (strcmp(key, "bedtime")) {
+        bl_kv_keep(&b->file, key, value);
+        return;
+    }
+    unsigned d, h, m, eh, em;
+    char more;
+    b->off = sscanf(value, "%u,%u,%u,%u,%u%c", &d, &h, &m, &eh, &em, &more) == 5 && d < 7 && h < 24 && m < 60 &&
+             eh < 24 && em < 60;
+    if (!b->off) return;
+    b->weekday = (uint8_t)d;
+    b->hour = (uint8_t)h;
+    b->minute = (uint8_t)m;
+    b->end_hour = (uint8_t)eh;
+    b->end_minute = (uint8_t)em;
+}
+
+void sync_bedtime_parse(SyncBedtime *b, const char *text, size_t len)
+{
+    memset(b, 0, sizeof(*b));
+    bl_kv_file_init(&b->file, b->kept, sizeof(b->kept));
+    if (!text || !len) return;
+    bl_kv_read(&b->file, text, len, on_bedtime, b);
+    if (!bl_kv_may_rewrite(&b->file, SYNC_BEDTIME_SCHEMA)) b->off = false;
+}
+
+size_t sync_bedtime_write(const SyncBedtime *b, char *out, size_t cap)
+{
+    if (!bl_kv_may_rewrite(&b->file, SYNC_BEDTIME_SCHEMA)) return 0;
+    const int n = b->off ? snprintf(out, cap, "schema=%u\nbedtime=%u,%u,%u,%u,%u\n", SYNC_BEDTIME_SCHEMA, b->weekday,
+                                    b->hour, b->minute, b->end_hour, b->end_minute)
+                         : snprintf(out, cap, "schema=%u\n", SYNC_BEDTIME_SCHEMA);
+    return n <= 0 || (size_t)n >= cap ? 0 : bl_kv_write_kept(&b->file, out, cap, (size_t)n);
+}
+
 void sync_outcome_init(SyncOutcome *o)
 {
     memset(o, 0, sizeof(*o));

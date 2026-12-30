@@ -120,6 +120,36 @@ stored id stays (`id_source` `stored`) and the Warn line says so. A console
 whose SD card was copied to another one reads the first one's id as its former
 id: Home Assistant asks before it merges anything.
 
+## The "time's up" screen and the bedtime
+
+With a bedtime set, a limit write that gives time back does not close the
+console's "time's up" screen: the timer stays off after the lock
+(`sync_exec_resume_timer()` starts it again), and the screen stays all the
+same (PlayGuard#867). Turning the bedtime off and setting it again closes it
+(seen on two consoles; why is not known).
+
+`sync_exec_close_screen()` does that, and `sync_exec()` calls it after a
+limit write that found the console restricted (1455) when the caller gives
+`bedtime`, `save_bedtime`, `wait_ms` and the local time in its context. It
+does so only when the console is no longer restricted, today has a bedtime
+and the time is not within its hours (nor 2 minutes before): record, bedtime
+off, 5 s, bedtime on. Each write unlocks, writes, locks again and is read
+back.
+
+The record is `sync/bedtime_off.txt` of the system's folder, written before
+the bedtime is turned off, shared by the agent and PlayGuard:
+
+```
+schema=1
+bedtime=2,21,0,6,0     weekday (0 = Sunday), start hour and minute, end hour and minute
+```
+
+`sync_exec_restore_bedtime()` sets a recorded bedtime again after a restart,
+a crash or a refused write: the agent calls it at start and every 30 s while
+the record is there, and `sync_exec()` before an order. A bedtime already on
+that day, set since, is kept. A file of a newer schema is left alone, and
+the bedtime is then not turned off at all.
+
 ## The registry of the homebrews installed
 
 Each Boréale homebrew writes `sd:/config/boreale/apps/<module>.conf`

@@ -376,7 +376,9 @@ void pctl_play_timer_query(PtState *out)
         out->enabled_valid = true;
         out->enabled = any;
         out->restricted_valid = true;
-        out->restricted = any && !M.alarm_only;
+        // As the console: once today's time is spent (a limit of 0 from the start).
+        out->restricted = !M.alarm_only && M.limits[today_wday()] != PT_DAY_NOLIMIT &&
+                          M.spent_s >= (uint64_t)M.limits[today_wday()] * 60;
         out->temporary_unlocked_valid = true;
         out->temporary_unlocked = M.unlocked;
         out->alarm_disabled_valid = true;

@@ -28,6 +28,8 @@ breaks_SRC  := modules/playguard/sync/sync_breaks.c tests/breaks/test.c
 hosver_SRC  := source/bl_hosver.c tests/hosver/test.c
 awake_SRC   := source/bl_awake.c tests/awake/test.c
 pulse_SRC   := source/bl_pulse.c tests/pulse/test.c
+screen_SRC  := source/bl_kv.c source/bl_trace.c modules/playguard/sync/sync_exec.c modules/playguard/sync/sync_records.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_apply.c source/bl_link_conf.c source/bl_jread.c tests/screen/test.c
+screen_INC  := -Imodules/playguard -include stdbool.h -include stddef.h
 week_SRC    := source/bl_kv.c modules/playguard/sync/sync_week.c tests/week/test.c
 owners_SRC  := source/bl_jread.c modules/playguard/sync/sync_owners.c modules/playguard/util/playlog.c tests/owners/test.c
 apply_SRC   := modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_conf.c source/bl_kv.c source/bl_link_conf.c source/bl_jread.c tests/apply/test.c
@@ -43,7 +45,7 @@ group_activity_SRC := source/bl_trace.c source/bl_json.c source/bl_jread.c sourc
 common_SRC  := source/bl_kv.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_common.c tests/common/test.c
 time_SRC    := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_time.c tests/time/test.c
 people_SRC  := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_people.c tests/people/test.c
-TESTS       := hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people
+TESTS       := screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people
 
 .PHONY: test clean
 test: $(addprefix $(OUT)/,$(TESTS))
@@ -51,7 +53,7 @@ test: $(addprefix $(OUT)/,$(TESTS))
 
 $(OUT)/%: FORCE
 	@mkdir -p $(OUT)
-	$(CC) $(CFLAGS) $(INC) $($*_SRC) -o $@ -lm
+	$(CC) $(CFLAGS) $(INC) $($*_INC) $($*_SRC) -o $@ -lm
 
 FORCE:
 

@@ -34,6 +34,25 @@ typedef struct {
     bool     relock_pending;
 } SyncRecords;
 
+// A bedtime turned off to close the "time's up" screen and not set again yet
+// (sync_exec_close_screen): its weekday, start and end. It has its own file,
+// sync/bedtime_off.txt of the system's folder, which the agent and PlayGuard
+// both read and write: read it again before using it.
+#define SYNC_BEDTIME_SCHEMA 1u
+
+typedef struct {
+    bool    off;
+    uint8_t weekday, hour, minute, end_hour, end_minute;
+    BlKvFile file;       // unknown keys, kept on a rewrite
+    char     kept[128];
+} SyncBedtime;
+
+// `text` NULL or empty: no record. A newer schema: no record, and never
+// written over.
+void   sync_bedtime_parse(SyncBedtime *b, const char *text, size_t len);
+// 0 when it does not fit, or must not be written over.
+size_t sync_bedtime_write(const SyncBedtime *b, char *out, size_t cap);
+
 void sync_records_clear(SyncRecords *r);
 // Flat "key=value" form (sync/agent_state.txt, sync/nro_state.txt).
 size_t sync_records_write(const SyncRecords *r, char *out, size_t cap);
@@ -91,6 +110,15 @@ typedef struct {
     // counted from it, not from the end of a block of play. False: today's
     // limit is nobody's but the parent's. NULL: always so.
     bool (*parent_today)(void *ctx, uint16_t console, uint16_t *limit);
+    // For sync_exec_close_screen, which does nothing without the first three:
+    // the record of sync/bedtime_off.txt as just read, and its writing (false:
+    // not on the card); waits that many ms; the local time of day, in minutes,
+    // when known.
+    SyncBedtime *bedtime;
+    bool (*save_bedtime)(void *ctx, const SyncBedtime *b);
+    void (*wait_ms)(void *ctx, uint32_t ms);
+    bool local_min_ok;
+    int  local_min;
 } SyncExecCtx;
 
 typedef enum {
@@ -130,6 +158,23 @@ void sync_outcome_init(SyncOutcome *o);
 // up" screen still shown (PlayGuard#867). Starts it (1451) when it is off,
 // locked and today has a bedtime; nothing otherwise.
 void sync_exec_resume_timer(void);
+
+// The "time's up" screen with a bedtime set (PlayGuard#867): starting the
+// timer does not close it, turning the bedtime off and setting it again does
+// (seen on a Switch Lite and another console). Call it after a limit write
+// that found the console restricted (1455), unlocked for it and locked it
+// again. When the console is no longer restricted, today has a bedtime and it
+// is not within its hours: records the bedtime (save_bedtime, before anything
+// changes), turns it off, waits (wait_ms), sets it again. Does nothing without
+// bedtime, save_bedtime, wait_ms or local_min_ok. Unlocks and locks around
+// each of the two writes; `out` gets relock_failed.
+void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out);
+
+// Sets the recorded bedtime again, after a restart, a crash or a write that
+// did not go through: call it at start and, while bedtime->off, now and
+// then. Reads the console back before dropping the record; a bedtime already
+// on that day (set since) is kept. True when the record was dropped.
+bool sync_exec_restore_bedtime(const SyncExecCtx *ctx, SyncOutcome *out);
 
 // Carries out a console intent (sync_intent_on_console). The caller has
 // already checked the policy; this checks remote_timer_writes again.

@@ -134,7 +134,8 @@ void sync_exec_resume_timer(void)
 // what the records become with this write: saved with the unlock's record
 // before anything changes (ctx->save_records), and put back when the write
 // does not go through.
-static Result gated(const SyncExecCtx *ctx, SyncOutcome *out, const Write *w, const SyncRecords *next)
+static Result gated_once(const SyncExecCtx *ctx, SyncOutcome *out, const Write *w, const SyncRecords *next,
+                         bool *was_restricted)
 {
     PtState pt;
     pctl_play_timer_query(&pt);
@@ -143,6 +144,7 @@ static Result gated(const SyncExecCtx *ctx, SyncOutcome *out, const Write *w, co
     // Read-only refuses before anything is unlocked.
     const Result allowed = core_change_allowed();
     if (R_FAILED(allowed)) return allowed;
+    if (was_restricted) *was_restricted = pt.restricted;
     const bool unlock = needs_unlock(&pt);
     const SyncRecords prev = *ctx->rec;
     if (unlock || next) {
@@ -175,6 +177,138 @@ static Result gated(const SyncExecCtx *ctx, SyncOutcome *out, const Write *w, co
         }
     }
     if (R_FAILED(rc) && next) put_back(ctx, &prev, ctx->rec->relock_pending);
+    return rc;
+}
+
+// ---- the "time's up" screen left up with a bedtime (PlayGuard#867) ----
+
+// How long the bedtime stays off: the wait seen to close the screen.
+#define SCREEN_WAIT_MS 5000u
+// A bedtime about to start is left alone.
+#define BEDTIME_MARGIN_MIN 2
+
+// Within last night's hours or tonight's: the screen is meant to be there.
+static bool in_bedtime(const PtState *pt, int weekday, int local_min)
+{
+    const PtBedtime *tonight = &pt->bed[weekday], *last = &pt->bed[(weekday + 6) % 7];
+    if (local_min >= tonight->hour * 60 + tonight->minute - BEDTIME_MARGIN_MIN) return true;
+    int end = tonight->end_hour * 60 + tonight->end_minute;
+    if (last->on && last->end_hour * 60 + last->end_minute > end) end = last->end_hour * 60 + last->end_minute;
+    return local_min < end;
+}
+
+static bool same_bedtime(const PtBedtime *a, const PtBedtime *b)
+{
+    return a->on == b->on && a->hour == b->hour && a->minute == b->minute && a->end_hour == b->end_hour &&
+           a->end_minute == b->end_minute;
+}
+
+static void forget_bedtime(const SyncExecCtx *ctx)
+{
+    ctx->bedtime->off = false;
+    if (ctx->save_bedtime && !ctx->save_bedtime(ctx->ctx, ctx->bedtime))
+        BL_TRACE(BL_LOG_WARN, "pctl", "the bedtime record could not be cleared");
+}
+
+bool sync_exec_restore_bedtime(const SyncExecCtx *ctx, SyncOutcome *out)
+{
+    sync_outcome_init(out);
+    SyncRecords *r = ctx->rec;
+    SyncBedtime *b = ctx->bedtime;
+    if (!b || !b->off) return false;
+    PtState pt;
+    pctl_play_timer_query(&pt);
+    const int wd = b->weekday;
+    if (!pt.fw_supported || !pt.valid || !pt.bedtime_valid || ctx->weekday < 0 || ctx->weekday > 6) {
+        BL_TRACE(BL_LOG_WARN, "pctl", "bedtime of day %d still to set again: the timer or the date cannot be read", wd);
+        return false;
+    }
+    // Stopped between an unlock and its lock: locked first.
+    if (r->relock_pending && pt.temporary_unlocked_valid && pt.temporary_unlocked && R_SUCCEEDED(pctl_relock())) {
+        r->relock_pending = false;
+        out->records_changed = true;
+    }
+    if (!pt.bed[wd].on) {
+        const PtBedtime saved = { true, b->hour, b->minute, b->end_hour, b->end_minute };
+        Write w;
+        memset(&w, 0, sizeof(w));
+        w.kind = W_BEDTIME;
+        memcpy(w.bed, pt.bed, sizeof(w.bed));
+        w.bed[wd] = saved;
+        w.weekday = ctx->weekday;
+        const Result rc = gated_once(ctx, out, &w, NULL, NULL);
+        pctl_play_timer_query(&pt);
+        if (R_FAILED(rc) || !pt.valid || !same_bedtime(&pt.bed[wd], &saved)) {
+            out->rc = R_FAILED(rc) ? rc : NXM_RC_NOT_APPLIED;
+            out->reason = reason_of(out->rc);
+            BL_TRACE(BL_LOG_ERROR, "pctl", "bedtime of day %d not set again, tried again later: rc 0x%x", wd, (unsigned)out->rc);
+            return false;
+        }
+        out->changed = true;
+        BL_TRACE(BL_LOG_INFO, "pctl", "bedtime of day %d set again (%02u:%02u), read back", wd, (unsigned)saved.hour,
+                 (unsigned)saved.minute);
+    } else {
+        BL_TRACE(BL_LOG_DEBUG, "pctl", "bedtime of day %d already on: nothing to set again", wd);
+    }
+    out->applied = true;
+    forget_bedtime(ctx);
+    return true;
+}
+
+void sync_exec_close_screen(const SyncExecCtx *ctx, SyncOutcome *out)
+{
+    const int wd = ctx->weekday;
+    if (!ctx->wait_ms || !ctx->bedtime || !ctx->save_bedtime || !ctx->local_min_ok || wd < 0 || wd > 6) {
+        BL_TRACE(BL_LOG_VERBOSE, "pctl", "time's up screen: nothing to do here (no wait, no record or no clock)");
+        return;
+    }
+    PtState pt;
+    pctl_play_timer_query(&pt);
+    if (!pt.restricted_valid || pt.restricted || !bedtime_layout_ok(&pt, wd) || !pt.bed[wd].on ||
+        in_bedtime(&pt, wd, ctx->local_min)) {
+        BL_TRACE(BL_LOG_VERBOSE, "pctl", "time's up screen: left as it is (restricted %d, bedtime %d, minute %d)",
+                 pt.restricted, pt.bed[wd].on, ctx->local_min);
+        return;
+    }
+    SyncBedtime *b = ctx->bedtime;
+    b->off = true;
+    b->weekday = (uint8_t)wd;
+    b->hour = pt.bed[wd].hour;
+    b->minute = pt.bed[wd].minute;
+    b->end_hour = pt.bed[wd].end_hour;
+    b->end_minute = pt.bed[wd].end_minute;
+    if (!ctx->save_bedtime(ctx->ctx, b)) {
+        b->off = false;
+        BL_TRACE(BL_LOG_WARN, "pctl", "time's up screen: the bedtime could not be recorded, left on");
+        return;
+    }
+    BL_TRACE(BL_LOG_INFO, "pctl", "bedtime of day %d off for %u ms to close the time's up screen", wd, SCREEN_WAIT_MS);
+    Write w;
+    memset(&w, 0, sizeof(w));
+    w.kind = W_BEDTIME;
+    memcpy(w.bed, pt.bed, sizeof(w.bed));
+    w.bed[wd].on = false;
+    w.bed[wd].hour = 0;
+    w.bed[wd].minute = 0;
+    w.weekday = wd;
+    SyncOutcome off;
+    sync_outcome_init(&off);
+    const Result rc = gated_once(ctx, &off, &w, NULL, NULL);
+    if (R_SUCCEEDED(rc)) ctx->wait_ms(ctx->ctx, SCREEN_WAIT_MS);
+    else BL_TRACE(BL_LOG_WARN, "pctl", "time's up screen: the bedtime was not turned off, rc 0x%x", (unsigned)rc);
+    SyncOutcome back;
+    sync_exec_restore_bedtime(ctx, &back);
+    // Unlocked still only when the last lock failed.
+    out->relock_failed = back.relock_failed || (off.relock_failed && !back.applied);
+}
+
+// A limit write; the screen is closed when the write lifted the restriction.
+static Result gated(const SyncExecCtx *ctx, SyncOutcome *out, const Write *w, const SyncRecords *next)
+{
+    bool was_restricted = false;
+    const Result rc = gated_once(ctx, out, w, next, &was_restricted);
+    if (w->kind == W_DAYS && R_SUCCEEDED(rc) && was_restricted && out->did_unlock && !out->relock_failed)
+        sync_exec_close_screen(ctx, out);
     return rc;
 }
 
@@ -447,6 +581,8 @@ static void exec_bedtime(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutco
     memcpy(w.bed, bed, sizeof(w.bed));
     w.weekday = ctx->weekday;
     done(out, gated(ctx, out, &w, NULL), true);
+    // The parent's bedtime replaces one still to set again.
+    if (out->applied && ctx->bedtime && ctx->bedtime->off) forget_bedtime(ctx);
 }
 
 static void exec_alarm(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out)
@@ -573,6 +709,11 @@ void sync_exec(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out)
     if (core_read_only()) {
         refuse(out, SyncReason_ReadOnly, NXM_RC_READ_ONLY);
         return;
+    }
+    // A bedtime still off from an earlier write goes back first.
+    if (ctx->bedtime && ctx->bedtime->off) {
+        SyncOutcome back;
+        sync_exec_restore_bedtime(ctx, &back);
     }
     switch (in->kind) {
     case SyncIntent_LimitDay:
