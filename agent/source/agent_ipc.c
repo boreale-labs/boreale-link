@@ -9,6 +9,7 @@
 #include <string.h>
 #include <switch.h>
 
+#include "agent_cards.h"
 #include "agent_core.h"
 #include "agent_host.h"
 #include "bl_net.h"
@@ -157,6 +158,17 @@ static bool handle(s32 index)
     u8 out[sizeof(AgentRecords) > sizeof(AgentHelloReply) ? sizeof(AgentRecords) : sizeof(AgentHelloReply)];
     c.out = out;
     c.out_cap = sizeof(out);
+
+#ifdef AGENT_CARDS
+    // Another homebrew's cards, drawn by the agent while its own are on
+    // (sw2-notify-lib: several times a second while one shows, so not logged).
+    u8 answer[64];
+    size_t answer_len = 0;
+    if (s_kind[index] == K_PG && agent_cards_command(cmd, c.in, c.in_len, answer, &answer_len)) {
+        reply(base, 0, answer, answer_len, INVALID_HANDLE);
+        return true;
+    }
+#endif
 
 #ifdef __SWITCH2__
     // A homebrew that opened the plugin to relay (bl_relay.h), before anything else.

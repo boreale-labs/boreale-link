@@ -263,7 +263,7 @@ The same agent builds as a kaiHEN plugin
 ([`source/host_kaihen.c`](source/host_kaihen.c)). There is no Atmosphère there:
 
 ```sh
-make -C agent -f switch2.mk AGENT_VERSION=1.2.0   # ounce-devkit, boreale-kit beside this library
+make -C agent -f switch2.mk AGENT_VERSION=1.2.0   # ounce-devkit, boreale-kit (and sw2-notify-lib, for the cards) beside this library
 ```
 
 `out/switch2/kaihen/plugins/boreale-link/` holds what goes on the SD card:
@@ -272,6 +272,27 @@ with kaiHEN**: `manual.flag` says so to kaiHEN 1.0.0, which starts every other
 plugin at boot, and `"auto_start": false` to a card still on an older one. A
 homebrew starts it once the console is up, and again after kaiHEN itself is
 reloaded.
+
+## Cards on the screen (Switch 2)
+
+With `notify=1` in `sd:/config/boreale/agent.conf`, **off by default**, the
+Switch 2 plugin shows a card over the game for six seconds when the time left
+runs low (the warning's threshold), when time is added for today, and when the
+limit or bedtime is reached while the console's own alarm is off. The words
+come from `sd:/config/boreale/agent-cards.txt`, which PlayGuard writes in the
+console's language (the library's reference, « The cards' words »). The Switch
+1 build has none of this.
+
+The cards are drawn by [sw2-notify-lib](https://github.com/ItsNerisma/sw2-notify-lib)
+(MIT, with stb and libounce/libkaihen parts), pinned in [`NOTIFY_REF`](NOTIFY_REF).
+`switch2.mk` uses it when it finds it beside this library
+(`../../sw2-notify-lib`, or `NOTIFY=<path>`) and builds the plugin without the
+cards otherwise. With it, `sw2-notify-lib-LICENSES.md` is written next to the
+`.nso` and must be shipped with it.
+
+**Not tried on a console.** The library borrows about 8 MiB while a card is up,
+on top of the plugin's heap, and takes over the screen's routing for that time:
+whether kaiHEN grants the memory and what the card hides are unknown.
 
 ## The oldest kaiHEN supported
 

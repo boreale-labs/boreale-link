@@ -38,6 +38,7 @@ jobs:
       channel: ${{ steps.label.outputs.channel }}
       sha: ${{ steps.label.outputs.sha }}
       kit: ${{ steps.kit.outputs.kit }}
+      notify: ${{ steps.notify.outputs.notify }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,6 +84,13 @@ jobs:
           kit=$(tr -d '[:space:]' < agent/KIT_REF)
           grep -Eqx '[0-9a-f]{40}' <<< "$kit" || { echo "agent/KIT_REF is not a full commit SHA" >&2; exit 1; }
           echo "kit=$kit" | tee -a "$GITHUB_OUTPUT"
+      - name: The cards' commit
+        id: notify
+        run: |
+          set -e
+          notify=$(tr -d '[:space:]' < agent/NOTIFY_REF)
+          grep -Eqx '[0-9a-f]{40}' <<< "$notify" || { echo "agent/NOTIFY_REF is not a full commit SHA" >&2; exit 1; }
+          echo "notify=$notify" | tee -a "$GITHUB_OUTPUT"
 
   agent:
     needs: meta
@@ -145,6 +153,7 @@ jobs:
       AGENT_SOURCE: boreale-link
       AGENT_CHANNEL: ${{ needs.meta.outputs.channel }}
       KIT_COMMIT: ${{ needs.meta.outputs.kit }}
+      NOTIFY_COMMIT: ${{ needs.meta.outputs.notify }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +166,12 @@ jobs:
           git init -q boreale-kit
           git -C boreale-kit fetch -q --depth 1 https://github.com/boreale-labs/boreale-kit.git "$KIT_COMMIT"
           git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
+      - name: The cards on the screen
+        run: |
+          set -e
+          git init -q sw2-notify-lib
+          git -C sw2-notify-lib fetch -q --depth 1 https://github.com/ItsNerisma/sw2-notify-lib.git "$NOTIFY_COMMIT"
+          git -C sw2-notify-lib -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: Build the plugin
         working-directory: boreale-link/agent
         run: |

@@ -142,6 +142,19 @@ static void test_log_keys(void)
     CHECK(c.log_level == BL_LOG_DEBUG && c.log_max_kb == 2048 && !bl_agent_conf_may_write(&c));
 }
 
+static void test_notify_key(void)
+{
+    BlAgentConf c;
+    bl_agent_conf_defaults(&c);
+    CHECK(!c.notify);   // off unless the file says so
+    bl_agent_conf_parse(&c, "schema=2\nnotify=1\n", 18);
+    CHECK(c.notify);
+    char out[1024];
+    CHECK(bl_agent_conf_write(&c, out, sizeof(out)) && strstr(out, "\nnotify=1\n"));
+    bl_agent_conf_set_notify(&c, false);
+    CHECK(bl_agent_conf_write(&c, out, sizeof(out)) && strstr(out, "\nnotify=0\n"));
+}
+
 int main(void)
 {
     test_defaults();
@@ -150,5 +163,6 @@ int main(void)
     test_invalid_and_newer();
     test_log_keys();
     test_pulse_key();
+    test_notify_key();
     return CHECK_DONE("agent_conf: assertions passed");
 }
