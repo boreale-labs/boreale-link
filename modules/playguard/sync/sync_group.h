@@ -2,7 +2,9 @@
 // consoles form on the same broker, the base of what they share (a common play
 // limit, then their settings). This file is the group itself: who is in it,
 // how a link is asked for and confirmed, and what each console tells the
-// others. What the group does with the play time is not here.
+// others. What the group does with the play time is not here: the time it
+// shares in a day is sync_common.h's, the play-time settings it keeps the same
+// (the card's `time`) are sync_time.h's.
 //
 // A link is confirmed on both consoles. Each console keeps its own list of
 // members in `nand/<system>/group.json` (PlayGuard writes it, behind the
@@ -28,24 +30,33 @@
 // group.json and the card, schema 1 (the same keys; `name` and `model` are the
 // card's own). Unknown keys are skipped and kept when the file is rewritten; a
 // newer schema is "no group", never an error and never written over:
-//     {"schema":1,"id":"7f3a9c21","rev":4,"quota_min":120,"sync":["limits"],
+//     {"schema":1,"id":"7f3a9c21","rev":4,"offline_cap_min":15,"sync":["profiles"],
 //      "members":[{"id":"1a2b3c4d","state":"linked"}],
 //      "name":"Living room","model":"switch2"}
 //   id:        the group's, 1..16 of [0-9a-z_-], made by the console that asked first.
-//   rev:       the revision of the group's own settings (quota_min, sync): the
-//              highest among the linked members is taken by the others; equal
-//              revisions change nothing.
-//   quota_min: the play time the group shares in a day, minutes 1..1440; 0 or
-//              absent: none.
+//   rev:       the revision of the group's own settings (the offline buffer,
+//              the reserved part, the extra time, sync): the highest among the
+//              linked members is taken by the others; equal revisions change
+//              nothing.
 //   offline_cap_min: the offline buffer, minutes 0..1440: what a console that
-//              lost the others may still play of the quota, set aside for it
-//              on the others meanwhile (sync_common.h). Absent: 15. It follows
-//              `rev` like the quota.
-//   reserved_min: the part of the quota kept for a console that never comes
+//              lost the others may still play of the day's limit, set aside
+//              for it on the others meanwhile (sync_common.h). Absent: 15. It
+//              follows `rev`.
+//   reserved_min: the part of the day's limit kept for a console that never comes
 //              online (it has its own fixed limit), minutes 0..1440; 0 or
 //              absent: none. Follows `rev` too.
-//   sync:      the categories of settings the group keeps the same, as words
-//              ([a-z0-9_-], "all" for every one); this file only carries them.
+//   extra_min, extra_date: extra time for the whole group on one day, minutes
+//              1..1440 and the day ("YYYY-MM-DD", as the console that gave it
+//              tells it): that day the group shares that much more, counted
+//              once for the group (sync_common.h). Absent, or of another
+//              day: none. Follows `rev` too.
+//   sync:      the further categories of settings the group keeps the same, as
+//              words ([a-z0-9_-], "all" for every one); this file only carries
+//              them. The play-time settings are not one of them: a group
+//              always keeps those the same.
+//   time:      the card's own: the play-time settings this console tells and
+//              their revision (sync_time.h); null without a group, or when it
+//              cannot tell them.
 //   members:   the other consoles (never this one), by console id (8 hex
 //              digits), each `asked`, `linked` or `left`.
 //
@@ -53,6 +64,13 @@
 // (schema 1, written when it changes): this console's group and every console
 // seen on the broker with what it is to this one (`seen`, `request`,
 // `waiting`, `linked`, `left`).
+//
+// Home Assistant sets the offline buffer and gives the group extra time with
+// orders (sync_apply.h: `group_offline_cap`, `group_add_bonus_time`), sent to
+// any one console of the group: its agent writes them here as a new revision
+// (sync_group_order), and the others take it as they take PlayGuard's. What
+// the group shares in a day has no order of its own: it is the day's limit,
+// which the usual limit orders set on any console of the group.
 //
 // No allocation, no console call, no clock.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
@@ -63,7 +81,9 @@
 #include <stdint.h>
 
 #include "bl_jread.h"
+#include "sync_apply.h"
 #include "sync_conf.h"
+#include "sync_time.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,6 +98,7 @@ extern "C" {
 #define SYNC_GROUP_NAME_MAX    64
 #define SYNC_GROUP_MODEL_MAX   16
 #define SYNC_GROUP_QUOTA_MAX   1440
+#define SYNC_GROUP_EXTRA_MAX   1440  // the extra time a day may add up to
 // The offline buffer when the group does not say one.
 #define SYNC_GROUP_OFFLINE_CAP_DEFAULT 15
 // The most group.json is rewritten to, and a card or a view built to.
@@ -109,10 +130,11 @@ typedef struct {
     bool     newer;   // a newer schema: nothing was read, and the file is not ours to write
     char     id[SYNC_GROUP_ID_MAX];   // "": no group
     uint32_t rev;
-    uint16_t quota_min;               // 0: none
     bool     cap_set;                 // the group says its offline buffer (else the default)
     uint16_t offline_cap_min;         // meaningful when `cap_set`; sync_group_offline_cap() gives the one in effect
     uint16_t reserved_min;            // 0: none
+    uint16_t extra_min;               // extra time for the group on `extra_date`; 0: none
+    char     extra_date[11];          // "YYYY-MM-DD"; "" when `extra_min` is 0
     char     sync[SYNC_GROUP_SYNC_MAX][SYNC_GROUP_WORD_MAX];
     size_t   n_sync;
     SyncGroupMember members[SYNC_GROUP_MEMBERS_MAX];
@@ -120,6 +142,7 @@ typedef struct {
     // The card's own (empty in group.json).
     char     name[SYNC_GROUP_NAME_MAX];
     char     model[SYNC_GROUP_MODEL_MAX];
+    SyncTime time;                    // its play-time settings; not `set`: none told
 } SyncGroup;
 
 void sync_group_clear(SyncGroup *g);
@@ -147,19 +170,41 @@ bool sync_group_empty(const SyncGroup *g);
 // id, itself, no room, or already asked or linked.
 bool sync_group_ask(SyncGroup *g, const char *self, const char *console, const char *new_id);
 // Accept the request `card` (the card of `console`) carries for `self`: this
-// console joins the asker's group (its id, revision, quota and categories) and
+// console joins the asker's group (its id, revision and settings) and
 // lists it as `linked`. false: the card does not ask, or this console is
 // linked in another group (it has to leave that one first).
 bool sync_group_accept(SyncGroup *g, const char *self, const char *console, const SyncGroup *card);
 // Unlink `console`, take a request back, or refuse one: the entry becomes
 // `left` (added when there was none) until its card shows it has seen it.
 bool sync_group_leave(SyncGroup *g, const char *self, const char *console);
-// The group's own settings (the quota, the offline buffer, the reserved part,
-// the categories); each change is a new revision the others take.
-bool sync_group_set_quota(SyncGroup *g, uint16_t quota_min);
+// The group's own settings (the offline buffer, the reserved part, the
+// categories); each change is a new revision the others take. What the group
+// shares in a day is the day's limit, a play-time setting (sync_time.h).
 bool sync_group_set_offline_cap(SyncGroup *g, uint16_t cap_min);     // 0..SYNC_GROUP_QUOTA_MAX
 bool sync_group_set_reserved(SyncGroup *g, uint16_t reserved_min);   // 0: none
 bool sync_group_set_sync(SyncGroup *g, const char (*words)[SYNC_GROUP_WORD_MAX], size_t n);
+// Extra time for the whole group on `today` ("YYYY-MM-DD"): added to what the
+// day already has (SYNC_GROUP_EXTRA_MAX at most), another day's is replaced.
+// A new revision too. false: no group, a date that is not one, 0 minutes, or
+// the day is already at its most.
+bool sync_group_add_extra(SyncGroup *g, const char *today, uint16_t minutes);
+// The group's extra time on `today`, minutes; 0 when it has none, when what it
+// has is of another day, or when the day is not known.
+uint16_t sync_group_extra(const SyncGroup *g, const char *today);
+bool sync_group_date_ok(const char *date);   // "YYYY-MM-DD"
+
+// An order for the group (sync_intent_is_group) carried out on `g`, this
+// console's list as just read: the offline buffer, or extra time on `today` ("" or NULL: the day is not known). None when it is
+// done, with *changed telling whether `g` is to be saved (the value it
+// already had changes nothing, and makes no revision). Otherwise `g` is
+// untouched:
+//   NoGroup        no group here, or no linked console (an order sets nothing
+//                  up: linking is the parent's, on the consoles);
+//   Unsupported    group.json is of a newer schema: not ours to write;
+//   ClockUnknown   extra time, and the day cannot be told;
+//   OutOfRange     the day's extra time is already at its most;
+//   UnknownEntity  not an order for the group.
+SyncReason sync_group_order(SyncGroup *g, const SyncIntent *in, const char *today, bool *changed);
 
 // group.json for `g`, from the file as it is (`text`, `len`; 0: none yet):
 // every key and member this version does not know is kept as written. false
@@ -168,8 +213,10 @@ bool sync_group_set_sync(SyncGroup *g, const char (*words)[SYNC_GROUP_WORD_MAX],
 bool sync_group_rewrite(const char *text, size_t len, const SyncGroup *g, char *out, size_t cap, size_t *n);
 
 // This console's card: `g` (NULL or not valid: no group) with its name and
-// model ("" or NULL: left out). 0 when it does not fit.
-size_t sync_group_card_build(const SyncGroup *g, const char *name, const char *model, char *out, size_t cap);
+// model ("" or NULL: left out) and, in a group, the play-time settings it
+// tells (`time`; NULL or not set: null). 0 when it does not fit.
+size_t sync_group_card_build(const SyncGroup *g, const char *name, const char *model, const SyncTime *time, char *out,
+                             size_t cap);
 
 // ---- the other consoles ----
 
@@ -267,7 +314,10 @@ size_t sync_group_followed(const SyncGroup *g, char ids[SYNC_GROUP_MEMBERS_MAX][
 
 // group_view.json: the group and every console known (the table's, and the
 // members never seen). 0 when it does not fit.
-size_t sync_group_view_build(const SyncGroup *mine, const char *self, const SyncGroupPeers *p, char *out, size_t cap);
+// It also carries the play-time settings this console tells (`time`, as in the
+// card) and the revision each other console tells (`time_rev`).
+size_t sync_group_view_build(const SyncGroup *mine, const char *self, const SyncGroupPeers *p, const SyncTime *time, char *out,
+                             size_t cap);
 
 #ifdef __cplusplus
 }

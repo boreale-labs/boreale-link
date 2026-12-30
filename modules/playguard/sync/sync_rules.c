@@ -183,8 +183,16 @@ void sync_rules_effective(const SyncRules *r, const SyncRulesInput *in, SyncBrea
     if (r->valid)
         for (int d = 0; d < 7; d++) out[d] = min16(out[d], r->nominal[d]);
     // The time shared with the linked consoles: what the others left of the quota.
-    if (r->valid && r->active && in->common_ok && in->weekday >= 0 && in->weekday < 7)
-        out[in->weekday] = min16(out[in->weekday], in->common_min);
+    // Extra time given to the whole group lifts the day first, the ceiling then
+    // keeps the group's total: it is counted once, whichever console plays it.
+    if (r->valid && r->active && in->common_ok && in->weekday >= 0 && in->weekday < 7) {
+        uint16_t day = out[in->weekday];
+        if (in->common_extra_min && day != SYNC_RULES_NOLIMIT) {
+            const uint32_t v = (uint32_t)day + in->common_extra_min;
+            day = (uint16_t)(v < SYNC_RULES_WIRE_NOLIMIT ? v : SYNC_RULES_WIRE_NOLIMIT - 1);
+        }
+        out[in->weekday] = min16(day, in->common_min);
+    }
     // Extra time given today (by the parent, or by an order): on top of what the
     // rules leave, else the next reading would take it back. Rules off too: the
     // day put back is the parent's with it.
@@ -222,13 +230,29 @@ void sync_rules_plan(const SyncRules *r, const SyncRulesState *state, const uint
         // Above what the rules allow: lowered, whoever raised it (not once they
         // are off: the parent may have raised it). Below it: put back only when
         // the agent had lowered it, never a limit someone else set.
+        // A day the agent itself wrote above it (the group's extra time, over):
+        // put back even with the rules off.
         const bool above = console[d] > want;
-        if (above ? !r->active : !ours) continue;
+        if (above ? !r->active && !ours : !ours) continue;
         out->mask |= (uint8_t)(1u << d);
         out->days[d] = want;
         out->why = above ? "lower" : r->active ? "raise" : "restore";
     }
     out->write = out->mask != 0;
+}
+
+void sync_rules_plan_common_extra(const SyncRules *r, const uint16_t console[7], bool console_ok, int weekday,
+                                  const uint16_t base[7], const uint16_t effective[7], SyncRulesPlan *p)
+{
+    if (!r->valid || !r->active || !console_ok || weekday < 0 || weekday > 6) return;
+    const uint8_t bit = (uint8_t)(1u << weekday);
+    if ((p->mask & bit) || console[weekday] != base[weekday] || effective[weekday] <= console[weekday] ||
+        effective[weekday] == SYNC_RULES_NOLIMIT)
+        return;
+    p->mask |= bit;
+    p->days[weekday] = effective[weekday];
+    p->write = true;
+    p->why = "raise (the group's extra time)";
 }
 
 // Every member of rules.json but `skip` (and `skip2` when not NULL), as it was written (a newer
@@ -293,6 +317,18 @@ bool sync_rules_set_week_budget(const char *text, size_t len, uint16_t budget_mi
     char member[32];
     if (budget_min) snprintf(member, sizeof(member), "\"week_budget_min\":%u", (unsigned)budget_min);
     return finish(out, cap, at, budget_min ? member : NULL, n);
+}
+
+bool sync_rules_set_week_first_day(const char *text, size_t len, int first_day, char *out, size_t cap, size_t *n)
+{
+    SyncRules r;
+    sync_rules_parse(&r, text, len);
+    if (!r.valid || first_day < 0 || first_day > 6) return false;
+    size_t at = 0;
+    if (!copy_but(text, len, "week_first_day", NULL, out, cap, &at)) return false;
+    char member[32];
+    snprintf(member, sizeof(member), "\"week_first_day\":%d", first_day);
+    return finish(out, cap, at, member, n);
 }
 
 bool sync_rules_set_week(const char *text, size_t len, const uint16_t nominal[7], bool active, char *out, size_t cap,

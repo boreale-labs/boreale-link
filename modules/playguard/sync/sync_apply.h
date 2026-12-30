@@ -52,6 +52,10 @@ typedef enum {
     SyncIntent_SyncNow,
     SyncIntent_ExportReport,
     SyncIntent_Discovery,       // on
+    // The group of linked consoles (sync_group.h): group.json, not the console.
+    // New kinds go here, at the end: the values cross the agent's IPC.
+    SyncIntent_GroupOfflineCap, // minutes of the offline buffer
+    SyncIntent_GroupBonusTime,  // minutes of extra time for the whole group, today
 } SyncIntentKind;
 
 typedef struct {
@@ -89,9 +93,12 @@ typedef enum {
     SyncReason_BreaksOff,            // the pause's length needs the pauses on
     SyncReason_NoRules,              // the pauses and the weekly budget are kept in rules.json, which is not there (or not readable)
     SyncReason_Expired,              // a retained one-shot order (extra time, a press) older than the delay: ignored, cleared on the broker
-    SyncReason_ClockUnknown,         // a stamped retained one-shot order, and the console's clock is not set: its age cannot be judged, refused
+    SyncReason_ClockUnknown,         // a stamped retained one-shot order, and the console's clock is not set: its age cannot be judged, refused;
+                                     // or the group's extra time, which is for a day the console cannot tell
     SyncReason_ClockBehind,          // a stamped retained one-shot order stamped later than the console's clock (beyond the tolerance): refused
     SyncReason_AlarmNeeded,          // the console only warns when the time is up: with its alarm off, nothing would say so
+    SyncReason_NoGroup,              // an order for the group, and this console is linked to none
+    SyncReason_NoCommonLimit,        // the group's extra time needs a common limit
 } SyncReason;
 
 // Bytes of `payload` (not NUL-terminated) for `entity`. On success *out is
@@ -111,6 +118,9 @@ bool sync_intent_harmless(SyncIntentKind kind);
 bool sync_intent_is_breaks(SyncIntentKind kind);
 // The same for the weekly budget (rules.json's `week_budget_min`).
 bool sync_intent_is_week_budget(SyncIntentKind kind);
+// The intent changes the group's own settings or gives the group extra time
+// (group.json): the host writes them (sync_group_order).
+bool sync_intent_is_group(SyncIntentKind kind);
 
 // ---- the order's envelope and its shelf life ----
 //
@@ -144,7 +154,7 @@ typedef struct {
 // when `value` does not fit).
 SyncReason sync_order_unwrap(const char *payload, size_t len, char *value, size_t cap, SyncOrderMeta *meta);
 // The intent is a one-shot that adds up when it is repeated or comes late
-// (extra time, no more play today, lock now, a button press): the ones a
+// (extra time, a console's or the group's, no more play today, lock now, a button press): the ones a
 // retained order must not carry over a long absence. Settings (limits, the
 // bedtime, switches) are not: they stay retained, without delay.
 bool sync_intent_is_one_shot(SyncIntentKind kind);

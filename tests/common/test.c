@@ -5,6 +5,7 @@
 // settings that differ at the same revision, and the document.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "check.h"
@@ -39,6 +40,11 @@ static void world(World *w, const char *settings, bool three)
     sync_common_state_clear(&w->st);
     w->in.group = &w->group;
     w->in.peers = &w->peers;
+    // The day's limit the group shares, as the agent gives it: written here as
+    // "quota_min" among the settings (it is rules.json's, not group.json's).
+    const char *q = strstr(settings, "\"quota_min\":");
+    w->in.limit_ok = q != NULL;
+    w->in.limit_min = q ? (uint16_t)atoi(q + 12) : 0;
     w->in.date = TODAY;
     w->in.spent_ok = true;
     w->in.link = true;
@@ -348,28 +354,132 @@ static void test_conflict(void)
     world(&w, "\"quota_min\":120,\"offline_cap_min\":20", false);
     online(&w, B, true, 2000);
     state(&w, B, TODAY, 10, 10, 10);
-    // B's card: the same group and revision, another quota, buffer and reserve.
-    const char *card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":90,\"offline_cap_min\":30,\"reserved_min\":10,"
+    // B's card: the same group and revision, another buffer and reserve.
+    const char *card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"offline_cap_min\":30,\"reserved_min\":10,"
                        "\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
     sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
     plan(&w);
-    CHECK(w.plan.conflict && w.plan.quota_min == 90 && w.plan.offline_cap_min == 20 && w.plan.reserved_min == 10);
-    CHECK(w.plan.others_min == 20 && w.plan.limit_min == 70);
+    CHECK(w.plan.conflict && w.plan.quota_min == 120 && w.plan.offline_cap_min == 20 && w.plan.reserved_min == 10);
+    CHECK(w.plan.others_min == 20 && w.plan.limit_min == 100);
 
     // A lower revision is no conflict: that console takes ours at its next look.
-    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":2,\"quota_min\":90,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":2,\"offline_cap_min\":30,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
     sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
     plan(&w);
     CHECK(!w.plan.conflict && w.plan.quota_min == 120 && w.plan.limit_min == 110);
 
-    // The same settings: none either. A quota only the other one has is a conflict, and holds.
-    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":120,\"offline_cap_min\":20,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    // The same settings: none either.
+    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"offline_cap_min\":20,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
     sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
     plan(&w);
     CHECK(!w.plan.conflict);
-    w.group.quota_min = 0;
+    // The day's limit told differently by a linked console (it has not taken
+    // the group's yet): the agent gives the lower one, the document says so.
+    w.in.limit_min = 90;
+    w.in.limit_differs = true;
     plan(&w);
-    CHECK(w.plan.conflict && w.plan.quota_min == 120 && w.plan.apply && w.plan.limit_min == 110);
+    CHECK(w.plan.conflict && w.plan.quota_min == 90 && w.plan.apply && w.plan.limit_min == 80);
+    // A day without a limit shares nothing, whatever the consoles tell.
+    w.in.limit_ok = false;
+    plan(&w);
+    CHECK(w.plan.status == SyncCommon_Off && !w.plan.conflict && !w.plan.apply);
+    // A limit of 0 minutes is one: nobody plays today.
+    w.in.limit_ok = true;
+    w.in.limit_min = 0;
+    w.in.limit_differs = false;
+    plan(&w);
+    CHECK(w.plan.status == SyncCommon_Ok && w.plan.apply && w.plan.limit_min == 0);
+}
+
+// ---- the group's extra time ----
+
+static void test_extra(void)
+{
+    World w;
+    world(&w, "\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" TODAY "\"", false);
+    online(&w, B, true, 2000);
+    state(&w, B, TODAY, 60, 60, 60);
+    w.in.spent_s = 60 * 60;
+    plan(&w);
+    // The quota is used up; the 30 minutes are the group's, once: this console may play them...
+    CHECK(w.plan.status == SyncCommon_Ok && w.plan.quota_min == 120 && w.plan.extra_min == 30);
+    CHECK(w.plan.apply && w.plan.limit_min == 90 && w.plan.left_min == 30 && w.plan.played_min == 120);
+    // ... and once the other one has, nothing is left of them here.
+    state(&w, B, TODAY, 90, 90, 90);
+    plan(&w);
+    CHECK(w.plan.limit_min == 60 && w.plan.left_min == 0 && w.plan.played_min == 150);
+    // Both played some: the group's total stays at the quota plus the extra time.
+    state(&w, B, TODAY, 75, 75, 75);
+    w.in.spent_s = 70 * 60;
+    plan(&w);
+    CHECK(w.plan.limit_min == 75 && w.plan.left_min == 5);
+
+    // Of another day (yesterday's, kept in the file): nothing more today.
+    world(&w, "\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" YESTERDAY "\"", false);
+    online(&w, B, true, 2000);
+    state(&w, B, TODAY, 60, 60, 60);
+    plan(&w);
+    CHECK(w.plan.extra_min == 0 && w.plan.limit_min == 60);
+    // The day not known: nothing is lowered, as without extra time.
+    world(&w, "\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" TODAY "\"", false);
+    w.in.date = "";
+    plan(&w);
+    CHECK(w.plan.status == SyncCommon_Waiting && !w.plan.apply && w.plan.extra_min == 0);
+
+    // What the group shares never goes beyond a day.
+    world(&w, "\"quota_min\":1400,\"extra_min\":180,\"extra_date\":\"" TODAY "\"", false);
+    online(&w, B, true, 2000);
+    state(&w, B, TODAY, 0, 0, 0);
+    plan(&w);
+    CHECK(w.plan.extra_min == 180 && w.plan.limit_min == SYNC_GROUP_QUOTA_MAX);
+
+    // A console away keeps its buffer set aside, the extra time on top of the quota.
+    world(&w, "\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" TODAY "\"", false);
+    online(&w, B, false, 2000);
+    state(&w, B, TODAY, 35, 35, 35);
+    plan(&w);
+    CHECK(w.plan.status == SyncCommon_Degraded && w.plan.others_min == 50 && w.plan.limit_min == 100);
+    // This console alone: its own buffer still bounds it.
+    w.in.spent_s = 40 * 60;
+    plan(&w);
+    w.in.link = false;
+    w.in.link_at_ms = w.in.now_ms;
+    w.in.now_ms += 3 * MIN_MS;
+    plan(&w);
+    CHECK(w.plan.status == SyncCommon_Isolated && w.plan.limit_min == 55);
+
+    // Two consoles at the same revision that do not tell the same extra time: the lower one, and a conflict.
+    world(&w, "\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" TODAY "\"", false);
+    online(&w, B, true, 2000);
+    state(&w, B, TODAY, 10, 10, 10);
+    const char *card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":120,\"extra_min\":15,\"extra_date\":\"" TODAY "\","
+                       "\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
+    plan(&w);
+    CHECK(w.plan.conflict && w.plan.extra_min == 15 && w.plan.limit_min == 125);
+    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":120,\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
+    plan(&w);
+    CHECK(w.plan.conflict && w.plan.extra_min == 0 && w.plan.limit_min == 110);
+    // The other one's is of yesterday and this one has none today: they agree.
+    world(&w, "\"quota_min\":120", false);
+    online(&w, B, true, 2000);
+    state(&w, B, TODAY, 10, 10, 10);
+    card = "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"quota_min\":120,\"extra_min\":15,\"extra_date\":\"" YESTERDAY "\","
+           "\"members\":[{\"id\":\"" A "\",\"state\":\"linked\"}]}";
+    sync_group_peers_card(&w.peers, &w.group, A, B, card, strlen(card));
+    plan(&w);
+    CHECK(!w.plan.conflict && w.plan.extra_min == 0 && w.plan.limit_min == 110);
+
+    // The document tells it.
+    char doc[SYNC_COMMON_DOC_MAX];
+    world(&w, "\"quota_min\":120,\"extra_min\":30,\"extra_date\":\"" TODAY "\"", false);
+    online(&w, B, true, 2000);
+    state(&w, B, TODAY, 60, 60, 60);
+    w.in.spent_s = 60 * 60;
+    plan(&w);
+    CHECK(sync_common_build(&w.plan, &w.group, TODAY, doc, sizeof(doc)));
+    CHECK(strstr(doc, "\"quota_min\":120,\"offline_cap_min\":15,\"reserved_min\":0,\"extra_min\":30,\"conflict\":false,\"applied\":true,\"limit_min\":90,"));
 }
 
 // ---- the record ----
@@ -418,7 +528,7 @@ static void test_document(void)
     plan(&w);
     CHECK(sync_common_build(&w.plan, &w.group, TODAY, doc, sizeof(doc)));
     CHECK(!strcmp(doc, "{\"schema\":1,\"group\":\"7f3a9c21\",\"active\":true,\"status\":\"degraded\",\"local_date\":\"" TODAY "\","
-                       "\"quota_min\":120,\"offline_cap_min\":15,\"reserved_min\":0,\"conflict\":false,\"applied\":true,\"limit_min\":70,"
+                       "\"quota_min\":120,\"offline_cap_min\":15,\"reserved_min\":0,\"extra_min\":0,\"conflict\":false,\"applied\":true,\"limit_min\":70,"
                        "\"own_min\":40,\"others_min\":50,\"played_min\":90,\"left_min\":30,"
                        "\"members\":[{\"id\":\"" B "\",\"online\":false,\"how\":\"away\",\"used_min\":35,\"buffer_min\":15,\"counted_min\":50}]}"));
 
@@ -429,7 +539,7 @@ static void test_document(void)
     plan(&w);
     CHECK(sync_common_build(&w.plan, &none, TODAY, doc, sizeof(doc)));
     CHECK(!strcmp(doc, "{\"schema\":1,\"group\":null,\"active\":false,\"status\":\"off\",\"local_date\":\"" TODAY "\","
-                       "\"quota_min\":null,\"offline_cap_min\":null,\"reserved_min\":null,\"conflict\":false,\"applied\":false,\"limit_min\":null,"
+                       "\"quota_min\":null,\"offline_cap_min\":null,\"reserved_min\":null,\"extra_min\":null,\"conflict\":false,\"applied\":false,\"limit_min\":null,"
                        "\"own_min\":null,\"others_min\":null,\"played_min\":null,\"left_min\":null,\"members\":[]}"));
     CHECK(sync_common_build(&w.plan, &none, TODAY, doc, 40) == 0);
 
@@ -462,6 +572,7 @@ int main(void)
     test_isolated();
     test_started_alone();
     test_conflict();
+    test_extra();
     test_record();
     test_document();
     return CHECK_DONE("common: all checks passed");

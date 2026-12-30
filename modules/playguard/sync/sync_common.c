@@ -110,11 +110,16 @@ static uint16_t clamp_limit(int32_t quota, int32_t others)
     return (uint16_t)(v < 0 ? 0 : v > quota ? quota : v);
 }
 
-// The settings in effect: this console's, made stricter by a linked member of
-// the same group at the same revision that says otherwise.
-static void settings(const SyncGroup *g, const SyncGroupPeers *p, SyncCommonPlan *out)
+// The settings in effect: what the group shares today (the day's limit, the
+// agent gives it), and this console's group settings, made stricter by a
+// linked member of the same group at the same revision that says otherwise.
+static void settings(const SyncCommonInput *in, const char *date, SyncCommonPlan *out)
 {
-    out->quota_min = g->quota_min;
+    const SyncGroup *g = in->group;
+    const SyncGroupPeers *p = in->peers;
+    out->quota_min = in->limit_ok ? in->limit_min : 0;
+    out->conflict = in->limit_ok && in->limit_differs;
+    out->extra_min = sync_group_extra(g, date);
     out->offline_cap_min = sync_group_offline_cap(g);
     out->reserved_min = g->reserved_min;
     for (size_t i = 0; p && i < g->n_members; i++) {
@@ -122,11 +127,12 @@ static void settings(const SyncGroup *g, const SyncGroupPeers *p, SyncCommonPlan
         const SyncGroupPeer *q = sync_group_peer(p, g->members[i].id);
         if (!q || !q->card || strcmp(q->group.id, g->id) || q->group.rev != g->rev) continue;
         const uint16_t cap = sync_group_offline_cap(&q->group);
-        if (q->group.quota_min == g->quota_min && cap == sync_group_offline_cap(g) && q->group.reserved_min == g->reserved_min) continue;
+        const uint16_t extra = sync_group_extra(&q->group, date);
+        if (cap == sync_group_offline_cap(g) && q->group.reserved_min == g->reserved_min && extra == sync_group_extra(g, date)) continue;
         out->conflict = true;
-        if (q->group.quota_min && (!out->quota_min || q->group.quota_min < out->quota_min)) out->quota_min = q->group.quota_min;
         if (cap < out->offline_cap_min) out->offline_cap_min = cap;
         if (q->group.reserved_min > out->reserved_min) out->reserved_min = q->group.reserved_min;
+        if (extra < out->extra_min) out->extra_min = extra;
     }
 }
 
@@ -171,10 +177,12 @@ bool sync_common_plan(const SyncCommonInput *in, SyncCommonState *st, SyncCommon
     const SyncCommonState was = *st;
     const SyncGroup *g = in->group;
     const bool dated = date_ok(in->date);
-    if (g && g->valid && sync_group_active(g)) settings(g, in->peers, out);
-    if (!g || !g->valid || !sync_group_active(g) || !out->quota_min) {
+    if (g && g->valid && sync_group_active(g)) settings(in, dated ? in->date : NULL, out);
+    if (!g || !g->valid || !sync_group_active(g) || !in->limit_ok) {
         // No common time: nothing to remember.
         out->status = SyncCommon_Off;
+        out->extra_min = 0;
+        out->conflict = false;
         st->date[0] = '\0';
         st->others_min = st->lost_at_min = -1;
         return strcmp(was.date, st->date) || was.others_min != st->others_min || was.lost_at_min != st->lost_at_min;
@@ -218,7 +226,9 @@ bool sync_common_plan(const SyncCommonInput *in, SyncCommonState *st, SyncCommon
     }
     if (out->others_min >= 0) {
         out->apply = true;
-        out->limit_min = clamp_limit(out->quota_min, out->others_min);
+        // Extra time given to the group today raises what it shares, once for all its consoles.
+        const int32_t shared = (int32_t)out->quota_min + out->extra_min;
+        out->limit_min = clamp_limit(shared > SYNC_GROUP_QUOTA_MAX ? SYNC_GROUP_QUOTA_MAX : shared, out->others_min);
         if (out->status == SyncCommon_Isolated && st->lost_at_min >= 0) {
             const int32_t alone = st->lost_at_min + out->offline_cap_min;
             if (alone < out->limit_min) out->limit_min = (uint16_t)alone;
@@ -245,6 +255,7 @@ size_t sync_common_build(const SyncCommonPlan *plan, const SyncGroup *group, con
     bl_json_kint_or_null(&j, "quota_min", on, plan->quota_min);
     bl_json_kint_or_null(&j, "offline_cap_min", on, plan->offline_cap_min);
     bl_json_kint_or_null(&j, "reserved_min", on, plan->reserved_min);
+    bl_json_kint_or_null(&j, "extra_min", on, plan->extra_min);
     bl_json_kbool(&j, "conflict", plan->conflict);
     bl_json_kbool(&j, "applied", plan->apply);
     bl_json_kint_or_null(&j, "limit_min", plan->apply, plan->limit_min);
