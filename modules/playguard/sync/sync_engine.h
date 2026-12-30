@@ -127,6 +127,10 @@ typedef struct {
     // it asks or answers this console only for the ones followed
     // (sync_engine_group_follow). May be NULL.
     void (*peer)(void *ctx, const char *console, SyncPeerDoc what, const char *payload, size_t len);
+    // The play time the linked consoles share, as this console works it out
+    // (sync_common_build), retained on `<base>/playguard/common` and published
+    // with the state when it changed. 0: nothing now. May be NULL: no document.
+    size_t (*common)(void *ctx, char *out, size_t cap);
 } SyncHost;
 
 #define SYNC_RELAY_MODULES    4
@@ -206,6 +210,8 @@ typedef struct {
     // consoles whose state and availability are subscribed to.
     uint32_t    group_hash;
     uint64_t    group_pub_ms;
+    uint32_t    common_hash;
+    uint64_t    common_pub_ms;
     char        followed[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
     size_t      n_followed;
 
@@ -264,6 +270,8 @@ void sync_engine_relay_sync(SyncEngine *e, const SyncRelayModule *open, size_t n
 void sync_engine_group_follow(SyncEngine *e, const char (*ids)[SYNC_ID_LEN + 1], size_t n);
 // The card changed (group.json was written): published at the next turn.
 void sync_engine_group_changed(SyncEngine *e);
+// The common time changed (SyncHost.common): published at the next turn.
+void sync_engine_common_changed(SyncEngine *e);
 // Publishes `<base>/<rel>` for another homebrew's module (`rel` is
 // `<module>/<sub>`, already checked by the relay). PlayGuard's own level and
 // the console's are refused: -1.

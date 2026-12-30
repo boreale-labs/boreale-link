@@ -182,6 +182,9 @@ void sync_rules_effective(const SyncRules *r, const SyncRulesInput *in, SyncBrea
     // Whatever a rule does, the effective week stays at or below the nominal one.
     if (r->valid)
         for (int d = 0; d < 7; d++) out[d] = min16(out[d], r->nominal[d]);
+    // The time shared with the linked consoles: what the others left of the quota.
+    if (r->valid && r->active && in->common_ok && in->weekday >= 0 && in->weekday < 7)
+        out[in->weekday] = min16(out[in->weekday], in->common_min);
     // Extra time given today (by the parent, or by an order): on top of what the
     // rules leave, else the next reading would take it back. Rules off too: the
     // day put back is the parent's with it.

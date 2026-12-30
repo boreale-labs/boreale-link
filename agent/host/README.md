@@ -21,9 +21,14 @@ and pure code; `agent/KIT_REF` names the commit).
 ```sh
 make -C agent/host                      # -> agent/host/out/boreale-link-host
 agent/host/smoke.sh                     # needs mosquitto and mosquitto-clients
-agent/host/smoke-group.sh               # two agents linked as a group, on the same broker; one takes the other's play time
+agent/host/smoke-group.sh               # two agents linked as a group, on the same broker, sharing a quota; one takes the other's play time
 agent/host/out/boreale-link-host <dir> [<commands>]
 ```
+
+The time linked consoles share waits two minutes before a console counts as
+lost and fifteen seconds after the link comes up (`sync_common.h`); this build
+makes them 8 and 2 seconds so that a test sees both
+(`make COMMON_GRACE_MS=… COMMON_SETTLE_MS=…` for others).
 
 `<dir>` is the working directory; the console's SD card is the folder
 `<dir>/sdmc:` (the agent's paths are `sdmc:/config/boreale/…`, relative here).
@@ -47,6 +52,7 @@ broker sends it).
 | `relay close <module>` | its session ends |
 | `relay shutdown`, `relay resume` | a manager asks the agent to leave the broker, or to come back |
 | `pg open <version>`, `pg foreground <0\|1>`, `pg close` | PlayGuard's `pg:agent` session |
+| `pg reload` | PlayGuard saved its files and says so (`ReloadConfig`) |
 | `console <command>` | the made-up console, below |
 | `crash` | exits at once: the broker sends the last will |
 

@@ -38,6 +38,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `modules/playguard/sync/sync_week.{h,c}` | The weekly play budget's rule: local dates, the day ledger (`week_ledger.txt`, `schema` 1) and the week to hold from the budget, what was played and the days to come. Pure, host-tested (`tests/week`); used by `sync_rules`. |
 | `modules/playguard/sync/sync_group.{h,c}` | The consoles linked to this one, on the same broker: `nand/<system>/group.json` (`schema` 1, PlayGuard's list of members, a newer one read as absent and never written over, unknown keys and members kept), the console's card on `<base>/playguard/group`, the link asked for and confirmed on both consoles, the other consoles as their cards, state and availability tell them, and `sync/group_view.json` for PlayGuard. Pure, host-tested (`tests/group`, and `tests/engine` for the topics). See [The linked consoles](#the-linked-consoles). |
 | `modules/playguard/sync/sync_group_activity.{h,c}` | The play time the linked consoles give each other: the other console's finished days, today's activity and names read from the broker, its older days asked for (`<base>/playguard/<other>/want`, retained) and answered from PlayGuard's dated history a day a message (`…/days`), as far back as PlayGuard chose in `group_history.json` (a date, everything, or nothing), kept apart in `nand/<system>/sync/peers/<console>/` (`activity-daily` year files and an index, `schema` 1) and erased on unlinking. Host-tested (`tests/group_activity`). See [The play time of the linked consoles](#the-play-time-of-the-linked-consoles). |
+| `modules/playguard/sync/sync_common.{h,c}` | The play time a group shares in a day: what the quota leaves this console (the others' play time, the offline buffer of a console away, a console alone), handed to the local rules as today's ceiling; the document on `<base>/playguard/common` and in `sync/common.json`, the agent's record `sync/common_state.txt`. See [The time the group shares](#the-time-the-group-shares). |
 | `modules/playguard/sync/sync_owners.{h,c}` | `nand/<system>/homebrew_owners.json` (`schema` 1, a newer one read as absent), PlayGuard's file of which account plays each homebrew, read by the agent to add their time to that account's (`util/playlog.h`, `playlog_owner_days`: never a launch in which the console opened an account). Never written. Pure, host-tested (`tests/owners`). |
 | `modules/playguard/` | PlayGuard's module of the agent, and the C service layer PlayGuard's app shares with it: `core/` (parental controls, play time and log, recovery marker), `sync/` (the remote link's documents, orders and discovery), `util/` (the play log). Not part of the library: only an app that carries PlayGuard's module builds it. |
 
@@ -291,9 +292,9 @@ link starts: they wait while the link is off.
 
 A household's consoles on the same broker can form a **group**: the base of
 what they share (a common play limit, then their settings and their
-activity). `sync_group` is the group itself; the play time its consoles give
-each other is [below](#the-play-time-of-the-linked-consoles). A
-broker is the least a group needs; Home Assistant is optional and reads the
+activity). `sync_group` is the group itself; the play time it shares is
+`sync_common`, further down, and the play time its consoles give each other
+is [after it](#the-play-time-of-the-linked-consoles). A broker is the least a group needs; Home Assistant is optional and reads the
 same documents.
 
 **The list.** Each console keeps its own list of members in
@@ -301,15 +302,17 @@ same documents.
 the parental PIN:
 
 ```json
-{"schema":1,"id":"7f3a9c21","rev":4,"quota_min":120,"sync":["limits"],
- "members":[{"id":"1a2b3c4d","state":"linked"}]}
+{"schema":1,"id":"7f3a9c21","rev":4,"quota_min":120,"offline_cap_min":15,
+ "sync":["limits"],"members":[{"id":"1a2b3c4d","state":"linked"}]}
 ```
 
 | Key | Meaning |
 |---|---|
 | `id` | The group's id, 1 to 16 of `[0-9a-z_-]`, made by the console that asked first. |
-| `rev` | The revision of the group's own settings (`quota_min`, `sync`). The highest among the linked members is taken by the others; equal revisions change nothing. |
-| `quota_min` | The play time the group shares in a day, 1 to 1440 minutes; 0 or absent: none. This library only carries it. |
+| `rev` | The revision of the group's own settings (`quota_min`, `offline_cap_min`, `reserved_min`, `sync`). The highest among the linked members is taken by the others; equal revisions change nothing. |
+| `quota_min` | The play time the group shares in a day, 1 to 1440 minutes; 0 or absent: none. |
+| `offline_cap_min` | The **offline buffer**, 0 to 1440 minutes: what a console that lost the others may still play of the quota, set aside for it on the others meanwhile. Absent: 15 (`null` on the card). |
+| `reserved_min` | The part of the quota kept for a console that never comes online and has its own fixed limit, 0 to 1440 minutes; 0 or absent: none. |
 | `sync` | The categories of settings kept the same, as words (`[a-z0-9_-]`, `all` for every one); at most 12, carried as written, known or not. |
 | `members` | The **other** consoles, by console id, each `asked`, `linked` or `left`. At most 7. |
 
@@ -351,9 +354,15 @@ publishes the card, reads every other console's card
 (`<prefix>/+/playguard/group`), and for the **linked** ones their state and
 availability (`<prefix>/<id>/playguard/state`, `<prefix>/<id>/availability`):
 what each played today, its limit, and whether it is online and since when,
-so that a lost member is known and dated; and its play time (next section). It writes `group.json` only to
-bring it in line with the cards (`sync_group_settle`), and never while
-PlayGuard is open. The filters are optional: a broker whose access list
+so that a lost member is known and dated; and its play time (further down). It writes `group.json` only to
+bring it in line with the cards (`sync_group_settle`), PlayGuard open or not:
+a parent who asks on one console and accepts on the other finds the first one
+linked without closing PlayGuard there, and `group_view.json` follows within
+a second of the other console's card. Two writers share the file, so each
+looks before it writes: PlayGuard reads `group.json` again before each of its
+writes, then asks for a reload; the agent writes only if the file is still
+the one it read at that turn, and otherwise starts again from what PlayGuard
+wrote. The filters are optional: a broker whose access list
 refuses them keeps the link, and the group sees nobody. A state document
 larger than the 8192-byte receive buffer is skipped by the client (a warning
 in the journal). The journal shows the last two digits of another console's
@@ -375,13 +384,111 @@ a request would have this console join; `online` is only known for a linked
 console.
 
 **For a consumer.** An application that only links the engine needs nothing
-more for the play time: `SyncHost.peer` receives five more kinds of document
-(`SyncPeerDoc_Activity`, `_Day`, `_Names`, `_Want`, `_Days`) and may pass over
-them; the agent is what puts them away (`sync_group_activity.c`, with
-`sync_week.c` for its dates). `sync_engine.c` needs `sync_group.c` (and `bl_json.c`,
-`bl_jread.c`): a build that lists its sources adds it. `SyncHost` has two more
-callbacks, `group` (this console's card) and `peer` (what another console
-published); both may be NULL, and nothing is then published or subscribed to.
+more for the play time of the linked consoles: `SyncHost.peer` receives five
+more kinds of document (`SyncPeerDoc_Activity`, `_Day`, `_Names`, `_Want`,
+`_Days`) and may pass over them; the agent is what puts them away
+(`sync_group_activity.c`, with `sync_week.c` for its dates). `sync_engine.c` now needs `sync_group.c` (and `bl_json.c`,
+`bl_jread.c`): a build that lists its sources adds it. `SyncHost` has three more
+callbacks, `group` (this console's card), `peer` (what another console
+published) and `common` (the common time, below); each may be NULL, and
+nothing is then published or subscribed to. PlayGuard sets the group's
+settings with `sync_group_set_quota`, `sync_group_set_offline_cap` and
+`sync_group_set_reserved` (each a new revision), then `sync_group_rewrite`.
+
+### The time the group shares
+
+`sync_common` works out, on each console and for that console only, what the
+group's `quota_min` leaves it today:
+
+```
+this console's limit today = quota - what the other consoles count for
+                             (never below 0, never above the quota)
+```
+
+The agent does it with the local rules (`rules_tick`, every minute, and within
+5 seconds of a linked console telling something new) and hands the result to
+`sync_rules_effective` as today's ceiling: the day's limit is lowered at once,
+and raised again only when the agent itself had lowered it, exactly as for
+the weekly budget. One writer per console; no console writes another one's
+limit. It needs PlayGuard's `rules.json` (the parent's week, `active`): without
+it the common time is told and nothing is lowered. Extra time given on a
+console stays on top of its ceiling, on that console.
+
+While PlayGuard is on screen the rules are PlayGuard's to apply and the agent
+writes no limit, but the common time is still worked out at the same pace
+(the console's own count is only read): the document on the broker and
+`sync/common.json` follow what the other consoles play, so PlayGuard's screen
+can read the file again as it changes. `applied` and `limit_min` then say
+what the console's limit is to be; the agent writes it at the turn after
+PlayGuard leaves the screen.
+
+What another console counts for:
+
+| The linked console | Counts for | `how` |
+|---|---|---|
+| online, its state of today | what it played: `timer.spent_raw_min` (the console's own count), else `timer.used_min`, else `activity_today.used_min` | `live` |
+| online, its state of another day (asleep since, or its midnight has not come) | nothing: yesterday's time is never counted today | `stale` |
+| online, nothing read of today | nothing | `unknown` |
+| offline, or never heard of, for 2 minutes or more | what it last told of today **plus the offline buffer** | `away` |
+
+plus `reserved_min`. The buffer is the time the lost console may still play
+alone; setting it aside on the others keeps the group at or below its quota.
+It returns to the group as soon as that console is seen again. A console
+cannot tell a sleeping console from one taken off the network: both cost the
+others the buffer while they are away (set it to 0 to give that up: a console
+alone then plays nothing more).
+
+**A console that loses the broker** is *isolated*. For 2 minutes nothing
+changes (a Wi-Fi that drops writes no limit). Then it keeps what the others
+had played when it last knew, and may play the offline buffer at most beyond
+what it had itself played when the link went, each day it stays alone. Its
+record, `sd:/config/playguard/nand/<system>/sync/common_state.txt` (`key=value`
+with a `schema`: `date`, `others`, `lost_at`), carries that across a restart:
+restarting the console does not give the buffer again, nor does a link that
+comes back for a few seconds. A new day alone starts from the buffer.
+
+**Nobody is locked out by what is not known.** A day that cannot be told, a
+group without a quota, the 15 seconds after the link comes up (the retained
+documents are on their way) and rules that are off lower nothing. Unlinking,
+on the console itself, ends the rule at once and puts the parent's limit
+back; the record and the document are removed.
+
+**Two consoles at the same revision with different settings** (both changed
+at once): the stricter applies on each (the lower quota, the lower buffer, the
+higher reserve) and the document says `"conflict":true`, until the parent
+saves the group again (a new revision, which every console takes).
+
+**The document.** The agent publishes what it worked out, retained, on
+`<base>/playguard/common`, and writes the same text for PlayGuard to
+`sd:/config/playguard/nand/<system>/sync/common.json` (`schema` 1, when it
+changes; the file is removed when there is no common time, the topic then
+says `"active":false`; it leaves the broker with PlayGuard's module):
+
+```json
+{"schema":1,"group":"7f3a9c21","active":true,"status":"degraded","local_date":"2026-12-29",
+ "quota_min":120,"offline_cap_min":15,"reserved_min":0,"conflict":false,
+ "applied":true,"limit_min":70,"own_min":40,"others_min":50,"played_min":90,"left_min":30,
+ "members":[{"id":"1a2b3c4d","online":false,"how":"away","used_min":35,"buffer_min":15,"counted_min":50}]}
+```
+
+| Key | Meaning |
+|---|---|
+| `status` | `off` (no linked console, or no quota), `waiting` (not known yet: the last limit known today stays, else none), `ok`, `degraded` (a member is away or told nothing of today: the common time may be off), `isolated` (this console lost the broker; it can only say so once back, the other consoles say `degraded` meanwhile). |
+| `quota_min`, `offline_cap_min`, `reserved_min` | The settings in effect (the stricter ones on a `conflict`). |
+| `applied`, `limit_min` | Whether the rules hold this console to `limit_min` today (before any extra time). |
+| `own_min`, `others_min`, `played_min`, `left_min` | Played here, counted elsewhere, their sum, and what this console may still play of the common time. `null` when not known. |
+| `members` | The linked consoles: `online` (`null` not known), `how`, `used_min` (what it told of today, `null` nothing), `buffer_min` set aside, `counted_min`. |
+
+Home Assistant learns that a console left the group from the others'
+documents (`status` `degraded`, the member `away` with its buffer) and from
+that console's `availability`.
+
+**Known limits.** Two consoles played at the same time use the quota twice as
+fast, and each learns the other's minutes with its state (a minute or so). A
+linked console whose counter has not gone back to zero just after its
+midnight is counted for a moment with yesterday's time. Extra time is a
+console's own: to give the whole group more, raise the quota or give the same
+extra time on each console.
 
 ### The play time of the linked consoles
 
@@ -518,7 +625,7 @@ shared cache of icons and names; `tests/prefs` the shared look;
 `tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
 the shared bell's files; `tests/relay` the relay's module and topic rules and its
 queue of orders; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
-broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto and has one take the other's history. CI runs them under gcc and
+broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto, shares a quota between them (a console lost, the broker gone, unlinking) and has one take the other's history. CI runs them under gcc and
 clang, and builds every source for the Switch in devkitPro's image.
 
 

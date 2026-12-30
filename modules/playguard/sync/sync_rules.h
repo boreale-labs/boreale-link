@@ -7,7 +7,7 @@
 //
 // What this file does is the part every rule shares; each rule adds its own
 // to sync_rules_effective() (the pauses, sync_breaks.h; the weekly budget,
-// sync_week.h):
+// sync_week.h; the time shared with the linked consoles, sync_common.h):
 //
 //   - rules.json read with the `schema` rule (docs/contributing/formats.md of
 //     PlayGuard): a missing, malformed or newer file is "no rules", never an
@@ -135,6 +135,10 @@ typedef struct {
     uint64_t    at_s;
     uint16_t    extra_min;   // extra time given today (minutes above the limit it replaced), 0 for none
     uint32_t    day_s;       // seconds since local midnight, 0 when not known
+    // The time the linked consoles share (sync_common.h): today's ceiling for
+    // this console, when `common_ok`. Extra time stays on top of it.
+    bool        common_ok;
+    uint16_t    common_min;
 } SyncRulesInput;
 
 // More was played than the day has lasted: the console has not put its counter

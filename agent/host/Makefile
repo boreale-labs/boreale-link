@@ -18,6 +18,11 @@ INC     := -I$(TOPDIR)/shim -I$(LINK)/agent/source -I$(LINK)/source -I$(PG) -I$(
 CFLAGS  ?= -std=gnu11 -O1 -g -Wall -Wextra -Wno-deprecated-declarations -Wno-unused-parameter
 CFLAGS  += -DNX_HOST_TEST -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$(AGENT_BUILD)\" \
            -DAGENT_SOURCE=\"$(AGENT_SOURCE)\" -DAGENT_CHANNEL=\"$(AGENT_CHANNEL)\" $(INC)
+# The common time's waits (sync_common.h), short enough for a test to see a
+# console lost and found again: two minutes and fifteen seconds on a console.
+COMMON_GRACE_MS  ?= 8000
+COMMON_SETTLE_MS ?= 2000
+CFLAGS  += -DSYNC_COMMON_GRACE_MS=$(COMMON_GRACE_MS)ULL -DSYNC_COMMON_SETTLE_MS=$(COMMON_SETTLE_MS)ULL
 
 # Everything the console build compiles (agent/Makefile's CFILES) except what
 # talks to a service: those have a fake in fake_console.c / host_ipc.c.
