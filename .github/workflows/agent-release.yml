@@ -5,12 +5,15 @@ name: agent-release
 # the homebrews read) and SHA256SUMS.txt. They are built as ci.yml builds them
 # (components.yml). The console probe has its own repository, boreale-probe.
 #
-# release-please.yml calls it with the tag it made. The release is a pre-release
-# until its files are attached, then it is published: releases/latest never
-# names a release without its manifest.
+# release-please.yml calls it with the tag it made. The release is a draft until
+# its files are attached, then it is published: releases/latest, which the
+# homebrews read the agent's manifest from, never names a release without it.
+# Once published, its files and its tag are locked (immutable releases): a wrong
+# file is fixed by the next version.
 #
 # By hand (Run workflow): with a tag, builds and attaches the files of that
-# release again (a failed run); without one, a dry run on the chosen branch:
+# release again, while it is still a draft (a failed run); on a published one,
+# only its summary is put again. Without a tag, a dry run on the chosen branch:
 # everything is built and checked, nothing is published.
 on:
   workflow_call:
@@ -98,6 +101,17 @@ jobs:
         run: |
           set -e
           (cd dist && sha256sum -c SHA256SUMS.txt)
+          # A published release takes no other file: all of them are there
+          # already, or the next version brings them.
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+            attached=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+            for f in dist/*; do
+              grep -qxF "${f#dist/}" <<< "$attached" \
+                || { echo "::error::$TAG is published without ${f#dist/}: publish the next version"; exit 1; }
+            done
+            echo "$TAG is published already, its files stay as they are"
+            exit 0
+          fi
           # --clobber: a re-run replaces its own files.
           gh release upload "$TAG" --clobber dist/*
       # .github/release-notes/<version>.md above release-please's lists, before the
@@ -113,7 +127,7 @@ jobs:
       - name: Publish the release
         run: |
           set -e
-          if [ "$(gh release view "$TAG" --json isPrerelease --jq .isPrerelease)" != true ]; then
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
             echo "$TAG is published already"
             exit 0
           fi
@@ -121,5 +135,5 @@ jobs:
           newest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
             | { cat; echo "$TAG"; } | sort -V | tail -n 1)
           if [ "$newest" = "$TAG" ]; then latest=true; else latest=false; fi
-          gh release edit "$TAG" --prerelease=false --latest="$latest"
+          gh release edit "$TAG" --draft=false --latest="$latest"
           echo "$TAG: published (latest: $latest)" >> "$GITHUB_STEP_SUMMARY"

@@ -400,11 +400,15 @@ once built here, has its own repository,
 | `boreale-link.json` | The agent's manifest, which the homebrews read |
 | `SHA256SUMS.txt` | The sums of all of the above |
 
-release-please makes the release a **pre-release**;
+release-please makes the release a **draft**;
 `.github/workflows/agent-release.yml` builds the files, attaches them and only then
 publishes it, so `releases/latest` never names a release without its manifest. If
-that fails, run the workflow by hand with the tag. Run without a tag it is a dry
-run: everything is built and checked, nothing is published.
+that fails, the release stays a draft: run the workflow by hand with the tag. Run
+without a tag it is a dry run: everything is built and checked, nothing is
+published.
+
+A published release is immutable: its files and its tag no longer change, only its
+title and notes. A wrong file is fixed by the next version.
 
 Before publishing, it also puts the summary of the release, when there is one, above
 the list of changes: [`.github/release-notes/`](../.github/release-notes/README.md).
