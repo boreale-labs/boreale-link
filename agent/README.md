@@ -365,7 +365,7 @@ an agent copied by hand too:
 | Key | Values |
 |---|---|
 | `versions.agent` | The version alone, `X.Y.Z` |
-| `versions.agent_build` | The full build: `0.4.0+2bd4996`, `0.4.0-pr101+1f0a059`, `0.4.0-main+2bd4996` |
+| `versions.agent_build` | The full build: `0.4.0+2bd4996` (a release), `0.4.0-pr101+1f0a059`, `0.4.0-main+2bd4996`, `0.4.0-dev+2bd4996` (any other build) |
 | `versions.agent_source` | Whose numbers `versions.agent` follows: `boreale-link` for a build of this repository, the module id of the app that compiled it otherwise (`playguard`, `playshelf`, which becomes `pulka`) |
 | `versions.agent_channel` | `release`, `main`, `pr`, or `commit` (any other build). A `main` or `pr` build carries the last release's version |
 | `latest.agent` | The newest release of this library, `X.Y.Z`. Read with the others every 12 h (`check_versions`); pre-releases do not count |
@@ -439,8 +439,9 @@ as an artifact named after the build,
 `boreale-link-0.3.0-pr101-1f0a059-agent`. The artifact holds its files and its
 manifest. The version is the last release's, so a build is older
 than the release that follows it; its full build is `0.3.0-pr101+1f0a059`
-(`0.4.0+2bd4996` for a release). The agent is built with `AGENT_SOURCE=boreale-link`
-and the channel `pr`, `main`, `release`, or `commit` for a run by hand on a branch.
+(`0.4.0+2bd4996` for a release, `0.4.0-dev+2bd4996` for a run by hand on
+another branch, where `<ref>` is `dev`). The agent is built with `AGENT_SOURCE=boreale-link`
+and the channel `pr`, `main`, `release`, or `commit` for that last one.
 
 `KIT_REF` is the commit of boreale-kit the agent is built with: it moves in a pull
 request of its own, tested by `ci.yml`, never by a release.
