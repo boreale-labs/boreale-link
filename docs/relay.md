@@ -105,6 +105,11 @@ The agreement holds for the program that asked. Launching your app another way
 (a forwarder instead of hbmenu, or the reverse) gives `OtherProgram`, and the
 parent allows it again.
 
+The agent keeps the date your app last spoke to it, and the date it was last
+refused, for the parent's screen (`relay-activity.json`, see
+[reference.md](reference.md#who-may-relay)), and says your module's openings
+and refusals in its journal. Nothing you publish or receive is recorded.
+
 ## Publish
 
 ```c

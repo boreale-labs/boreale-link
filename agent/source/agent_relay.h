@@ -28,6 +28,42 @@ extern "C" {
 #define AGENT_RELAY_HOLDS    4    // waiting backups held by their apps
 #define AGENT_HOMEBREW_MAX   129  // a homebrew's id, with its NUL (outbox.h's)
 
+// The activity file is written again when what it says is this old, and at a
+// session's end when it is this old (bl_activities_note).
+#define AGENT_ACTIVITY_GAP_S       3600
+#define AGENT_ACTIVITY_CLOSE_GAP_S 60
+
+// The journal's lines about the apps: those waiting to be written, the ones
+// kept to say the same thing once, and how often.
+#define AGENT_RELAY_EVENTS       8
+#define AGENT_RELAY_SAID         8
+#define AGENT_RELAY_REPEAT_MS    60000ULL
+#define AGENT_RELAY_LINES_PER_MIN 20
+#define AGENT_RELAY_LINE_MAX     160
+
+typedef enum {
+    AgentRelayEvent_Opened,
+    AgentRelayEvent_Refused,
+    AgentRelayEvent_Closed,    // by the app, or its process ended
+    AgentRelayEvent_Ended,     // by the agent: no longer allowed
+} AgentRelayEventKind;
+
+typedef struct {
+    uint8_t  kind;                      // AgentRelayEventKind
+    uint16_t reason, protocol;
+    uint32_t published, orders;
+    char     module[BL_APP_MODULE_MAX]; // "": the name was not valid
+    char     version[AGENT_VERSION_MAX];
+    char     identity[BL_IDENTITY_MAX];
+} AgentRelayEvent;
+
+typedef struct {
+    uint8_t  kind;
+    uint16_t reason;
+    char     module[BL_APP_MODULE_MAX];
+    uint64_t at;                        // 0: free
+} AgentRelaySaid;
+
 // The wire structures (BlRelayHello, BlRelayHelloReply, BlRelayStatus) are
 // boreale-link's bl_relay.h, the same text the homebrews' client compiles.
 
@@ -51,6 +87,7 @@ typedef struct {
     bool          may_publish, may_orders;
     bool          by_grant;                // admitted by the parent's decision
     BlRelayQueue  orders;
+    uint32_t      published, taken;        // for the journal's last line
     AgentRelayOut out[AGENT_RELAY_OUTBOX];
 } AgentRelaySession;
 
@@ -89,6 +126,11 @@ typedef struct {
     bool              leaving;    // a manager asked it to leave the broker (BlRelayCmd_Shutdown), until Resume or BL_RELAY_LEAVE_MS
     uint64_t          leaving_at; // when the main loop saw it, 0 before
     char              version[BL_RELAY_VERSION_MAX];   // the agent's, for Info
+    AgentRelayEvent   events[AGENT_RELAY_EVENTS];      // oldest first
+    size_t            n_events;
+    AgentRelaySaid    said[AGENT_RELAY_SAID];
+    uint64_t          minute_at;                       // the lines of this minute
+    uint32_t          minute_lines;
 } AgentRelay;
 
 void agent_relay_init(AgentRelay *r);
@@ -123,6 +165,13 @@ uint32_t agent_relay_serve(int *slot, uint32_t cmd, AgentCall *c);
 // no longer allowed, gives the others their rights and drops the requests
 // that were answered.
 void agent_relay_apply(AgentRelay *r);
+
+// The next journal line about an app, at Info: `app=<module> opened: …`,
+// `refused: <why>`, `closed: …` or `ended: <why>`. The name is the module,
+// which the screen looks for; a homebrew's own words are cut to a version's
+// characters, and no content is ever said. The same thing is said once a
+// minute, AGENT_RELAY_LINES_PER_MIN lines at most. False: none waiting.
+bool agent_relay_take_line(AgentRelay *r, uint64_t now_ms, char line[AGENT_RELAY_LINE_MAX]);
 
 // A session of any kind ended: the boxes it held are the agent's again.
 void agent_relay_unhold(AgentRelay *r, uint32_t session);
