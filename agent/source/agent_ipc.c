@@ -85,6 +85,9 @@ static const char *cmd_name(uint32_t cmd)
     case AgentCmd_GetLog: return "GetLog";
     case AgentCmd_PushGames: return "PushGames";
     case AgentCmd_ConfirmsOrders: return "ConfirmsOrders";
+    case AgentCmd_AskTime: return "AskTime";
+    case AgentCmd_GiveTime: return "GiveTime";
+    case AgentCmd_GetTimeRequest: return "GetTimeRequest";
     default: return "?";
     }
 }

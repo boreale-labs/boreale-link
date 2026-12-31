@@ -18,6 +18,7 @@
 #include "bl_kv.h"
 #include "bl_session.h"
 #include "sync_apply.h"
+#include "sync_ask.h"
 #include "sync_conf.h"
 #include "sync_discovery.h"
 #include "sync_exec.h"
@@ -137,6 +138,9 @@ typedef struct {
     // on `<base>/playguard/people`. 0: there is none, and the topic is
     // cleared. May be NULL: the topic is left alone.
     size_t (*people)(void *ctx, char *out, size_t cap);
+    // Today, "YYYY-MM-DD" local ("" unknown): a time request does not outlive
+    // its day. May be NULL.
+    void (*today)(void *ctx, char out[11]);
 } SyncHost;
 
 #define SYNC_RELAY_MODULES    4
@@ -231,6 +235,14 @@ typedef struct {
     char        followed[SYNC_GROUP_MEMBERS_MAX][SYNC_ID_LEN + 1];
     size_t      n_followed;
 
+    // The child's time request, the host's to keep (sync_engine_set_ask);
+    // NULL: this host takes no time request.
+    SyncAsk    *ask;
+    uint32_t    ask_hash, ask_seen;
+    uint64_t    ask_pub_ms;
+    uint32_t    answering;       // the order whose answer the host is carrying out, 0 none
+    bool        ask_on;          // `time_requests` as last seen: turned off, the document is cleared
+
     SyncStatus  status;
     char        profiles[16][SYNC_PROFILE_MAX];
     char        scratch[SYNC_SCRATCH_SIZE];
@@ -251,6 +263,22 @@ void sync_engine_sync_now(SyncEngine *e);
 void sync_engine_state_changed(SyncEngine *e);       // the state, at the next turn
 void sync_engine_activity_changed(SyncEngine *e);    // today's activity, at the next turn
 void sync_engine_discovery_changed(SyncEngine *e);   // the profiles changed
+// Where the time request is kept (sync_ask.h): the host reads it from its file
+// before, and writes it back when `ask->changes` moved.
+void sync_engine_set_ask(SyncEngine *e, SyncAsk *ask);
+// The child asks for `minutes` more (`limited_today`: today has a limit).
+// SyncAskBlock_None: made, published with its event at the next turn; else why
+// not, and nothing changes.
+SyncAskBlock sync_engine_ask(SyncEngine *e, uint16_t minutes, bool limited_today);
+// Why a request cannot be made now (the button's words).
+SyncAskBlock sync_engine_ask_blocker(SyncEngine *e, bool limited_today);
+// Extra time given on the console itself: a waiting request is granted. (The
+// orders that give extra time do it by themselves.)
+void sync_engine_time_given(SyncEngine *e, uint16_t minutes);
+// Whether `entity` is extra time the parent approved beforehand (the answer
+// to a time request): a host carries it out without asking, unless the order's
+// `confirm` says to (a public broker without TLS).
+bool sync_engine_order_approved(const char *entity);
 // The outcome of an order the host took (SyncHost.order returned false).
 void sync_engine_order_done(SyncEngine *e, uint32_t id, const SyncOutcome *out);
 // The host gives back an order it took and did not carry out: it is handled

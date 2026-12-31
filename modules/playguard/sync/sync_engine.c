@@ -629,6 +629,123 @@ static bool tellable(const SyncQueued *q)
     return r == SyncReason_None || r == SyncReason_OutOfRange;
 }
 
+// ---- the child's time request (sync_ask.h) ----
+
+static void reject(SyncEngine *e, SyncQueued *q, SyncReason reason);
+static void accept(SyncEngine *e, SyncQueued *q);
+static void publish_changed(SyncEngine *e, const char *sub, uint32_t *last_hash, uint64_t *last_ms, uint64_t now, size_t n);
+
+void sync_engine_set_ask(SyncEngine *e, SyncAsk *ask)
+{
+    e->ask = ask;
+    e->ask_on = e->conf.time_requests;
+}
+
+bool sync_engine_order_approved(const char *entity)
+{
+    return entity && !strcmp(entity, SYNC_ASK_ENTITY);
+}
+
+static void ask_today(SyncEngine *e, char day[11])
+{
+    day[0] = '\0';
+    if (e->host.today) e->host.today(e->host.ctx, day);
+}
+
+static void ask_tick(SyncEngine *e)
+{
+    if (!e->ask) return;
+    char day[11];
+    ask_today(e, day);
+    sync_ask_tick(e->ask, e->conf.time_requests, now_posix(e), day);
+}
+
+SyncAskBlock sync_engine_ask_blocker(SyncEngine *e, bool limited_today)
+{
+    if (!e->ask) return SyncAskBlock_Disabled;
+    ask_tick(e);
+    return sync_ask_blocker(e->ask, &e->conf, bl_session_online(&e->session) && !e->no_module, read_only(e), limited_today,
+                            now_posix(e));
+}
+
+SyncAskBlock sync_engine_ask(SyncEngine *e, uint16_t minutes, bool limited_today)
+{
+    SyncAskBlock block = sync_engine_ask_blocker(e, limited_today);
+    if (block == SyncAskBlock_None && (minutes < SYNC_ASK_MIN_MINUTES || minutes > SYNC_ASK_MAX_MINUTES))
+        block = SyncAskBlock_Invalid;
+    if (block != SyncAskBlock_None) {
+        BL_TRACE(BL_LOG_DEBUG, "ask", "no request made: %s", sync_ask_block_name(block));
+        return block;
+    }
+    char day[11];
+    ask_today(e, day);
+    sync_ask_make(e->ask, minutes, now_posix(e), day, e->now_ms());
+    e->want_state = true;
+    return SyncAskBlock_None;
+}
+
+void sync_engine_time_given(SyncEngine *e, uint16_t minutes)
+{
+    if (!e->ask) return;
+    ask_tick(e);
+    if (sync_ask_grant(e->ask, minutes, now_posix(e))) e->want_state = true;
+}
+
+// An order applied that gave extra time: the waiting request is granted.
+static void ask_order_applied(SyncEngine *e, const SyncQueued *q)
+{
+    SyncIntent in;
+    if (!e->ask || sync_apply_parse(q->entity, q->payload, strlen(q->payload), &in) != SyncReason_None) return;
+    if ((in.kind == SyncIntent_BonusTime || in.kind == SyncIntent_GroupBonusTime) && in.minutes)
+        sync_engine_time_given(e, in.minutes);
+}
+
+// The retained document, and the event of a request not told yet.
+static void publish_ask(SyncEngine *e, uint64_t now)
+{
+    if (!e->ask) return;
+    if (e->ask_on && !e->conf.time_requests) {
+        sync_engine_publish(e, SYNC_ASK_TOPIC, "", 0, true);
+        e->ask_hash = 0;
+    }
+    e->ask_on = e->conf.time_requests;
+    if (!e->conf.time_requests || e->no_module) return;
+    const size_t n = sync_ask_build(e->ask, e->source, e->scratch, sizeof(e->scratch));
+    if (!n) return;
+    publish_changed(e, SYNC_ASK_TOPIC, &e->ask_hash, &e->ask_pub_ms, now, n);
+    if (e->ask->status == SyncAsk_Pending && !e->ask->told && bl_session_online(&e->session)) {
+        // The event's payload is the order that grants it as asked.
+        char answer[24];
+        snprintf(answer, sizeof(answer), "%s:%u", e->ask->id, (unsigned)e->ask->minutes);
+        publish_event(e, SYNC_ASK_EVENT, NULL, answer, SyncReason_None, false, 0);
+        if (bl_session_online(&e->session)) sync_ask_told(e->ask);
+        BL_TRACE(BL_LOG_DEBUG, "ask", "request told");
+    }
+}
+
+// The parent's answer: checked against the waiting request. A refusal, or a
+// decline, is the engine's to finish (true); a grant goes on to the host.
+static bool ask_answer(SyncEngine *e, SyncQueued *q, const SyncIntent *in)
+{
+    SyncReason why = SyncReason_None;
+    if (e->conf.policy == SyncPolicy_Off) why = SyncReason_PolicyOff;
+    else if (!e->conf.time_requests || !e->ask) why = SyncReason_RequestsOff;
+    else {
+        ask_tick(e);
+        why = sync_ask_match(e->ask, in->profile);
+    }
+    if (why == SyncReason_None && e->answering) why = SyncReason_Busy;   // used once
+    if (why != SyncReason_None) {
+        BL_TRACE(BL_LOG_INFO, "ask", "answer refused: %s", sync_reason_name(why));
+        reject(e, q, why);
+        return true;
+    }
+    if (in->minutes) return false;
+    sync_ask_decline(e->ask, now_posix(e));
+    accept(e, q);
+    return true;
+}
+
 // Reports one queued order's outcome and frees its slot.
 void sync_engine_notices(SyncEngine *e, const SyncNotice *n, size_t count)
 {
@@ -677,6 +794,8 @@ static void finish_one(SyncEngine *e, SyncQueued *q, const SyncOutcome *out)
     BL_TRACE(waiting ? BL_LOG_DEBUG : BL_LOG_INFO, "sync", "order %.40s: %s%s%s (%u ms in the queue)", q->entity,
              waiting ? "waiting" : out->applied ? "applied" : "refused: ", waiting || out->applied ? "" : sync_reason_name(out->reason),
              out->rc ? ", console rc set" : "", (unsigned)(e->now_ms() - q->received_ms));
+    if (e->answering == q->id) e->answering = 0;
+    if (out->applied) ask_order_applied(e, q);
     if (!waiting) {
         // Used once: clear it on the broker.
         remember_done(e, q);
@@ -708,6 +827,7 @@ void sync_engine_order_done(SyncEngine *e, uint32_t id, const SyncOutcome *out)
 
 void sync_engine_order_requeue(SyncEngine *e, uint32_t id)
 {
+    if (e->answering == id) e->answering = 0;
     for (size_t i = 0; i < SYNC_QUEUE_MAX; i++)
         if (e->queue[i].id && e->queue[i].group == id) e->queue[i].in_flight = false;
 }
@@ -850,6 +970,8 @@ static void process_orders(SyncEngine *e)
             BL_TRACE(BL_LOG_DEBUG, "sync", "order %.40s is %lld s old (delay %u min): kept", q->entity,
                      (long long)((int64_t)now_posix(e) - q->ts), (unsigned)e->conf.order_ttl_min);
         }
+        const bool answer = sync_engine_order_approved(q->entity);
+        if (answer && ask_answer(e, q, &in)) continue;
         // A report the host cannot write here (it reads the console on
         // another thread) goes to it like an order.
         const bool host_report = in.kind == SyncIntent_ExportReport && !e->host.report;
@@ -913,6 +1035,7 @@ static void process_orders(SyncEngine *e)
         }
         SyncOutcome out;
         sync_outcome_init(&out);
+        if (answer) e->answering = q->id;
         const bool final = e->host.order(e->host.ctx, q->group, &in, q->entity, q->payload, q->retained, &out);
         if (final) {
             finish_group(e, q->group, &out);
@@ -958,13 +1081,15 @@ static void clear_unpublished(SyncEngine *e)
         // documents and the console's discovery as the agent published them.
         // The finished days (activity/<date>) are PlayGuard's to clear, which
         // knows their dates.
-        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report", SYNC_GROUP_TOPIC, SYNC_COMMON_TOPIC, SYNC_PEOPLE_TOPIC };
+        static const char *const OWN[] = { "state", "activity", "week", "names", "games", "report", SYNC_GROUP_TOPIC, SYNC_COMMON_TOPIC, SYNC_PEOPLE_TOPIC, SYNC_ASK_TOPIC };
         for (size_t i = 0; i < sizeof(OWN) / sizeof(OWN[0]); i++) sync_engine_publish(e, OWN[i], "", 0, true);
         char topic[160];
         if (sync_discovery_topic(&e->conf, topic, sizeof(topic))) bl_session_publish_topic(&e->session, topic, "", 0, true);
         e->discovery_published = false;
         return;
     }
+    if (!e->conf.time_requests) sync_engine_publish(e, SYNC_ASK_TOPIC, "", 0, true);
+    e->ask_hash = 0;
     static const struct {
         SyncPublish what;
         const char *sub;
@@ -1184,6 +1309,7 @@ static void publish_due(SyncEngine *e)
             publish_group(e, now);
             publish_common(e, now);
             publish_people(e, now);
+            publish_ask(e, now);
             if (n && e->host.device && e->conf.ha_discovery && !e->no_module) {
                 SyncDevice dev;
                 e->host.device(e->host.ctx, &dev);
@@ -1444,6 +1570,12 @@ static void ask_the_rest(SyncEngine *e)
 int sync_engine_step(SyncEngine *e, int max_wait_ms)
 {
     bl_session_woke(&e->session);
+    ask_tick(e);
+    // Expired or answered: the document follows at once.
+    if (e->ask && e->ask->changes != e->ask_seen) {
+        e->ask_seen = e->ask->changes;
+        e->want_state = true;
+    }
     if (!e->conf.enabled || sync_conf_problem(&e->conf)) {
         if (e->session.mqtt.open) {
             BL_TRACE(BL_LOG_INFO, "sync", "link off: %s", e->conf.enabled ? sync_conf_problem(&e->conf) : "turned off in the settings");

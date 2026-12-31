@@ -37,6 +37,7 @@ typedef struct {
     bool        sealed_link;   // link.conf's sealed password can be opened here
     AgentStatus status;
     AgentRecords records;
+    AgentTimeRequest time_request;   // as the loop last saw it (GetTimeRequest)
     char        log[AGENT_LOG_LINES][AGENT_LOG_LINE];
     uint32_t    log_next, log_count;
 
@@ -66,6 +67,9 @@ typedef struct {
 
     // Requests to the main loop.
     bool want_sync_now, want_reload;
+    AgentAskTime ask;            // want_ask
+    bool         want_ask;
+    uint16_t     given_min;      // extra time given on the console since the loop last looked
     bool session_changed;    // opened or closed since the main loop looked
     bool foreground_changed;
 } AgentShared;

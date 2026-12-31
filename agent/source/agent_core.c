@@ -197,6 +197,24 @@ uint32_t agent_dispatch(AgentShared *s, uint32_t cmd, AgentCall *c)
     case AgentCmd_SyncNow:
         s->want_sync_now = true;
         return 0;
+    case AgentCmd_AskTime:
+        if (c->in_len < sizeof(AgentAskTime)) return AGENT_RC_BAD_INPUT;
+        memcpy(&s->ask, c->in, sizeof(s->ask));
+        s->want_ask = true;
+        return 0;
+    case AgentCmd_GiveTime: {
+        if (c->in_len < sizeof(uint16_t)) return AGENT_RC_BAD_INPUT;
+        uint16_t min = 0;
+        memcpy(&min, c->in, sizeof(min));
+        const uint32_t sum = (uint32_t)s->given_min + min;
+        s->given_min = (uint16_t)(sum > 1440 ? 1440 : sum);
+        return 0;
+    }
+    case AgentCmd_GetTimeRequest:
+        if (!c->out || c->out_cap < sizeof(AgentTimeRequest)) return AGENT_RC_BAD_INPUT;
+        memcpy(c->out, &s->time_request, sizeof(s->time_request));
+        c->out_len = sizeof(s->time_request);
+        return 0;
     case AgentCmd_SealedLink: {
         const uint32_t reads = s->sealed_link ? 1 : 0;
         if (!c->out || c->out_cap < sizeof(reads)) return AGENT_RC_BAD_INPUT;

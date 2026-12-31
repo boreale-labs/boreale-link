@@ -840,6 +840,136 @@ static void test_public_clear_broker(void)
     CHECK(!sync_engine_guarded(&eng) && sync_conf_policy(&eng.conf) == SyncPolicy_Auto);
 }
 
+// ---- the child's time request (sync_ask.h) ----
+
+#define ASK_DOC   BASE "/playguard/time_request"
+#define ANSWER    SET("time_request_answer")
+
+static SyncAsk ask;
+
+static void setup_ask(void)
+{
+    setup(T0, 30);
+    conf.time_requests = true;
+    conf.policy = SyncPolicy_Ask;
+    start();
+    sync_ask_init(&ask);
+    sync_engine_set_ask(&eng, &ask);
+    turns(6);
+}
+
+static void answer(int minutes, const char *id)
+{
+    char p[32];
+    snprintf(p, sizeof(p), "%s:%d", id, minutes);
+    broker_publish(ANSWER, p, strlen(p), false);
+    turns(6);
+}
+
+static const char *last_event(void)
+{
+    const Message *ev = last_on(BASE "/playguard/event");
+    return ev ? ev->payload : "";
+}
+
+static void test_ask_granted(void)
+{
+    setup_ask();
+    CHECK(sync_engine_ask(&eng, 30, false) == SyncAskBlock_NoLimit);
+    CHECK(sync_engine_ask(&eng, 3, true) == SyncAskBlock_Invalid);
+    CHECK(sync_engine_ask(&eng, 30, true) == SyncAskBlock_None);
+    turns(6);
+    const Message *doc = find_retained(ASK_DOC);
+    CHECK(doc && strstr(doc->payload, "\"status\":\"pending\"") && strstr(doc->payload, ask.id));
+    CHECK(strstr(last_event(), "time_requested") && strstr(last_event(), ":30") && ask.told);
+    CHECK(sync_engine_ask(&eng, 30, true) == SyncAskBlock_Pending);
+
+    answer(20, "00000000");   // not this request
+    CHECK(host.orders == 0 && strstr(last_event(), "\"no_request\"") && ask.status == SyncAsk_Pending);
+
+    char id[9];
+    strcpy(id, ask.id);
+    answer(45, id);
+    CHECK(host.orders == 1 && !strcmp(host.entity, "time_request_answer") && sync_engine_order_approved(host.entity));
+    CHECK(ask.status == SyncAsk_Granted && ask.granted_min == 45 && cleared(ANSWER));
+    doc = find_retained(ASK_DOC);
+    CHECK(doc && strstr(doc->payload, "\"status\":\"granted\"") && strstr(doc->payload, "\"granted_min\":45"));
+    answer(45, id);   // used once
+    CHECK(host.orders == 1 && strstr(last_event(), "\"no_request\""));
+}
+
+static void test_ask_refused(void)
+{
+    setup_ask();
+    CHECK(sync_engine_ask(&eng, 15, true) == SyncAskBlock_None);
+    char id[9];
+    strcpy(id, ask.id);
+    answer(0, id);
+    CHECK(host.orders == 0 && ask.status == SyncAsk_Declined && strstr(last_event(), "command_applied"));
+    CHECK(sync_engine_ask(&eng, 15, true) == SyncAskBlock_Cooldown);
+
+    // Turned off: an answer is refused, the request expires, the document goes.
+    now += 400000;
+    host.posix += 400;
+    CHECK(sync_engine_ask(&eng, 15, true) == SyncAskBlock_None);
+    turns(6);
+    strcpy(id, ask.id);
+    conf.time_requests = false;
+    sync_engine_reconfigure(&eng, &conf);
+    turns(8);
+    CHECK(ask.status == SyncAsk_Expired && cleared(ASK_DOC));
+    answer(30, id);
+    CHECK(host.orders == 0 && strstr(last_event(), "\"requests_off\""));
+
+    // Publish only: refused like any order.
+    setup_ask();
+    CHECK(sync_engine_ask(&eng, 15, true) == SyncAskBlock_None);
+    conf.policy = SyncPolicy_Off;
+    sync_engine_reconfigure(&eng, &conf);
+    turns(6);
+    strcpy(id, ask.id);
+    answer(30, id);
+    CHECK(host.orders == 0 && strstr(last_event(), "\"policy_off\""));
+}
+
+static void test_ask_other_ways(void)
+{
+    // Extra time ordered the ordinary way grants the request.
+    setup_ask();
+    CHECK(sync_engine_ask(&eng, 30, true) == SyncAskBlock_None);
+    broker_publish(SET("add_bonus_time"), "15", 2, false);
+    turns(6);
+    CHECK(ask.status == SyncAsk_Granted && ask.granted_min == 15);
+    // So does time given on the console.
+    CHECK(sync_engine_ask(&eng, 30, true) == SyncAskBlock_None);
+    sync_engine_time_given(&eng, 60);
+    CHECK(ask.status == SyncAsk_Granted && ask.granted_min == 60);
+    // Unanswered for half an hour.
+    CHECK(sync_engine_ask(&eng, 30, true) == SyncAskBlock_None);
+    turns(4);
+    host.posix += SYNC_ASK_EXPIRE_S;
+    turns(6);
+    const Message *doc = find_retained(ASK_DOC);
+    CHECK(ask.status == SyncAsk_Expired && doc && strstr(doc->payload, "\"status\":\"expired\""));
+
+    // The host still carrying an answer out: a second one is not applied.
+    setup_ask();
+    CHECK(sync_engine_ask(&eng, 30, true) == SyncAskBlock_None);
+    char id[9];
+    strcpy(id, ask.id);
+    host.later = true;
+    answer(30, id);
+    CHECK(host.orders == 1 && ask.status == SyncAsk_Pending);
+    answer(60, id);
+    CHECK(host.orders == 1 && strstr(last_event(), "\"busy\""));
+    SyncOutcome out;
+    sync_outcome_init(&out);
+    out.applied = true;
+    sync_engine_order_done(&eng, host.id, &out);
+    turns(6);
+    CHECK(ask.status == SyncAsk_Granted && ask.granted_min == 30);
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -860,5 +990,8 @@ int main(void)
     test_relay_places();
     test_relay_reopened();
     test_public_clear_broker();
+    test_ask_granted();
+    test_ask_refused();
+    test_ask_other_ways();
     return CHECK_DONE("engine: order expiry assertions passed");
 }

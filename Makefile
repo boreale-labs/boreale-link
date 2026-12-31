@@ -35,8 +35,9 @@ week_SRC    := source/bl_kv.c modules/playguard/sync/sync_week.c tests/week/test
 owners_SRC  := source/bl_jread.c modules/playguard/sync/sync_owners.c modules/playguard/util/playlog.c tests/owners/test.c
 apply_SRC   := modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_conf.c source/bl_kv.c source/bl_link_conf.c source/bl_jread.c tests/apply/test.c
 orders_SRC  := modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_conf.c source/bl_kv.c source/bl_link_conf.c source/bl_jread.c tests/orders/test.c
-engine_SRC  := source/bl_trace.c source/bl_address.c source/bl_net.c source/mqtt_packet.c source/mqtt_client.c source/bl_session.c source/bl_kv.c source/bl_link_conf.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_records.c modules/playguard/sync/sync_engine.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c tests/engine/test.c
+engine_SRC  := source/bl_trace.c source/bl_address.c source/bl_net.c source/mqtt_packet.c source/mqtt_client.c source/bl_session.c source/bl_kv.c source/bl_link_conf.c source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_apply.c modules/playguard/sync/sync_records.c modules/playguard/sync/sync_engine.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_ask.c tests/engine/test.c
 cards_SRC   := source/bl_kv.c modules/playguard/sync/sync_cards.c tests/cards/test.c
+ask_SRC     := source/bl_trace.c source/bl_kv.c source/bl_json.c source/bl_jread.c source/bl_link_conf.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_ask.c tests/ask/test.c
 seen_SRC    := source/bl_kv.c modules/playguard/sync/sync_seen.c tests/seen/test.c
 agent_SRC    := modules/playguard/sync/sync_apply.c agent/source/agent_core.c agent/source/agent_relay.c agent/source/agent_access.c source/bl_relay.c source/bl_grants.c source/bl_jread.c source/bl_json.c source/bl_app.c source/bl_kv.c source/bl_log.c source/bl_trace.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_records.c tests/agent/test.c
 system_SRC  := source/bl_json.c source/bl_jread.c source/bl_kv.c source/bl_link_conf.c source/bl_latest.c modules/playguard/core/console_info_pure.c modules/playguard/sync/sync_conf.c modules/playguard/sync/sync_system.c modules/playguard/sync/sync_discovery.c modules/playguard/sync/sync_entities.c tests/system/test.c
@@ -51,7 +52,7 @@ lantern_INC := -Imodules/lantern
 tls_SRC     := source/bl_trace.c tests/tls/test.c
 tls_INC     := -Itests/tls
 people_SRC  := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_people.c tests/people/test.c
-TESTS       := address screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people cards lantern tls
+TESTS       := address screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people cards lantern tls ask
 
 .PHONY: test clean client-check
 # The folder another author copies (client/export.sh) compiles on its own.

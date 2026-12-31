@@ -58,6 +58,9 @@ broker sends it).
 | `pg confirms` | PlayGuard says it can confirm orders for the group (`ConfirmsGroup`) |
 | `pg order` | takes the next order (`PopOrder`): `OK order <id> <entity> <kind> <minutes>`, or `OK order none` |
 | `pg answer <id> <yes\|no>` | the parent's answer (`OrderResult`) |
+| `pg ask <minutes>` | the child asks for more time (`AskTime`) |
+| `pg give <minutes>` | extra time given on the console (`GiveTime`) |
+| `pg request` | the time request as the agent has it (`GetTimeRequest`): `OK request status=… minutes=… granted=… refused=… id=…` |
 | `console <command>` | the made-up console, below |
 | `outbox hold <homebrew>`, `outbox release` | an app takes its waiting backup (`OK outbox hold free` or `busy`), and gives it back |
 | `crash` | exits at once: the broker sends the last will |

@@ -16,6 +16,8 @@
 //   pg confirms                             PlayGuard says it can confirm orders for the group
 //   pg order                                 PlayGuard takes the next order: `OK order <id> <entity> <kind> <minutes>` or `OK order none`
 //   pg answer <id> <yes|no>                  the parent's answer to it
+//   pg ask <minutes> | pg give <minutes>     the child asks for more time / extra time given on the console
+//   pg request                               the time request as the agent has it
 //   console <command…>                       the made-up console (fake_console.c)
 //   outbox hold <homebrew> | outbox release  an app takes its waiting backup (one session, `release` ends it)
 //   crash                                    exit at once, the last will not sent
@@ -293,6 +295,38 @@ static void pg_answer(unsigned id, bool yes)
     say(rc ? "ERR pg answer (rc 0x%x)" : "OK pg answer", (unsigned)rc);
 }
 
+static void pg_ask(unsigned minutes)
+{
+    const AgentAskTime a = { .minutes = (uint16_t)minutes, .limited_today = 1 };
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &a; c.in_len = sizeof(a);
+    const uint32_t rc = call_pg(AgentCmd_AskTime, &c);
+    say(rc ? "ERR pg ask (rc 0x%x)" : "OK pg ask", (unsigned)rc);
+}
+
+static void pg_give(unsigned minutes)
+{
+    const uint16_t v = (uint16_t)minutes;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &v; c.in_len = sizeof(v);
+    const uint32_t rc = call_pg(AgentCmd_GiveTime, &c);
+    say(rc ? "ERR pg give (rc 0x%x)" : "OK pg give", (unsigned)rc);
+}
+
+static void pg_request(void)
+{
+    AgentTimeRequest r;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.out = &r; c.out_cap = sizeof(r);
+    const uint32_t rc = call_pg(AgentCmd_GetTimeRequest, &c);
+    if (rc) { say("ERR pg request (rc 0x%x)", (unsigned)rc); return; }
+    say("OK request status=%u minutes=%u granted=%u refused=%u id=%s", (unsigned)r.status, (unsigned)r.minutes, (unsigned)r.granted_min,
+        (unsigned)r.refused, r.id);
+}
+
 static void pg_close(void)
 {
     pthread_mutex_lock(&g_lock);
@@ -361,6 +395,12 @@ static void command(char *line)
         pg_order();
     } else if (sscanf(line, "pg answer %d %39s", &at, b) == 2) {
         pg_answer((unsigned)at, !strcmp(b, "yes"));
+    } else if (sscanf(line, "pg ask %d", &at) == 1) {
+        pg_ask((unsigned)at);
+    } else if (sscanf(line, "pg give %d", &at) == 1) {
+        pg_give((unsigned)at);
+    } else if (!strcmp(line, "pg request")) {
+        pg_request();
     } else if (!strcmp(line, "pg reload")) {
         pg_reload();
     } else if (!strcmp(line, "pg close")) {

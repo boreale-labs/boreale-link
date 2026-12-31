@@ -111,6 +111,7 @@ static char NRO_STATE[96], AGENT_STATE[96], AGENT_BEDTIME[96], AGENT_EVENTS[96],
 static char ICONS[96], AGENT_ICONS[96], TITLES[96];
 static char OWNERS_JSON[96];   // which account plays each homebrew: PlayGuard's, read only
 static char RULES_JSON[96], RULES_STATE[96], WEEK_LEDGER[96], APP_SEEN[96], ORDERS_DONE[96];
+static char TIME_REQUEST[sizeof(ORDERS_DONE) + 8];
 static char TIME_STATE[96];   // the play-time settings the linked consoles keep the same: the agent's record
 static char COMMON_JSON[96], COMMON_STATE[96];   // the time the linked consoles share: the agent's document for PlayGuard, and its record
 static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard's list, and the agent's view for it
@@ -523,6 +524,7 @@ static void system_paths(void)
     snprintf(WEEK_LEDGER, sizeof(WEEK_LEDGER), "%s/sync/week_ledger.txt", g_system_dir);
     snprintf(APP_SEEN, sizeof(APP_SEEN), "%s/sync/app_seen.txt", g_system_dir);
     snprintf(ORDERS_DONE, sizeof(ORDERS_DONE), "%s/sync/orders_done.txt", g_system_dir);
+    snprintf(TIME_REQUEST, sizeof(TIME_REQUEST), "%s/sync/time_request.txt", g_system_dir);
 }
 
 // ---- the agent's state ----
@@ -538,6 +540,11 @@ static char          g_today[11];
 static SyncEngine    g_engine;
 static bool          g_engine_on;
 static bool          g_engine_made;   // g_engine was initialised: it starts again with the orders it had
+// The child's time request (sync_ask.h), in sync/time_request.txt: the
+// agent's to keep, the link up or not.
+static SyncAsk       g_ask;
+static uint32_t      g_ask_saved, g_ask_serial;
+static uint8_t       g_ask_refused;
 static BlTcp         g_tcp;
 static BlTls         g_tls;
 static bool          g_sockets;
@@ -1450,7 +1457,13 @@ static void exec_order(const SyncIntent *in, const char *entity, const char *pay
     }
     exec_with(in, true, out);
     if (out->applied && out->change == SyncChange_Limits) g_rules_at = 0;   // the rules look at the new week at once
-    if (out->applied && out->changed) append_event(entity, payload, out);
+    if (out->applied && out->changed) {
+        // The history knows the extra time, not the answer that gave it.
+        char min[8];
+        snprintf(min, sizeof(min), "%u", (unsigned)in->minutes);
+        const bool answer = sync_engine_order_approved(entity);
+        append_event(answer ? "add_bonus_time" : entity, answer ? min : payload, out);
+    }
 }
 
 static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const char *entity, const char *payload,
@@ -1466,9 +1479,12 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
     mutexLock(&g_lock);
     const bool confirms = agent_app_in_front(&g_shared) && g_shared.app_confirms_group;
     mutexUnlock(&g_lock);
+    // The answer to the child's time request: the parent said yes beforehand
+    // ("Time requests"), except through a public broker without TLS.
+    const bool approved = sync_engine_order_approved(entity) && !g_conf.guarded;
     SyncIntent shared;
     bool for_group = false;
-    if (intent->kind == SyncIntent_BonusTime && (policy == SyncPolicy_Auto || confirms) && bonus_is_the_groups()) {
+    if (intent->kind == SyncIntent_BonusTime && (policy == SyncPolicy_Auto || confirms || approved) && bonus_is_the_groups()) {
         ALOG(BL_LOG_INFO, "order", "#%u %.40s: this console is linked, the %u min are the group's", (unsigned)id, entity, (unsigned)intent->minutes);
         shared = *intent;
         shared.kind = SyncIntent_GroupBonusTime;
@@ -1483,7 +1499,7 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
         ALOG(BL_LOG_DEBUG, "order", "#%u %.40s%s: kind %d, for the group, the agent's own", (unsigned)id, entity, retained ? " (retained)" : "",
              (int)intent->kind);
         ALOG(BL_LOG_VERBOSE, "order", "#%u payload %.100s", (unsigned)id, payload);
-        if (policy != SyncPolicy_Auto) {
+        if (policy != SyncPolicy_Auto && !approved) {
             // Nothing to ask about an order that would be refused, or that changes nothing.
             if (!group_needs_answer(intent, entity, for_group, out)) {
                 ALOG(BL_LOG_INFO, "order", "%s: %s", entity, out->applied ? "applied" : sync_reason_name(out->reason));
@@ -1549,7 +1565,7 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
     }
     // On its own the agent only carries out orders under "auto"; with "ask"
     // they wait (retained) for PlayGuard to confirm them on the console.
-    if (policy != SyncPolicy_Auto) {
+    if (policy != SyncPolicy_Auto && !approved) {
         ALOG(BL_LOG_INFO, "order", "#%u %.40s waits for PlayGuard (%s)", (unsigned)id, entity,
              g_conf.guarded ? "the broker is public without TLS: confirmed on the console" : "policy ask");
         out->reason = SyncReason_Waiting;
@@ -3149,10 +3165,16 @@ static void ga_tick(uint64_t now, bool online)
     }
 }
 
+static void host_today(void *ctx, char out[11])
+{
+    (void)ctx;
+    today_text(out, NULL);
+}
+
 static const SyncHost HOST = {
     NULL, host_state, host_activity, host_order, host_report, host_profiles, host_conf_changed,
     host_read_only, host_now_posix, host_log, host_integration, host_system, host_device, host_notices,
-    host_relay, host_group, host_peer, host_common, host_people,
+    host_relay, host_group, host_peer, host_common, host_people, host_today,
 };
 
 
@@ -3213,6 +3235,70 @@ static void orders_done_save(void)
     ALOG(BL_LOG_VERBOSE, "order", "orders done %s (%u B)", saved ? "saved" : "NOT saved", (unsigned)n);
 }
 
+// ---- the child's time request ----
+
+static void ask_load(void)
+{
+    char text[SYNC_ASK_TEXT_MAX];
+    const size_t n = read_file(TIME_REQUEST, text, sizeof(text));
+    sync_ask_parse(&g_ask, n ? text : "", n);
+    g_ask_saved = g_ask.changes;
+}
+
+static void ask_save(void)
+{
+    if (g_ask.changes == g_ask_saved) return;
+    g_ask_saved = g_ask.changes;
+    char out[SYNC_ASK_TEXT_MAX];
+    const size_t n = sync_ask_write(&g_ask, out, sizeof(out));
+    if (n && write_file(TIME_REQUEST, out, n)) ALOG(BL_LOG_DEBUG, "ask", "request saved (%s)", sync_ask_status_name(g_ask.status));
+    else ALOG(BL_LOG_ERROR, "ask", "the time request could not be written: lost if the console restarts");
+}
+
+// What PlayGuard asked (AskTime, GiveTime), the expiry, and what it reads back.
+static void ask_tick(void)
+{
+    mutexLock(&g_lock);
+    const bool want = g_shared.want_ask;
+    const AgentAskTime ask = g_shared.ask;
+    const uint16_t given = g_shared.given_min;
+    g_shared.want_ask = false;
+    g_shared.given_min = 0;
+    mutexUnlock(&g_lock);
+    char day[11];
+    today_text(day, NULL);
+    const uint64_t posix = host_now_posix(NULL);
+    // Settings that could not be read do not turn the requests off.
+    sync_ask_tick(&g_ask, !g_conf_ok || g_conf.time_requests, posix, day);
+    if (given) sync_ask_grant(&g_ask, given, posix);
+    const bool online = g_engine_on && sync_engine_online(&g_engine);
+    if (want) {
+        SyncAskBlock why = sync_ask_blocker(&g_ask, &g_conf, online && g_module_on, !may_write(), ask.limited_today != 0, posix);
+        if (why == SyncAskBlock_None && (ask.minutes < SYNC_ASK_MIN_MINUTES || ask.minutes > SYNC_ASK_MAX_MINUTES))
+            why = SyncAskBlock_Invalid;
+        if (why == SyncAskBlock_None) sync_ask_make(&g_ask, ask.minutes, posix, day, bl_now_ms());
+        else ALOG(BL_LOG_INFO, "ask", "no request made: %s", sync_ask_block_name(why));
+        g_ask_refused = (uint8_t)why;
+        g_ask_serial++;
+    }
+    if (g_engine_on && (want || given || g_ask.changes != g_ask_saved)) sync_engine_state_changed(&g_engine);
+    AgentTimeRequest v;
+    memset(&v, 0, sizeof(v));
+    v.ts = g_ask.ts;
+    v.minutes = g_ask.minutes;
+    v.granted_min = g_ask.granted_min;
+    v.status = (uint8_t)g_ask.status;
+    v.enabled = g_conf.time_requests;
+    v.block = (uint8_t)sync_ask_blocker(&g_ask, &g_conf, online && g_module_on, !may_write(), true, posix);
+    v.refused = g_ask_refused;
+    memcpy(v.id, g_ask.id, sizeof(v.id));
+    v.serial = g_ask_serial;
+    mutexLock(&g_lock);
+    g_shared.time_request = v;
+    mutexUnlock(&g_lock);
+    ask_save();
+}
+
 static void engine_start(void)
 {
     g_tcp.fd = -1;
@@ -3224,6 +3310,7 @@ static void engine_start(void)
     } else {
         sync_engine_init(&g_engine, &g_conf, io, &HOST, bl_now_ms, "agent", AGENT_VERSION);
         g_engine.group_confirm = true;
+        sync_engine_set_ask(&g_engine, &g_ask);
         g_engine_made = true;
         orders_done_load();
     }
@@ -4767,6 +4854,7 @@ static void reload(bool force)
         load_conf();
         load_records();
         seen_load();
+        ask_load();
         module_refresh();
         if (g_engine_on) sync_engine_reconfigure(&g_engine, &g_conf);
         return;
@@ -5348,6 +5436,7 @@ int agent_run(void)
     load_conf();
     load_records();
     seen_load();
+    ask_load();
     relay_access_load();
     g_module_on = module_read();
     agent_ipc_start();
@@ -5432,6 +5521,7 @@ int agent_run(void)
             group_tick(now, front);   // the list is read without a broker too
             ga_tick(now, false);      // what waited is put away without one too
             time_tick(now, front);
+            ask_tick();
             publish_status();
             phase("waiting (link off)");
             svcSleepThread(1000000000ULL);
@@ -5466,10 +5556,12 @@ int agent_run(void)
         group_tick(now, front);
         ga_tick(now, sync_engine_online(&g_engine));
         time_tick(now, front);
+        ask_tick();
         phase(PHASE_LINK);
         const int sleep_ms = sync_engine_step(&g_engine, 500);
         g_link_up = sync_engine_online(&g_engine);
         orders_done_save();
+        ask_save();
         phase(PHASE_ICON);
         if (g_module_on) publish_playing_icon();
         publish_status();

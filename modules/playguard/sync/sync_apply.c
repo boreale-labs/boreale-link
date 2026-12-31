@@ -157,6 +157,22 @@ SyncReason sync_apply_parse(const char *entity, const char *payload, size_t len,
         out->minutes = (uint16_t)v;
         return SyncReason_None;
     }
+    // The parent's answer to a time request (sync_ask.h): "<id>:<minutes>",
+    // 0 minutes to decline. Extra time, the request's id in `profile`; the
+    // entity tells a host that the parent approved it beforehand.
+    if (!strcmp(entity, "time_request_answer")) {
+        out->kind = SyncIntent_BonusTime;
+        const char *colon = strchr(s, ':');
+        if (!colon || colon - s != 8) return SyncReason_Invalid;
+        for (const char *p = s; p < colon; p++)
+            if (!((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'))) return SyncReason_Invalid;
+        memcpy(out->profile, s, 8);
+        uint32_t v = 0;
+        if (!bl_parse_uint(colon + 1, 0, 0xFFFFFFFFu, &v)) return SyncReason_Invalid;
+        if (v != 0 && (v < 5 || v > 180)) return SyncReason_OutOfRange;
+        out->minutes = (uint16_t)v;
+        return SyncReason_None;
+    }
     if (!strcmp(entity, "stop_today")) {
         out->kind = SyncIntent_StopToday;
         return press(s) ? SyncReason_None : SyncReason_Invalid;
@@ -453,6 +469,8 @@ const char *sync_reason_name(SyncReason r)
         case SyncReason_AlarmNeeded: return "alarm_needed";
         case SyncReason_NoGroup: return "no_group";
         case SyncReason_NoCommonLimit: return "no_common_limit";
+        case SyncReason_RequestsOff: return "requests_off";
+        case SyncReason_NoRequest: return "no_request";
     }
     return "unknown";
 }
