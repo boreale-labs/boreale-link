@@ -939,7 +939,9 @@ brings the new.
 **Names.** A module is 1 to 32 lower-case letters, digits, `_` or `-`. Not for
 a relaying homebrew: the console's own levels, `playguard`, and `boreale`,
 `lantern`, `sillage`, `bivouac`, `atlas`, `aurore`. Other names are free, first
-allowed first served.
+allowed first served. The list of names in use, and the guide for another
+author's app (client, example, what to tell the player), are in
+[`relay.md`](relay.md).
 
 ### Who may relay
 

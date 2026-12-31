@@ -71,6 +71,14 @@ typedef enum {
     BlRelayCmd_Attach      = 100,
 } BlRelayCmd;
 
+// The result codes of the relay's own refusals, as a homebrew gets them from
+// bl_relay_nx (module 412, libnx's): agent_ipc.h's AGENT_RC_*, asserted there.
+#define BL_RELAY_RC(desc)    ((uint32_t)(412u | ((uint32_t)(desc) << 9)))
+#define BL_RELAY_RC_TOO_LARGE  BL_RELAY_RC(3)   // the document is over BL_RELAY_PAYLOAD_MAX
+#define BL_RELAY_RC_NO_SESSION BL_RELAY_RC(5)   // the agent ended the session (revoked): open again
+#define BL_RELAY_RC_FULL       BL_RELAY_RC(6)   // no room: too many documents waiting or retained
+#define BL_RELAY_RC_DENIED     BL_RELAY_RC(7)   // the parent did not give this right
+
 // The structures the two sides exchange (the same compiler, the same ABI:
 // aarch64), checked at build time: a change to any of them raises
 // BL_RELAY_PROTOCOL and its size is written here.
@@ -213,6 +221,10 @@ bool   bl_relay_decode_order(const void *buf, size_t len, const char **sub, cons
 bool bl_relay_module_ok(const char *module);
 // The same, saying why not: Ok, NameInvalid or NameReserved.
 BlRelayReason bl_relay_module_reason(const char *module);
+
+// The English sentence to show the player for a BlRelayReason (docs/relay.md);
+// a value this version does not know has one too. Never NULL.
+const char *bl_relay_reason_text(uint16_t reason);
 
 // The protocol two ranges share, the highest one, or 0 with `reason`
 // (AppTooOld, AgentTooOld).

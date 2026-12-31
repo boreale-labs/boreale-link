@@ -50,6 +50,8 @@ jobs:
               - 'tests/**'
               - 'modules/**'
               - 'third_party/**'
+              - 'client/**'
+              - 'examples/**'
               - 'Makefile'
             agent:
               - 'agent/**'
@@ -128,6 +130,9 @@ jobs:
               -c "$f" -o "build/switch/$(basename "$f" .c).o"
           done
           ls -l build/switch
+      # Another author's app, from the folder they copy (docs/relay.md).
+      - name: Build the relay example
+        run: make -C examples/relay
 
   # Which releases work together (docs/compatibility.md): on every change, the
   # tables say what this source does; nightly, on demand and when they change,

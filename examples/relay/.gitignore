@@ -1,0 +1,6 @@
+build/
+client/
+*.elf
+*.nro
+*.nacp
+*.lst

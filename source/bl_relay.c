@@ -24,6 +24,25 @@ bool bl_relay_module_ok(const char *module)
     return bl_relay_module_reason(module) == BlRelayReason_Ok;
 }
 
+const char *bl_relay_reason_text(uint16_t reason)
+{
+    switch (reason) {
+    case BlRelayReason_Ok:           return "Connected.";
+    case BlRelayReason_Unsaid:       return "Refused without a reason: update the agent.";
+    case BlRelayReason_AppTooOld:    return "Update this app.";
+    case BlRelayReason_AgentTooOld:  return "Update the agent.";
+    case BlRelayReason_NameInvalid:  return "This app's name is not valid: tell its author.";
+    case BlRelayReason_NameReserved: return "This app's name is reserved: tell its author.";
+    case BlRelayReason_Pending:      return "Waiting for a parent: allow this app in PlayGuard or Pulka.";
+    case BlRelayReason_Revoked:      return "A parent refused this app. PlayGuard or Pulka can allow it again.";
+    case BlRelayReason_OtherProgram: return "This name was allowed to another program: allow it again.";
+    case BlRelayReason_AlreadyOpen:  return "Another copy of this app is already connected.";
+    case BlRelayReason_NoRoom:       return "Two apps already use the link: close one.";
+    case BlRelayReason_Off:          return "The link is switched off for this app.";
+    default:                         return "Refused by a newer agent: update this app.";
+    }
+}
+
 uint16_t bl_relay_negotiate(uint16_t app_min, uint16_t app_max, uint16_t agent_min, uint16_t agent_max,
                             BlRelayReason *reason)
 {
