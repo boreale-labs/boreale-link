@@ -84,7 +84,7 @@ noon() { echo $((TODAY_NOON + SECONDS)); }
 # console <dir> <id> <name>: an SD card with the broker and PlayGuard installed.
 console() {
     local sd="$WORK/$1/sdmc:"
-    mkdir -p "$sd/config/boreale/apps" "$sd/switch" "$sd/config/playguard/nand/sysmmc/sync"
+    mkdir -p "$sd/config/boreale/apps" "$sd/switch" "$sd/config/boreale/playguard/nand/sysmmc/sync"
     cat > "$sd/config/boreale/link.conf" <<CONF
 schema=1
 enabled=1
@@ -100,16 +100,16 @@ CONF
     printf 'schema=1\ncheck_versions=0\ncheck_clock=0\nlog_level=verbose\n' > "$sd/config/boreale/agent.conf"
     printf 'schema=1\nname=PlayGuard\nversion=1.5.0\nnro=switch/PlayGuard.nro\npublish=1\n' > "$sd/config/boreale/apps/playguard.conf"
     : > "$sd/switch/PlayGuard.nro"
-    printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$sd/config/playguard/nand/sysmmc/sync/nro_state.txt"
-    printf 'schema=1\npolicy=auto\nremote_timer_writes=1\n' > "$sd/config/playguard/sync.conf"
+    printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$sd/config/boreale/playguard/nand/sysmmc/sync/nro_state.txt"
+    printf 'schema=1\npolicy=auto\nremote_timer_writes=1\n' > "$sd/config/boreale/playguard/sync.conf"
     printf 'clock %s\nspent 2100\n' "$(noon)" > "$WORK/$1.init"
 }
 console a "$A" "Living room"
 console b "$B" "Bedroom"
 # B's console holds another week than A's before they are linked.
 printf 'clock %s\nlimits 100 100 100 100 100 100 100\nspent 2100\n' "$(noon)" > "$WORK/b.init"
-NAND_A="$WORK/a/sdmc:/config/playguard/nand/sysmmc"
-NAND_B="$WORK/b/sdmc:/config/playguard/nand/sysmmc"
+NAND_A="$WORK/a/sdmc:/config/boreale/playguard/nand/sysmmc"
+NAND_B="$WORK/b/sdmc:/config/boreale/playguard/nand/sysmmc"
 
 # A's dated history, as its PlayGuard keeps it; B's parent chose to take all of it.
 mkdir -p "$NAND_A/activity"
@@ -209,7 +209,7 @@ check "B takes A's limits: its rules.json" "$NAND_B/rules.json" "\"nominal\":\[1
 check "B's journal says where they come from" "$TB" "play-time settings taken from console"
 check "B's card tells the same days" "$WORK/cards" "^boreale/$B/playguard/group 0 .*\"time\":\{\"rev\":[1-9][0-9]*,\"days\":\[120,120,120,120,120,120,120\]" 30
 check "B keeps its record" "$NAND_B/sync/time_state.json" "^\{\"schema\":1,\"time\":\{\"rev\":[1-9]"
-check "PlayGuard's history on B: received from the group" "$WORK/b/sdmc:/config/playguard/nand/sysmmc/sync/agent_events.log" "group_limits.*group"
+check "PlayGuard's history on B: received from the group" "$WORK/b/sdmc:/config/boreale/playguard/nand/sysmmc/sync/agent_events.log" "group_limits.*group"
 
 # A change made on B (the parent, in PlayGuard: 90 min a day) is the last one: A takes it.
 playguard 4 "$NAND_B/rules.json" '{"schema":1,"active":true,"nominal":[90,90,90,90,90,90,90]}'
@@ -391,7 +391,7 @@ taken() {   # taken <entity> <kind> <minutes>: sets ID
 send() { mosquitto_pub -p "$PORT" -r -t "boreale/$A/playguard/$1/set" -m "$2"; }
 cap() { sed -nE 's/.*"offline_cap_min":([0-9]+).*/\1/p' "$1/group.json"; }
 extra() { sed -nE 's/.*"extra_min":([0-9]+).*/\1/p' "$NAND_A/group.json"; }
-policy() { sed -i "s/^policy=.*/policy=$1/" "$WORK/a/sdmc:/config/playguard/sync.conf"; pg 'pg reload'; }
+policy() { sed -i "s/^policy=.*/policy=$1/" "$WORK/a/sdmc:/config/boreale/playguard/sync.conf"; pg 'pg reload'; }
 waits() { check "$1" "$WORK/topics" "$EA.*\"event_type\":\"command_waiting\",\"entity\":\"$2\",\"payload\":\"$3\""; }
 
 BEFORE=$(extra); BEFORE=${BEFORE:-0}; CAP=$(cap "$NAND_A")

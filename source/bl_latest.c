@@ -55,6 +55,18 @@ void bl_latest_parse(BlLatest *l, const char *text, size_t len)
     bl_kv_read(&l->file, text, len, on_kv, l);
 }
 
+bool bl_latest_forget_versions(BlLatest *l)
+{
+    char *const versions[] = { l->atmosphere, l->hekate, l->firmware, l->syspatch, l->integration, l->agent };
+    bool any = l->checked != 0;
+    for (size_t i = 0; i < sizeof(versions) / sizeof(versions[0]); i++) {
+        if (versions[i][0]) any = true;
+        versions[i][0] = '\0';
+    }
+    l->checked = 0;
+    return any;
+}
+
 bool bl_latest_may_write(const BlLatest *l)
 {
     return bl_kv_may_rewrite(&l->file, BL_LATEST_SCHEMA);

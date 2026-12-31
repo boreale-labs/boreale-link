@@ -9,7 +9,7 @@
 // stays the only MQTT client, publishes what PlayGuard pushes, and hands it
 // the orders; in the foreground PlayGuard is the only one to read pctl.
 //
-// Files (sd:/config/playguard/, as PlayGuard's): sync.conf (the settings,
+// Files (sd:/config/boreale/playguard/, as PlayGuard's; agent_home.h): sync.conf (the settings,
 // PlayGuard's Remote access screen) and sync/profiles.txt, shared by every
 // system on the SD card; in this system's own folder, nand/<system>/sync/
 // (core/nand_key.h): nro_state.txt (what PlayGuard last saved: records,
@@ -39,6 +39,7 @@
 #include <switch.h>
 
 #include "agent_core.h"
+#include "agent_home.h"
 #include "agent_outbox.h"
 #include "sealed_box.h"
 #include "agent_host.h"
@@ -97,7 +98,7 @@
 #define AGENT_CHANNEL ""
 #endif
 
-#define DATA_DIR     "sdmc:/config/playguard"
+#define DATA_DIR     "sdmc:/" AGENT_HOME_DIR
 #define CONF_PATH    DATA_DIR "/sync.conf"
 #define LINK_PATH    "sdmc:/" BL_LINK_CONF_FILE   // the broker's settings, every Boréale homebrew's
 #define SYNC_DIR     DATA_DIR "/sync"
@@ -118,6 +119,8 @@ static char GROUP_JSON[96], GROUP_VIEW[96];   // the linked consoles: PlayGuard'
 static char PEOPLE_JSON[96];   // who plays on the linked consoles
 static char GROUP_HISTORY[96], PEERS_DIR[96], ACTIVITY_DIR[96];   // their play time: PlayGuard's choice, what they gave, and this console's own history
 static bool g_emummc;
+// PlayGuard's folder is at its place (agent_home.h): until then none of its files is read or written.
+static volatile bool g_home_ready;
 
 #define ACTIVITY_EVERY_MS (5 * 60 * 1000ULL)
 #define CONF_CHECK_MS     (30 * 1000ULL)
@@ -479,9 +482,10 @@ static bool wait_for_sd(int tries)
 static void make_dirs(void)
 {
     mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/boreale", 0777);   // agent.conf, latest.conf, agent.log
+    if (!g_home_ready) return;
     mkdir(DATA_DIR, 0777);
     mkdir(SYNC_DIR, 0777);
-    mkdir("sdmc:/config/boreale", 0777);   // agent.conf, latest.conf, agent.log
     mkdir(DATA_DIR "/nand", 0777);
     mkdir(g_system_dir, 0777);
     char sync_dir[80];
@@ -3348,6 +3352,7 @@ static Thread g_watchdog;
 // past 16 KiB. When the card is what hangs, this waits, after the log above.
 static void watchdog_keep(const char *line)
 {
+    if (!g_home_ready) return;   // agent.log has the line
     char stamp[32];
     if (!wall_stamp(stamp)) snprintf(stamp, sizeof(stamp), "(time unknown)");
     struct stat st;
@@ -3744,6 +3749,11 @@ static void checks_conf(BlAgentConf *conf, uint64_t *mtime)
     static char text[1024];
     const size_t n = m ? read_file(AGENT_CONF_PATH, text, sizeof(text)) : 0;
     bl_agent_conf_parse(conf, text, n);   // absent: both checks on, Info, 512 KB x 3
+#ifdef __SWITCH2__
+    // No version is looked for there, whatever the file says: what they name
+    // (Atmosphère, hekate, sys-patch) is Switch 1's, and apps hide the setting.
+    conf->check_versions = false;
+#endif
     ALOG(BL_LOG_DEBUG, "conf", "agent.conf %s: versions check %s, clock check %s, ntp %.64s", n ? "read" : "absent",
          conf->check_versions ? "on" : "off", conf->check_clock ? "on" : "off", conf->ntp_server);
     log_conf_apply(conf);
@@ -3860,9 +3870,18 @@ static void checks_thread(void *arg)
             const size_t n = read_file(LATEST_PATH, text, sizeof(text));
             BlLatest l;
             bl_latest_parse(&l, n ? text : "", n);
+#ifdef __SWITCH2__
+            const bool forgot = bl_latest_forget_versions(&l);   // what an earlier plugin read
+#endif
             mutexLock(&g_lock);
             g_latest = l;
             mutexUnlock(&g_lock);
+#ifdef __SWITCH2__
+            if (forgot) {
+                ALOG(BL_LOG_INFO, "check", "versions an earlier plugin read are taken out of latest.conf");
+                latest_save(&l);
+            }
+#endif
             loaded = true;
         }
         const bool want = conf.check_versions || conf.check_clock;
@@ -4848,17 +4867,6 @@ static void reload(bool force)
         g_group_at = 0;
         g_time_news = true;
     }
-    if (!s_sd_mounted) {   // not there at boot: tried again here
-        if (!wait_for_sd(1)) return;
-        make_dirs();
-        load_conf();
-        load_records();
-        seen_load();
-        ask_load();
-        module_refresh();
-        if (g_engine_on) sync_engine_reconfigure(&g_engine, &g_conf);
-        return;
-    }
     const bool conf_changed = force || mtime_of(CONF_PATH) != g_conf_mtime || mtime_of(LINK_PATH) != g_link_mtime;
     const SyncConf before = g_conf;
     if (conf_changed) {
@@ -5397,6 +5405,40 @@ int main(int argc, char **argv)
 }
 #endif
 
+// PlayGuard's folder: the agent loads nothing of it and writes nothing in it
+// until PlayGuard has moved it (agent_home.h), then loads it all, once. Asked
+// again every turn of the loop while it waits; false until then.
+#define HOME_SAY_MS (30 * 1000ULL)
+static bool home_check(void)
+{
+    static const char *told;
+    static uint64_t said_at;
+    if (g_home_ready) return true;
+    if (!s_sd_mounted) return false;
+    const char *pending = agent_home_pending("sdmc:/");
+    if (pending) {
+        if (pending != told) {
+            told = pending;
+            said_at = bl_now_ms();
+            ALOG(BL_LOG_WARN, "home", "%s/%s is still to be moved by PlayGuard: the link and the local rules wait until PlayGuard is opened",
+                 AGENT_HOME_EARLIER, pending);
+        } else if (bl_now_ms() - said_at >= HOME_SAY_MS) {
+            said_at = bl_now_ms();
+            ALOG(BL_LOG_VERBOSE, "home", "still waiting for %s/%s", AGENT_HOME_EARLIER, pending);
+        }
+        return false;
+    }
+    g_home_ready = true;
+    ALOG(told ? BL_LOG_INFO : BL_LOG_DEBUG, "home", "%s: %s", AGENT_HOME_DIR, told ? "moved, taken up" : "in place");
+    make_dirs();
+    load_conf();
+    load_records();
+    seen_load();
+    ask_load();
+    if (told) module_refresh();
+    return true;
+}
+
 int agent_run(void)
 {
     mutexInit(&g_lock);
@@ -5433,12 +5475,9 @@ int agent_run(void)
         bl_agent_conf_parse(&jconf, jn ? jtext : "", jn);
         log_conf_apply(&jconf);
     }
-    load_conf();
-    load_records();
-    seen_load();
-    ask_load();
     relay_access_load();
     g_module_on = module_read();
+    home_check();
     agent_ipc_start();
     wall_read(bl_now_ms());
     bl_awake_init(&g_awake);
@@ -5475,6 +5514,20 @@ int agent_run(void)
         if (s_sd_mounted) {
             phase("the journal (SD card)");
             log_flush(now);
+        }
+        if (!g_home_ready) {
+            phase("PlayGuard's folder (SD card)");
+            if (!s_sd_mounted && wait_for_sd(1)) make_dirs();
+            if (!home_check()) {
+                relay_pump();   // the homebrews are told that the link is off
+                publish_status();
+                mutexLock(&g_lock);
+                g_shared.want_reload = false;   // all of it is read once the folder is there
+                mutexUnlock(&g_lock);
+                phase("waiting (PlayGuard's folder)");
+                svcSleepThread(1000000000ULL);
+                continue;
+            }
         }
         phase("the loop");
         if (now - g_conf_checked >= CONF_CHECK_MS) {

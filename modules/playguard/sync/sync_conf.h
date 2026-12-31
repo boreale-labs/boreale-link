@@ -1,4 +1,4 @@
-// sync_conf — the remote link's settings (sd:/config/playguard/sync.conf,
+// sync_conf — the remote link's settings (sd:/config/boreale/playguard/sync.conf,
 // and the broker's part in sd:/config/boreale/link.conf, shared with every
 // Boréale homebrew: sync_conf_from_link)
 // and the small flat files PlayGuard and the agent exchange: "key=value",

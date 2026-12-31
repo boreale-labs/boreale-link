@@ -1,6 +1,6 @@
 # The agent's sources, the same for both builds (Makefile: the Atmosphère
 # sysmodule; switch2.mk: the kaiHEN plugin).
-CFILES      := main.c agent_core.c agent_ipc.c agent_relay.c agent_access.c \
+CFILES      := main.c agent_core.c agent_ipc.c agent_relay.c agent_access.c agent_home.c \
                pctl_ops.c pctl_dump.c pure.c fw_compat.c rescue.c write_guard.c time_ops.c calendar.c local_time.c sysinfo.c sys_platform.c \
                playstats.c playstats_logic.c playlog.c nacp.c nacp_read.c \
                console_info.c console_info_pure.c \

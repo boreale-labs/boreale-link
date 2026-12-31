@@ -82,7 +82,7 @@ boreale-kit's `tests/sysmodule_flow/`).
   5 minutes while it cannot. The day after "no more play today", or when
   the usual limit was "no limit", it leaves the question to PlayGuard.
 - Checks, when `agent.conf` asks (both checks are on by default), the newest Atmosphère, hekate,
-  sys-patch, firmware, Home Assistant integration and agent, and the console's clocks
+  sys-patch, firmware, Home Assistant integration and agent (Switch 1 only), and the console's clocks
   against a time server, from a thread of its own (every 12 h and 24 h, retried
   after a failure): `latest.conf` and the `latest` and `clock` of `system`. See
   the library's README, « What the agent checks ».
@@ -178,7 +178,7 @@ key. Not on a Switch 2 yet.
 
 ## Files
 
-In `sd:/config/playguard/`, as PlayGuard's: it reads `sync.conf` and
+In `sd:/config/boreale/playguard/`, as PlayGuard's: it reads `sync.conf` and
 `sync/profiles.txt`, shared by every system on the SD card; in this system's
 folder, `nand/<system>/sync/` (`sysmmc`, `emummc` or `unknown`, as PlayGuard
 names it), it reads `nro_state.txt`, `names.txt` and `icons.txt` and writes
@@ -192,6 +192,15 @@ Home Assistant goes to
 `logs/reports/` with PlayGuard's. In `sd:/config/boreale/` it reads `agent.conf` (its checks, the journal's level and rotation) and writes `latest.conf`, `agent.log`, its journal, and `agent-pulse.log`, a short line every minute while the console is up (every 5 s in the two minutes after a wake) that dates a console that froze (the library's reference, « The agent's journal » and « The agent's life marks »). At boot it waits up to 10 s for the SD card,
 then tries again every 30 s.
 Details: [`docs/sync-protocol.md`](https://github.com/boreale-labs/PlayGuard/blob/main/docs/sync-protocol.md).
+
+PlayGuard's folder was `sd:/config/playguard/`. PlayGuard moves it; the agent
+moves nothing ([`source/agent_home.h`](source/agent_home.h)). While `sync.conf`,
+`nand/` or `sync/profiles.txt` is still there and not in the new folder, the
+agent reads none of PlayGuard's files and writes nothing in the new folder: the
+remote link and the local rules wait, `agent.log` says what for, and it takes
+the folder up as soon as the move is done, without a restart. The console's own
+parental controls go on meanwhile. PlayGuard and the agent of different `ipc`
+numbers do not pair ([compatibility](../docs/compatibility.md)).
 
 ## Services and stacks
 
@@ -280,11 +289,16 @@ make -C agent -f switch2.mk AGENT_VERSION=1.2.0   # ounce-devkit, boreale-kit (a
 ```
 
 `out/switch2/kaihen/plugins/boreale-link/` holds what goes on the SD card:
-`boreale-link.nso`, `toolbox.json` and `flags/manual.flag`. **It never starts
-with kaiHEN**: `manual.flag` says so to kaiHEN 1.0.0, which starts every other
-plugin at boot, and `"auto_start": false` to a card still on an older one. A
-homebrew starts it once the console is up, and again after kaiHEN itself is
-reloaded.
+`boreale-link.nso` and `toolbox.json`. **kaiHEN 1.0.0 starts it at its own
+launch**, as every plugin without a `flags/manual.flag`; a card still on an
+older kaiHEN reads `"auto_start": false` and leaves it to a homebrew. To keep it
+from starting, or if the console no longer gets through kaiHEN's launch, take
+the card out and either delete `kaihen/plugins/boreale-link/` or put an empty
+`flags/manual.flag` in it. Starting with kaiHEN was not seen on a console yet.
+
+It looks for no new version there: `check_versions` is read as off, whatever
+`agent.conf` says, and the versions an earlier plugin read are taken out of
+`latest.conf`. The clock check stays.
 
 ## Cards on the screen (Switch 2)
 
