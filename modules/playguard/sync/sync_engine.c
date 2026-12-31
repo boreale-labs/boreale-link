@@ -618,6 +618,17 @@ void sync_engine_event(SyncEngine *e, const char *type, const char *entity)
     publish_event(e, type, entity, NULL, SyncReason_None, false, 0);
 }
 
+// Whether an order's text may be told back: only one this engine reads (a
+// number out of range is still a number). Anything else may be a secret sent
+// under an order it does not know, and an event is kept by whoever follows it.
+static bool tellable(const SyncQueued *q)
+{
+    SyncIntent in;
+    if (q->bad_envelope) return false;
+    const SyncReason r = sync_apply_parse(q->entity, q->payload, strlen(q->payload), &in);
+    return r == SyncReason_None || r == SyncReason_OutOfRange;
+}
+
 // Reports one queued order's outcome and frees its slot.
 void sync_engine_notices(SyncEngine *e, const SyncNotice *n, size_t count)
 {
@@ -661,7 +672,7 @@ static void finish_one(SyncEngine *e, SyncQueued *q, const SyncOutcome *out)
     }
     if (!already) {
         const bool rc_set = out->rc != 0;
-        publish_event(e, event_type(out), q->entity, q->payload, out->reason, rc_set, out->rc);
+        publish_event(e, event_type(out), q->entity, tellable(q) ? q->payload : NULL, out->reason, rc_set, out->rc);
     }
     BL_TRACE(waiting ? BL_LOG_DEBUG : BL_LOG_INFO, "sync", "order %.40s: %s%s%s (%u ms in the queue)", q->entity,
              waiting ? "waiting" : out->applied ? "applied" : "refused: ", waiting || out->applied ? "" : sync_reason_name(out->reason),

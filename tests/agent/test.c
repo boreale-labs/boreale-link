@@ -817,7 +817,7 @@ static void test_activity(void)
     // What it does next does not write the card within the hour.
     CHECK(call_as(&r, &a, BlRelayCmd_Publish, 1, "state", true) == 0 && !r.access.activity_dirty);
     CHECK(call_as(&r, &a, BlRelayCmd_Close, 1, "x", false) == 0 && !r.access.activity_dirty);
-    CHECK(line_is(&r, 71000, "app=asktime publish state, retained, 1 B, waits: offline: x"));
+    CHECK(line_is(&r, 71000, "app=asktime publish state, retained, 1 B, waits: offline: (text not shown)"));
     CHECK(line_is(&r, 71000, "app=asktime closed: 1 published, 0 order(s), 1 not sent, 0 order(s) not taken"));
 
     // Revoked: the refusal is on record, beside what it did before.
@@ -891,19 +891,34 @@ static void test_traffic_lines(void)
     SAY("b", "{\"x\":\"hunter2!\"}");
     CHECK(line_is(&r, 4000, "app=asktime publish b, 16 B: (hidden: holds the broker password)"));
     SAY("c", "password=abc");
-    CHECK(line_is(&r, 4000, "app=asktime publish c, 12 B: (hidden: names a secret)"));
+    CHECK(line_is(&r, 4000, "app=asktime publish c, 12 B: (text not shown)"));
     SAY("token", "abc");
     CHECK(line_is(&r, 4000, "app=asktime publish token, 3 B: (hidden: names a secret)"));
     SAY("d", "a\x01z");
     CHECK(line_is(&r, 4000, "app=asktime publish d, 3 B: (not text)"));
-    // A value may say the word: only a member's name hides.
-    SAY("e", "{\"msg\":\"the key\"}");
-    CHECK(line_is(&r, 4000, "app=asktime publish e, 17 B: {\"msg\":\"the key\"}"));
+    // No string is written, whatever its member is called.
+    SAY("e", "{\"msg\":\"the key\",\"vapid_private\":\"zz-not-a-real-one\",\"on\":true}");
+    CHECK(line_is(&r, 4000, "app=asktime publish e, 63 B: {\"msg\":\"\xE2\x80\xA6\",\"vapid_private\":\"\xE2\x80\xA6\",\"on\":true}"));
+    // Nor what a list of numbers or a long number may spell, nor an odd name.
+    SAY("g", "{\"b\":[12,250],\"n\":123456789012345}");
+    CHECK(!agent_relay_take_line(&r, 4000, line) || (strstr(line, "(text not shown)") && !strstr(line, "123456")));
+    SAY("h", "{\"b\":[12,250],\"a name far too long to be a field\":null}");
+    CHECK(line_is(&r, 4000, "app=asktime publish h, 55 B: {\"b\":[\xE2\x80\xA6,\xE2\x80\xA6],\"?\":null}"));
+    // Text that is not JSON: a number, a time or an order's word, else nothing.
+    SAY("i", "hunter3");
+    CHECK(line_is(&r, 4000, "app=asktime publish i, 7 B: (text not shown)"));
+    SAY("j", "21:30");
+    CHECK(line_is(&r, 4000, "app=asktime publish j, 5 B: 21:30"));
+    SAY("k", "{\"a\":zzsecretzz}");
+    CHECK(line_is(&r, 4000, "app=asktime publish k, 16 B: (text not shown)"));
+    SAY("l", "{\"a\":\"cut short");
+    CHECK(line_is(&r, 4000, "app=asktime publish l, 15 B: {\"a\":\"\xE2\x80\xA6\""));
     static char big[601];
-    for (int i = 0; i < 300; i++) memcpy(big + 2 * i, "\xC3\xA9", 2);
+    big[0] = '{';
+    for (int i = 0; i < 60; i++) memcpy(big + 1 + 7 * i, "\"a\":12,", 7);
     SAY("big", big);
     CHECK(agent_relay_take_line(&r, 4000, line) && strlen(line) < AGENT_RELAY_LINE_MAX);
-    CHECK(strlen(line) > AGENT_RELAY_LINE_MAX - 4 && !strcmp(line + strlen(line) - 5, "\xC3\xA9..."));
+    CHECK(strlen(line) > AGENT_RELAY_LINE_MAX - 4 && !strcmp(line + strlen(line) - 3, "..."));
     {
         static const char BAD[] = "\0../x\0" "1";
         AgentCall raw;

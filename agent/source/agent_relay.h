@@ -49,6 +49,7 @@ extern "C" {
 typedef struct {
     bool     traffic;                    // a document or an order
     uint32_t key;                        // 0: always said
+    uint32_t content;                    // of what was sent, which the text may not show
     char     text[AGENT_RELAY_LINE_MAX];
 } AgentRelayEvent;
 
@@ -170,9 +171,11 @@ void agent_relay_set_secret(AgentRelay *r, const char *password);
 // The next journal line about an app, at Info, `app=<module> …`: openings,
 // refusals and endings, each document it publishes and each order it gets,
 // with their content and what became of them, and the rights the parent
-// changed. The name is the module, which the screen looks for. A content that
-// holds, or names, a password, a token or a key is not written, one that is
-// not text neither. An identical line is said once a minute and the lines of a
+// changed. The name is the module, which the screen looks for. No text of a
+// content is written, whatever its field is called: a JSON document shows its
+// member names, numbers, true, false and null (strings as "…"), another
+// content only a number, a time or an order's word. One that holds, or names,
+// a password, a token or a key is not written at all. An identical line is said once a minute and the lines of a
 // minute are bounded. False: none waiting.
 bool agent_relay_take_line(AgentRelay *r, uint64_t now_ms, char line[AGENT_RELAY_LINE_MAX]);
 
