@@ -52,9 +52,14 @@ tls_INC     := -Itests/tls
 people_SRC  := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_people.c tests/people/test.c
 TESTS       := screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people cards lantern tls
 
-.PHONY: test clean
-test: $(addprefix $(OUT)/,$(TESTS))
-	@set -e; for t in $^; do $$t; done
+.PHONY: test clean client-check
+# The folder another author copies (client/export.sh) compiles on its own.
+client-check: FORCE
+	@rm -rf build/client && client/export.sh build/client
+	@cd build/client && for f in *.c; do $(CC) $(filter-out -fsanitize% -fno-%,$(CFLAGS)) -I. -c $$f -o /dev/null; done
+
+test: client-check $(addprefix $(OUT)/,$(TESTS))
+	@set -e; for t in $(filter-out client-check,$^); do $$t; done
 
 $(OUT)/%: FORCE
 	@mkdir -p $(OUT)

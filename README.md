@@ -17,7 +17,7 @@ It does not define what goes over the link. The documents, the orders and the Ho
 [![CI](https://github.com/boreale-labs/boreale-link/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/boreale-labs/boreale-link/actions/workflows/ci.yml?query=branch%3Amain)
 [![license: GPLv3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
 
-[Reference](docs/reference.md) · [Agent](agent/README.md) · [Compatibility](docs/compatibility.md) · [Releases](https://github.com/boreale-labs/boreale-link/releases)
+[Reference](docs/reference.md) · [Relay for other apps](docs/relay.md) · [Agent](agent/README.md) · [Compatibility](docs/compatibility.md) · [Releases](https://github.com/boreale-labs/boreale-link/releases)
 
 ```mermaid
 flowchart LR
@@ -66,7 +66,8 @@ make test   # host tests, with the address and undefined-behaviour sanitizers
 [`docs/reference.md`](docs/reference.md) lists every module and file, the
 shared `config/boreale/` files with their `schema` rules, the agent's checks and
 journal, and the tests. [`agent/README.md`](agent/README.md) covers the agent
-sysmodule. The console probe that was built here is now
+sysmodule. [`docs/relay.md`](docs/relay.md) is for another author whose app
+publishes through the agent. The console probe that was built here is now
 [boreale-probe](https://github.com/boreale-labs/boreale-probe). [`docs/compatibility.md`](docs/compatibility.md) says which releases of the
 agent, the apps and the Home Assistant integration work together.
 

@@ -16,6 +16,17 @@ static void test_modules(void)
     CHECK(!bl_relay_module_ok("icon") && !bl_relay_module_ok("integration") && !bl_relay_module_ok("notices"));
 }
 
+static void test_reason_texts(void)
+{
+    // Every reason has its own sentence, and an unknown one too.
+    for (uint16_t a = BlRelayReason_Ok; a <= BlRelayReason_Off; a++) {
+        CHECK(bl_relay_reason_text(a) && *bl_relay_reason_text(a));
+        for (uint16_t b = (uint16_t)(a + 1); b <= BlRelayReason_Off + 1; b++)
+            CHECK(strcmp(bl_relay_reason_text(a), bl_relay_reason_text(b)) != 0);
+    }
+    CHECK(!strcmp(bl_relay_reason_text(999), bl_relay_reason_text(BlRelayReason_Off + 1)));
+}
+
 static void test_subs(void)
 {
     CHECK(bl_relay_sub_ok("state") && bl_relay_sub_ok("downloads/12.1") && bl_relay_sub_ok("a_b-c/D"));
@@ -207,6 +218,7 @@ static void test_open_reply(void)
 int main(void)
 {
     test_modules();
+    test_reason_texts();
     test_subs();
     test_topics();
     test_queue();

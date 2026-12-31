@@ -8,6 +8,9 @@
 _Static_assert(SYNC_ID_LEN == BL_RELAY_ID_LEN, "the console id the relay says is the one the sync engine uses");
 _Static_assert(AGENT_VERSION_MAX == BL_RELAY_VERSION_MAX, "the whole version a session carries");
 _Static_assert(BL_APP_VERSION_MAX == AGENT_VERSION_MAX, "the registry's version is as long");
+_Static_assert(AGENT_RC_TOO_LARGE == BL_RELAY_RC_TOO_LARGE && AGENT_RC_NO_SESSION == BL_RELAY_RC_NO_SESSION &&
+               AGENT_RC_FULL == BL_RELAY_RC_FULL && AGENT_RC_DENIED == BL_RELAY_RC_DENIED,
+               "the codes a homebrew reads are the ones answered");
 
 void agent_relay_init(AgentRelay *r)
 {
