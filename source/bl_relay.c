@@ -6,14 +6,48 @@
 
 #include "bl_app.h"
 
-// The levels of the console itself, published by the agent only.
-static const char *const RESERVED[] = {"availability", "capabilities", "system", "icon", "integration", "notices"};
+// The levels of the console itself, published by the agent only, then the names
+// kept for Boréale programs. `pulka` is not in it: Pulka relays under it.
+static const char *const RESERVED[] = {"availability", "capabilities", "system",  "icon",  "integration", "notices",
+                                       "boreale",      "lantern",      "sillage", "bivouac", "atlas",     "aurore"};
+
+BlRelayReason bl_relay_module_reason(const char *module)
+{
+    if (!bl_app_module_valid(module)) return BlRelayReason_NameInvalid;
+    for (size_t i = 0; i < sizeof(RESERVED) / sizeof(RESERVED[0]); i++)
+        if (!strcmp(module, RESERVED[i])) return BlRelayReason_NameReserved;
+    return BlRelayReason_Ok;
+}
 
 bool bl_relay_module_ok(const char *module)
 {
-    if (!bl_app_module_valid(module)) return false;
-    for (size_t i = 0; i < sizeof(RESERVED) / sizeof(RESERVED[0]); i++)
-        if (!strcmp(module, RESERVED[i])) return false;
+    return bl_relay_module_reason(module) == BlRelayReason_Ok;
+}
+
+uint16_t bl_relay_negotiate(uint16_t app_min, uint16_t app_max, uint16_t agent_min, uint16_t agent_max,
+                            BlRelayReason *reason)
+{
+    BlRelayReason why = BlRelayReason_Ok;
+    uint16_t chosen = 0;
+    if (app_max < agent_min) why = BlRelayReason_AppTooOld;
+    else if (app_min > agent_max) why = BlRelayReason_AgentTooOld;
+    else if (app_min > app_max) why = BlRelayReason_AppTooOld;
+    else chosen = app_max < agent_max ? app_max : agent_max;
+    if (reason) *reason = why;
+    return chosen;
+}
+
+bool bl_relay_open_reply_read(const void *buf, size_t len, BlRelayOpenReply *out)
+{
+    memset(out, 0, sizeof(*out));
+    uint32_t size = 0;
+    if (!buf || len < BL_RELAY_OPEN_REPLY_MIN) return false;
+    memcpy(&size, buf, sizeof(size));
+    if (size < BL_RELAY_OPEN_REPLY_MIN) return false;
+    size_t n = size < len ? size : len;
+    if (n > sizeof(*out)) n = sizeof(*out);
+    memcpy(out, buf, n);
+    out->console_id[BL_RELAY_ID_LEN] = '\0';
     return true;
 }
 

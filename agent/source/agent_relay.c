@@ -1,6 +1,7 @@
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include "agent_relay.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -45,6 +46,28 @@ bool agent_relay_module_at(const AgentRelay *r, int i, char *module, size_t cap,
     return true;
 }
 
+// Takes a free place for `module`: Ok and `*slot`, or why not.
+static BlRelayReason take_session(AgentRelay *r, int *slot, const char *module, const char *version)
+{
+    const BlRelayReason why = bl_relay_module_reason(module);
+    if (why != BlRelayReason_Ok) return why;
+    // PlayGuard's own level is the agent's (its app talks pg:agent).
+    if (!strcmp(module, "playguard")) return BlRelayReason_NameReserved;
+    if (*slot >= 0 || find_module(r, module)) return BlRelayReason_AlreadyOpen;
+    for (int i = 0; i < AGENT_RELAY_SESSIONS; i++) {
+        if (r->sessions[i].open) continue;
+        AgentRelaySession *s = &r->sessions[i];
+        memset(s, 0, sizeof(*s));
+        s->open = true;
+        snprintf(s->module, sizeof(s->module), "%s", module);
+        snprintf(s->version, sizeof(s->version), "%s", version);
+        bl_relay_queue_init(&s->orders);
+        *slot = i;
+        return BlRelayReason_Ok;
+    }
+    return BlRelayReason_NoRoom;
+}
+
 static uint32_t hello(AgentRelay *r, int *slot, AgentCall *c)
 {
     if (!c->out || c->out_cap < sizeof(BlRelayHelloReply)) return AGENT_RC_BAD_INPUT;
@@ -58,28 +81,65 @@ static uint32_t hello(AgentRelay *r, int *slot, AgentCall *c)
     reply.online = r->online ? 1 : 0;
 
     BlRelayHello in;
-    if (*slot < 0 && protocol == BL_RELAY_PROTOCOL && c->in_len >= sizeof(in)) {
+    if (protocol >= BL_RELAY_PROTOCOL_MIN && protocol <= BL_RELAY_PROTOCOL && c->in_len >= sizeof(in)) {
         memcpy(&in, c->in, sizeof(in));
         in.module[sizeof(in.module) - 1] = '\0';
         in.version[sizeof(in.version) - 1] = '\0';
-        // PlayGuard's own level is the agent's (its app talks pg:agent).
-        if (bl_relay_module_ok(in.module) && strcmp(in.module, "playguard") && !find_module(r, in.module)) {
-            for (int i = 0; i < AGENT_RELAY_SESSIONS; i++) {
-                if (r->sessions[i].open) continue;
-                AgentRelaySession *s = &r->sessions[i];
-                memset(s, 0, sizeof(*s));
-                s->open = true;
-                snprintf(s->module, sizeof(s->module), "%s", in.module);
-                snprintf(s->version, sizeof(s->version), "%s", in.version);
-                bl_relay_queue_init(&s->orders);
-                *slot = i;
-                reply.accepted = 1;
-                break;
-            }
+        if (take_session(r, slot, in.module, in.version) == BlRelayReason_Ok) {
+            r->sessions[*slot].protocol = (uint16_t)protocol;
+            r->sessions[*slot].features = BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED;
+            reply.accepted = 1;
         }
     }
     memcpy(c->out, &reply, sizeof(reply));
     c->out_len = sizeof(reply);
+    return 0;
+}
+
+static uint32_t open_session(AgentRelay *r, int *slot, AgentCall *c)
+{
+    if (!c->buf || !c->buf_out || c->buf_out_cap < BL_RELAY_OPEN_REPLY_MIN) return AGENT_RC_BAD_INPUT;
+    // What both sides know of the request: the rest stays 0.
+    BlRelayOpen in;
+    memset(&in, 0, sizeof(in));
+    uint32_t size = 0;
+    if (c->buf_len >= sizeof(size)) memcpy(&size, c->buf, sizeof(size));
+    size_t n = size < c->buf_len ? size : c->buf_len;
+    if (n > sizeof(in)) n = sizeof(in);
+    if (n < offsetof(BlRelayOpen, module) + sizeof(in.module)) return AGENT_RC_BAD_INPUT;
+    memcpy(&in, c->buf, n);
+    in.module[sizeof(in.module) - 1] = '\0';
+    in.version[sizeof(in.version) - 1] = '\0';
+    in.name[sizeof(in.name) - 1] = '\0';
+
+    BlRelayOpenReply reply;
+    memset(&reply, 0, sizeof(reply));
+    reply.size = sizeof(reply);
+    reply.features = BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED | (r->backups ? BL_RELAY_FEATURE_OUTBOX : 0);
+    reply.payload_max = BL_RELAY_PAYLOAD_MAX;
+    reply.order_max = BL_RELAY_ORDER_MAX;
+    reply.sub_max = BL_RELAY_SUB_MAX;
+    reply.order_queue = BL_RELAY_QUEUE;
+    reply.publish_queue = BL_RELAY_OUTBOX;
+    reply.publish_per_s = BL_RELAY_PUBLISH_PER_S;
+    memcpy(reply.console_id, r->console_id, sizeof(reply.console_id));
+    reply.online = r->online ? 1 : 0;
+
+    BlRelayReason why = BlRelayReason_Ok;
+    const uint16_t protocol =
+        bl_relay_negotiate(in.min_protocol, in.max_protocol, BL_RELAY_PROTOCOL_MIN, BL_RELAY_PROTOCOL, &why);
+    if (protocol) why = take_session(r, slot, in.module, in.version);
+    if (why == BlRelayReason_Ok) {
+        AgentRelaySession *s = &r->sessions[*slot];
+        s->protocol = protocol;
+        s->features = in.features;
+        snprintf(s->name, sizeof(s->name), "%s", in.name);
+        reply.protocol = protocol;
+    }
+    reply.reason = (uint16_t)why;
+    const size_t out = c->buf_out_cap < sizeof(reply) ? c->buf_out_cap : sizeof(reply);
+    memcpy(c->buf_out, &reply, out);
+    c->buf_out_len = out;
     return 0;
 }
 
@@ -265,6 +325,7 @@ static uint32_t release(AgentRelay *r, const AgentCall *c)
 uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall *c)
 {
     if (cmd == BlRelayCmd_Hello) return hello(r, slot, c);
+    if (cmd == BlRelayCmd_Open) return open_session(r, slot, c);
     switch (cmd) {   // the control commands: no session needed
     case BlRelayCmd_Info:     return info(r, c);
     case BlRelayCmd_InfoVersion: return info_version(r, c);
@@ -292,8 +353,33 @@ void agent_relay_closed(AgentRelay *r, int slot)
     memset(&r->sessions[slot], 0, sizeof(r->sessions[slot]));
 }
 
-bool agent_relay_take_publish(AgentRelay *r, char *topic, size_t topic_cap, void *payload, size_t payload_cap,
-                              size_t *payload_len, bool *retained)
+#define RATE_ONE  1000u                                  // one publication, in thousandths
+#define RATE_FULL (BL_RELAY_PUBLISH_PER_S * RATE_ONE)    // a second's worth, sent at once at most
+
+// The rate of `module`, refilled to now. Unknown: a full one, in a free place
+// or the one counted longest ago.
+static AgentRelayRate *rate_of(AgentRelay *r, const char *module, uint64_t now_ms)
+{
+    AgentRelayRate *oldest = &r->rates[0];
+    for (int i = 0; i < AGENT_RELAY_RATES; i++) {
+        AgentRelayRate *x = &r->rates[i];
+        if (x->module[0] && !strcmp(x->module, module)) {
+            const uint64_t since = now_ms > x->at ? now_ms - x->at : 0;
+            const uint64_t left = since >= 1000 ? RATE_FULL : x->left + since * BL_RELAY_PUBLISH_PER_S;
+            x->left = left > RATE_FULL ? RATE_FULL : (uint32_t)left;
+            x->at = now_ms;
+            return x;
+        }
+        if (oldest->module[0] && (!x->module[0] || x->at < oldest->at)) oldest = x;
+    }
+    snprintf(oldest->module, sizeof(oldest->module), "%s", module);
+    oldest->left = RATE_FULL;
+    oldest->at = now_ms;
+    return oldest;
+}
+
+bool agent_relay_take_publish(AgentRelay *r, uint64_t now_ms, char *topic, size_t topic_cap, void *payload,
+                              size_t payload_cap, size_t *payload_len, bool *retained)
 {
     for (int i = 0; i < AGENT_RELAY_SESSIONS; i++) {
         AgentRelaySession *s = &r->sessions[i];
@@ -301,11 +387,14 @@ bool agent_relay_take_publish(AgentRelay *r, char *topic, size_t topic_cap, void
         for (int j = 0; j < AGENT_RELAY_OUTBOX; j++) {
             AgentRelayOut *o = &s->out[j];
             if (!o->used) continue;
+            AgentRelayRate *rate = rate_of(r, s->module, now_ms);
+            if (rate->left < RATE_ONE) break;   // its share is sent: the next module
             if (o->len > payload_cap || !bl_relay_topic(s->module, o->sub, topic, topic_cap)) return false;
             memcpy(payload, o->payload, o->len);
             *payload_len = o->len;
             *retained = o->retained;
             o->used = false;
+            rate->left -= RATE_ONE;
             return true;
         }
     }

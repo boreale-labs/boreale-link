@@ -875,6 +875,35 @@ homebrew opens its own `BlSession` as before. The wire structures and the
 layout of the publish and order buffers are in `bl_relay.h`, the same text both
 sides compile.
 
+**Opening a session.** `bl_relay_open_app(module, version, name, features, …)`
+says `BlRelayCmd_Open`: the range of protocols the homebrew speaks, its whole
+version, the name the parent reads and what it uses (`BL_RELAY_FEATURE_*`).
+The agent answers the protocol it chose, its features, its limits, and when it
+refuses, why (`BlRelayReason`). Both structures start with their `size` and only
+grow at their end: each side reads what it knows and leaves the rest. With an
+agent from before `Open`, the client says `Hello` instead, and a refusal has no
+reason (`Unsaid`). `bl_relay_open` does the same and keeps its old reply;
+`Hello` stays served as it is. The agent serves the current protocol and the
+previous one, the previous one for 12 months at least after the release that
+brings the new.
+
+| Reason | What to tell the player |
+|---|---|
+| `AppTooOld` | Update this homebrew |
+| `AgentTooOld` | Update the agent |
+| `NameInvalid`, `NameReserved` | Nothing they can do: the homebrew's author picks another name |
+| `AlreadyOpen` | Another copy of the homebrew holds the session |
+| `NoRoom` | Two homebrews already relay: close one |
+| `Pending`, `Revoked`, `OtherProgram`, `Off` | Kept for the parent's agreement, not sent yet |
+
+**Names.** A module is 1 to 32 lower-case letters, digits, `_` or `-`. Not for
+a relaying homebrew: the console's own levels, `playguard`, and `boreale`,
+`lantern`, `sillage`, `bivouac`, `atlas`, `aurore`.
+
+**Rate.** The agent sends at most 10 publications a second for one module.
+The rest waits, the newest of a topic replacing the one before; four topics
+wait at most, a fifth is refused.
+
 On a Switch 2 there is no service to register: the agent is a kaiHEN plugin
 (`boreale-link`). `bl_relay_nx` sees kaiHEN by the `ldr:ro` session its loader
 hands homebrews, opens the plugin through HEN and says `BlRelayCmd_Attach`

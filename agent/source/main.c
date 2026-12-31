@@ -4793,7 +4793,7 @@ static void relay_pump(void)
         size_t len = 0;
         bool retained = false;
         mutexLock(&g_lock);
-        const bool got = agent_relay_take_publish(&g_relay, topic, sizeof(topic), g_doc, sizeof(g_doc), &len, &retained);
+        const bool got = agent_relay_take_publish(&g_relay, bl_now_ms(), topic, sizeof(topic), g_doc, sizeof(g_doc), &len, &retained);
         mutexUnlock(&g_lock);
         if (!got) break;
         ALOG(BL_LOG_DEBUG, "relay", "publish for %.60s: %u B%s", topic, (unsigned)len, retained ? ", retained" : "");

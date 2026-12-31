@@ -159,6 +159,51 @@ static void test_no_agent(void)
     bl_relay_close();   // nothing open: nothing happens
 }
 
+static void test_reasons(void)
+{
+    CHECK(bl_relay_module_reason("asktime") == BlRelayReason_Ok && bl_relay_module_reason("pulka") == BlRelayReason_Ok);
+    CHECK(bl_relay_module_reason("playshelf") == BlRelayReason_Ok);   // a published PlayShelf keeps its name
+    CHECK(bl_relay_module_reason("A b") == BlRelayReason_NameInvalid && bl_relay_module_reason(NULL) == BlRelayReason_NameInvalid);
+    static const char *const KEPT[] = {"boreale", "lantern", "sillage", "bivouac", "atlas", "aurore", "system", "notices"};
+    for (size_t i = 0; i < sizeof(KEPT) / sizeof(KEPT[0]); i++)
+        CHECK(bl_relay_module_reason(KEPT[i]) == BlRelayReason_NameReserved);
+
+    BlRelayReason why = BlRelayReason_Unsaid;
+    CHECK(bl_relay_negotiate(1, 1, 1, 1, &why) == 1 && why == BlRelayReason_Ok);
+    CHECK(bl_relay_negotiate(1, 5, 2, 3, &why) == 3);
+    CHECK(bl_relay_negotiate(1, 2, 2, 3, &why) == 2);
+    CHECK(bl_relay_negotiate(1, 1, 2, 3, &why) == 0 && why == BlRelayReason_AppTooOld);
+    CHECK(bl_relay_negotiate(4, 5, 2, 3, &why) == 0 && why == BlRelayReason_AgentTooOld);
+    CHECK(bl_relay_negotiate(3, 2, 1, 4, &why) == 0 && why == BlRelayReason_AppTooOld);   // an empty range
+}
+
+// Replies of other versions: shorter, longer, and what is none.
+static void test_open_reply(void)
+{
+    uint8_t buf[sizeof(BlRelayOpenReply) + 8];
+    memset(buf, 0xAB, sizeof(buf));
+    BlRelayOpenReply in, out;
+    memset(&in, 0, sizeof(in));
+    in.size = sizeof(in);
+    in.protocol = 1;
+    in.payload_max = 4096;
+    memcpy(buf, &in, sizeof(in));
+    CHECK(bl_relay_open_reply_read(buf, sizeof(buf), &out) && out.protocol == 1 && out.payload_max == 4096);
+    const uint32_t longer = sizeof(buf);   // a newer agent: what is unknown is left out
+    memcpy(buf, &longer, sizeof(longer));
+    CHECK(bl_relay_open_reply_read(buf, sizeof(buf), &out) && out.payload_max == 4096);
+    const uint32_t shorter = BL_RELAY_OPEN_REPLY_MIN;   // an older one: what it did not say is 0
+    memcpy(buf, &shorter, sizeof(shorter));
+    CHECK(bl_relay_open_reply_read(buf, sizeof(buf), &out) && out.protocol == 1 && out.payload_max == 0);
+    memset(buf, 0, 4);
+    CHECK(!bl_relay_open_reply_read(buf, sizeof(buf), &out) && !bl_relay_open_reply_read(NULL, 0, &out));
+
+    BlRelayOpenReply r;
+    uint32_t rc = 9;
+    CHECK(!bl_relay_open_app("asktime", "0.5.0", "Ask for Time", BL_RELAY_FEATURE_ORDERS, &r, &rc) && rc == 0 &&
+          r.reason == BlRelayReason_Unsaid);
+}
+
 int main(void)
 {
     test_modules();
@@ -168,6 +213,8 @@ int main(void)
     test_queue_refuses();
     test_codec();
     test_wire_sizes();
+    test_reasons();
+    test_open_reply();
     test_no_agent();
     return CHECK_DONE("relay: ok");
 }

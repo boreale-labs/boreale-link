@@ -6,6 +6,7 @@
 // What a homebrew would be sent (an order) is printed on stdout.
 //
 //   relay open <module> <version>           a homebrew says Hello on bl:link
+//   relay app <module> <version>            the same with Open, its reason said
 //   relay publish <module> <sub> <retained|volatile> <payload…>
 //   relay close <module>
 //   relay shutdown | relay resume            a manager asks the agent to leave / come back
@@ -103,6 +104,39 @@ static void relay_open(const char *module, const char *version)
     c.buf = version; c.buf_len = strlen(version) + 1;
     call_relay(&slot, BlRelayCmd_SetVersion, &c);
     say("OK open %s console %s online %d", module, reply.console_id, reply.online);
+}
+
+static void relay_app(const char *module, const char *version)
+{
+    int *free_entry = NULL;
+    for (int i = 0; i < MAX_HOMEBREWS && !free_entry; i++)
+        if (!s_hb[i].module[0]) free_entry = &s_hb[i].slot;
+    if (!free_entry) { say("ERR too many homebrews"); return; }
+    BlRelayOpen in;
+    memset(&in, 0, sizeof(in));
+    in.size = sizeof(in);
+    in.min_protocol = BL_RELAY_PROTOCOL_MIN;
+    in.max_protocol = BL_RELAY_PROTOCOL;
+    in.features = BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED;
+    snprintf(in.module, sizeof(in.module), "%.32s", module);
+    snprintf(in.version, sizeof(in.version), "%.47s", version);
+    BlRelayOpenReply reply;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf = &in; c.buf_len = sizeof(in);
+    c.buf_out = &reply; c.buf_out_cap = sizeof(reply);
+    int slot = -1;
+    const uint32_t rc = call_relay(&slot, BlRelayCmd_Open, &c);
+    if (rc || reply.reason != BlRelayReason_Ok || slot < 0) {
+        say("ERR open %s refused (rc 0x%x, reason %u)", module, (unsigned)rc, rc ? 0u : (unsigned)reply.reason);
+        return;
+    }
+    for (int i = 0; i < MAX_HOMEBREWS; i++)
+        if (&s_hb[i].slot == free_entry) {
+            snprintf(s_hb[i].module, sizeof(s_hb[i].module), "%.32s", module);
+            s_hb[i].slot = slot;
+        }
+    say("OK open %s console %s protocol %u", module, reply.console_id, (unsigned)reply.protocol);
 }
 
 static void relay_publish(const char *module, const char *sub, bool retained, const char *payload)
@@ -293,6 +327,8 @@ static void command(char *line)
         say("OK %s", out);
     } else if (sscanf(line, "relay open %32s %23s", a, d) == 2) {
         relay_open(a, d);
+    } else if (sscanf(line, "relay app %32s %47s", a, d) == 2) {
+        relay_app(a, d);
     } else if (sscanf(line, "relay publish %32s %95s %15s %n", a, d, e, &at) == 3 && at) {
         relay_publish(a, d, !strcmp(e, "retained"), line + at);
     } else if (sscanf(line, "relay close %32s", a) == 1) {
