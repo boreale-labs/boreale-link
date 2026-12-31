@@ -15,7 +15,7 @@ than that must be updated **before** the agent.
 <!-- agents: written by agent/compat.py -->
 | Agent | `relay` | `ipc` | `documents` | PlayGuard, from | PlayShelf, from |
 | --- | --- | --- | --- | --- | --- |
-| the next one (this source) | 1 | 3 | 1 | 1.4.0 | none released yet |
+| the next one (this source) | 1 | 4 | 1 | none released yet | none released yet |
 | 0.3.0 | 1 | 3 | 1 | 1.4.0 | none released yet |
 | 0.2.0 | 1 | 3 | 1 | 1.4.0 | none released yet |
 | 0.1.0 | 1 | 3 | 1 | 1.4.0 | none released yet |

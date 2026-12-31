@@ -29,7 +29,7 @@ CFLAGS  += -DSYNC_COMMON_GRACE_MS=$(COMMON_GRACE_MS)ULL -DSYNC_COMMON_SETTLE_MS=
 
 # Everything the console build compiles (agent/Makefile's CFILES) except what
 # talks to a service: those have a fake in fake_console.c / host_ipc.c.
-REAL := $(LINK)/agent/source/agent_core.c $(LINK)/agent/source/agent_relay.c $(LINK)/agent/source/agent_access.c $(LINK)/agent/source/agent_outbox.c \
+REAL := $(LINK)/agent/source/agent_core.c $(LINK)/agent/source/agent_home.c $(LINK)/agent/source/agent_relay.c $(LINK)/agent/source/agent_access.c $(LINK)/agent/source/agent_outbox.c \
         $(KIT)/core/outbox.c $(KIT)/core/sealed_box.c $(LINK)/modules/lantern/lantern_request.c \
         $(LINK)/third_party/monocypher/monocypher.c $(LINK)/third_party/monocypher/monocypher-ed25519.c \
         $(PG)/core/pure.c $(PG)/core/fw_compat.c $(PG)/core/console_info_pure.c $(KIT)/core/sys_platform.c \

@@ -71,6 +71,10 @@ typedef struct {
 void bl_latest_defaults(BlLatest *l);
 void bl_latest_parse(BlLatest *l, const char *text, size_t len);
 bool bl_latest_may_write(const BlLatest *l);
+// Empties the versions read and when (`checked`), the clocks left as they are:
+// for a console where they are no longer read, so that none of them stays
+// published as the newest. True when there was something to empty.
+bool bl_latest_forget_versions(BlLatest *l);
 // The file's content; the length written, 0 when `cap` is too small.
 size_t bl_latest_write(const BlLatest *l, char *out, size_t cap);
 

@@ -4,8 +4,8 @@
 #   make -f switch2.mk AGENT_VERSION=1.2.0
 #
 # out/switch2/kaihen/plugins/boreale-link/ is what goes on the SD card: the
-# .nso, toolbox.json and flags/manual.flag. It never starts with kaiHEN:
-# manual.flag says so to kaiHEN 1.0.0, which starts every other plugin at boot.
+# .nso and toolbox.json. kaiHEN 1.0.0 starts it at its launch, as every plugin
+# without a flags/manual.flag.
 # "auto_start": false in toolbox.json stays for a card still on an older one
 # (1.0.0 ignores it): those waited without limit for a plugin they started, so
 # one that died first held the boot.
@@ -65,7 +65,7 @@ endif
 OFILES  := $(addprefix $(BUILD)/,$(CFILES:.c=.o))
 
 .PHONY: all clean
-all: $(NSO) $(PLUGIN)/toolbox.json $(PLUGIN)/flags/manual.flag $(CARDS_NOTICES)
+all: $(NSO) $(PLUGIN)/toolbox.json $(CARDS_NOTICES)
 
 $(BUILD)/%.o: %.c | $(BUILD)
 	$(PREFIX)gcc -MMD -MP $(CFLAGS) -c $< -o $@
@@ -78,9 +78,6 @@ $(NSO): $(BUILD)/boreale-link.elf | $(PLUGIN)
 
 $(PLUGIN)/toolbox.json: toolbox-switch2.json | $(PLUGIN)
 	cp $< $@
-
-$(PLUGIN)/flags/manual.flag:
-	mkdir -p $(dir $@) && : > $@
 
 # The notices that go with a binary that holds the library.
 $(PLUGIN)/sw2-notify-lib-LICENSES.md: $(NOTIFY)/LICENSE $(NOTIFY)/THIRD_PARTY_LICENSES.md | $(PLUGIN)

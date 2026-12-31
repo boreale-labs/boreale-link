@@ -287,7 +287,7 @@ A `bl_kv` file with a `schema`, like `link.conf`.
 ## What the agent checks
 
 `sd:/config/boreale/agent.conf` (`bl_agent_conf`) lets the agent ask the network
-for more than its broker. Both checks are on by default (no file, or a key missing): the version check reads the release pages twice a day, the clock check makes one SNTP request a day; a key set to `0` turns one off. An `agent.conf` that already says `check_versions=0` keeps it off, nothing rewrites it: set it to `1` (a homebrew's settings screen does it through `bl_agent_conf_set_*`). It only reads: the agent never sets a clock, which would reset the play time.
+for more than its broker. Both checks are on by default (no file, or a key missing): the version check reads the release pages twice a day, the clock check makes one SNTP request a day; a key set to `0` turns one off. The Switch 2 plugin reads `check_versions` as off and empties the versions of `latest.conf` (`bl_latest_forget_versions`). An `agent.conf` that already says `check_versions=0` keeps it off, nothing rewrites it: set it to `1` (a homebrew's settings screen does it through `bl_agent_conf_set_*`). It only reads: the agent never sets a clock, which would reset the play time.
 
 ```
 schema=2
@@ -424,7 +424,7 @@ is [after it](#the-play-time-of-the-linked-consoles). A broker is the least a gr
 same documents.
 
 **The list.** Each console keeps its own list of members in
-`sd:/config/playguard/nand/<system>/group.json`, written by PlayGuard behind
+`sd:/config/boreale/playguard/nand/<system>/group.json`, written by PlayGuard behind
 the parental PIN:
 
 ```json
@@ -498,7 +498,7 @@ in the journal). The journal shows the last two digits of another console's
 id, never the id.
 
 **The view.** What the agent sees is written for PlayGuard to
-`sd:/config/playguard/nand/<system>/sync/group_view.json` (`schema` 1, only
+`sd:/config/boreale/playguard/nand/<system>/sync/group_view.json` (`schema` 1, only
 when it changes; removed when there is no group and no other console):
 
 ```json
@@ -672,7 +672,7 @@ warning in the journal) and that console tells nothing.
 While PlayGuard is on screen nothing is written under it: a change saved
 there is told at once, the group's are taken when it leaves, and the lower
 limit of the day applies meanwhile (below). The record,
-`sd:/config/playguard/nand/<system>/sync/time_state.json`
+`sd:/config/boreale/playguard/nand/<system>/sync/time_state.json`
 (`{"schema":1,"time":{…}}`: the revision and the settings last told), keeps
 the revision across a restart; it follows the `schema` rule and is removed
 when the console is linked to none.
@@ -741,7 +741,7 @@ alone then plays nothing more).
 changes (a Wi-Fi that drops writes no limit). Then it keeps what the others
 had played when it last knew, and may play the offline buffer at most beyond
 what it had itself played when the link went, each day it stays alone. Its
-record, `sd:/config/playguard/nand/<system>/sync/common_state.txt` (`key=value`
+record, `sd:/config/boreale/playguard/nand/<system>/sync/common_state.txt` (`key=value`
 with a `schema`: `date`, `others`, `lost_at`), carries that across a restart:
 restarting the console does not give the buffer again, nor does a link that
 comes back for a few seconds. A new day alone starts from the buffer.
@@ -762,7 +762,7 @@ takes).
 
 **The document.** The agent publishes what it worked out, retained, on
 `<base>/playguard/common`, and writes the same text for PlayGuard to
-`sd:/config/playguard/nand/<system>/sync/common.json` (`schema` 1, when it
+`sd:/config/boreale/playguard/nand/<system>/sync/common.json` (`schema` 1, when it
 changes; the file is removed when there is no common time, the topic then
 says `"active":false`; it leaves the broker with PlayGuard's module):
 

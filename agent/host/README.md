@@ -36,7 +36,7 @@ makes them 8 and 2 seconds so that a test sees both
 `<dir>/sdmc:` (the agent's paths are `sdmc:/config/boreale/…`, relative here).
 Put there what a console has: `config/boreale/link.conf` (the broker, with a
 `console_id`), `agent.conf`, `apps/playguard.conf` and the `.nro` it names (the
-module is off without them), `config/playguard/nand/<system>/…` for PlayGuard's
+module is off without them), `config/boreale/playguard/nand/<system>/…` for PlayGuard's
 files. The agent runs as it does on a console: it reads those files and writes
 its own (`agent.log`, `agent_state.txt`…). `<commands>` is an optional file of
 `console` commands (below), applied before it starts.

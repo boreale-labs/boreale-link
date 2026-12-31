@@ -78,16 +78,16 @@ GRANTS="$SD/config/boreale/relay-grants.json"
 ALLOWED='"playshelf":{"allowed":true,"publish":true,"orders":true,"programs":["unknown"]}'
 printf '{"schema":1,"apps":{%s}}' "$ALLOWED" > "$GRANTS"
 # PlayGuard last ran on this firmware and let the agent write; the policy is auto.
-mkdir -p "$SD/config/playguard/nand/sysmmc/sync"
-printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$SD/config/playguard/nand/sysmmc/sync/nro_state.txt"
-printf 'schema=1\npolicy=auto\n' > "$SD/config/playguard/sync.conf"
+mkdir -p "$SD/config/boreale/playguard/nand/sysmmc/sync"
+printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$SD/config/boreale/playguard/nand/sysmmc/sync/nro_state.txt"
+printf 'schema=1\npolicy=auto\n' > "$SD/config/boreale/playguard/sync.conf"
 
 # A homebrew given to an account in PlayGuard, in the file of a newer one: read as none, left as it is.
 BREW=05000000000000AB
 OWNER=00112233445566778899AABBCCDDEEFF
 printf '{\n  "schema": 2,\n  "titles": {\n    "%s": {\n      "account": "%s"\n    }\n  }\n}\n' $BREW $OWNER \
-    > "$SD/config/playguard/nand/sysmmc/homebrew_owners.json"
-cp "$SD/config/playguard/nand/sysmmc/homebrew_owners.json" "$WORK/owners.before"
+    > "$SD/config/boreale/playguard/nand/sysmmc/homebrew_owners.json"
+cp "$SD/config/boreale/playguard/nand/sysmmc/homebrew_owners.json" "$WORK/owners.before"
 
 printf 'game 0100aaaa00001000 1800\ngame '$BREW' 600\nspent 1800\nplaying 0100aaaa00001000\n' > "$WORK/console.init"
 mkfifo "$WORK/in"
@@ -106,7 +106,7 @@ check "PlayGuard's state: the week's limits" "$WORK/topics" "^$BASE/playguard/st
 check "PlayGuard's state: what is played" "$WORK/topics" "^$BASE/playguard/state [01] .*\"now_playing\":\{\"app_id\":\"0100AAAA00001000\""
 check "PlayGuard's activity: today's game" "$WORK/topics" "^$BASE/playguard/activity [01] .*\"per_app\":\[\{\"app_id\":\"0100AAAA00001000\",\"s\":1800"
 check "owners of a newer schema: the console's own figures" "$WORK/topics" "^$BASE/playguard/activity [01] .*\"total_s\":2400,.*\"homebrew_s\":600,.*\"per_account\":\[\]"
-cmp -s "$WORK/owners.before" "$SD/config/playguard/nand/sysmmc/homebrew_owners.json" && echo "ok   the owners' file is left as it was" || { echo "FAIL the owners' file was rewritten"; FAILED=1; }
+cmp -s "$WORK/owners.before" "$SD/config/boreale/playguard/nand/sysmmc/homebrew_owners.json" && echo "ok   the owners' file is left as it was" || { echo "FAIL the owners' file was rewritten"; FAILED=1; }
 check "the system document names the agent" "$WORK/topics" "^$BASE/system [01] .*\"agent\":\"0.0.0"
 check "it says whose numbers its version follows, and its channel" "$WORK/topics" "^$BASE/system [01] .*\"agent_source\":\"boreale-link\",\"agent_channel\":\"commit\""
 check "the notices document" "$WORK/topics" "^$BASE/notices [01] \{\"schema\":1"
@@ -125,7 +125,7 @@ say "pg ask 30"
 sleep 1
 say "pg request"
 check "Time requests off: nothing is made" "$WORK/agent.out" '^OK request status=0 minutes=0 granted=0 refused=1 '
-printf 'schema=1\npolicy=ask\ntime_requests=1\n' > "$SD/config/playguard/sync.conf"
+printf 'schema=1\npolicy=ask\ntime_requests=1\n' > "$SD/config/boreale/playguard/sync.conf"
 say "pg reload"
 sleep 2
 say "pg ask 30"
@@ -136,10 +136,10 @@ say "pg close"
 mosquitto_pub -p "$PORT" -r -q 1 -t "$BASE/playguard/time_request_answer/set" -m "$ASK_ID:20"
 check "the parent's answer is applied, no confirmation" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_applied\",\"entity\":\"time_request_answer\""
 check "the request is granted" "$WORK/topics" "^$BASE/playguard/time_request [01] .*\"status\":\"granted\",\"granted_min\":20"
-check "it is kept on the SD card" "$SD/config/playguard/nand/sysmmc/sync/time_request.txt" '^status=granted$'
+check "it is kept on the SD card" "$SD/config/boreale/playguard/nand/sysmmc/sync/time_request.txt" '^status=granted$'
 mosquitto_pub -p "$PORT" -r -q 1 -t "$BASE/playguard/time_request_answer/set" -m "$ASK_ID:20"
 check "only once" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_rejected\",\"entity\":\"time_request_answer\".*\"reason\":\"no_request\""
-printf 'schema=1\npolicy=auto\ntime_requests=1\n' > "$SD/config/playguard/sync.conf"
+printf 'schema=1\npolicy=auto\ntime_requests=1\n' > "$SD/config/boreale/playguard/sync.conf"
 say "pg open 1.4.0"
 say "pg reload"
 say "pg close"
@@ -250,7 +250,7 @@ NEWID=1b9c9103
 printf 'schema=1\ncheck_versions=1\ncheck_clock=0\nlog_level=verbose\n' > "$SD/config/boreale/agent.conf"
 printf 'schema=1\nchecked=%s\nagent=0.4.0\n' "$(date +%s)" > "$SD/config/boreale/latest.conf"
 # The same owners, in a schema this agent reads.
-sed -i 's/"schema": 2/"schema": 1/' "$SD/config/playguard/nand/sysmmc/homebrew_owners.json"
+sed -i 's/"schema": 2/"schema": 1/' "$SD/config/boreale/playguard/nand/sysmmc/homebrew_owners.json"
 mkfifo "$WORK/in2"
 exec 4<>"$WORK/in2"
 BL_FAKE_MII_AUTHOR=000102030405060708090a0b0c0d0e0f "$BIN" "$WORK/console" "$WORK/console.init" < "$WORK/in2" > "$WORK/agent2.out" 2>&1 &
@@ -278,14 +278,14 @@ exec 4>&-
 offline_checks() {
     local id=d4e5f6a7 port=$((PORT + 1)) noon=1781092800 broker agent   # 2026-06-10 12:00 UTC, a Wednesday
     local sd="$WORK/console4/sdmc:" out="$WORK/agent4.out"
-    mkdir -p "$sd/config/boreale/apps" "$sd/switch" "$sd/config/playguard/nand/sysmmc/sync"
+    mkdir -p "$sd/config/boreale/apps" "$sd/switch" "$sd/config/boreale/playguard/nand/sysmmc/sync"
     cp "$SD/config/boreale/apps/playguard.conf" "$sd/config/boreale/apps/"
     : > "$sd/switch/PlayGuard.nro"
     sed "s/^console_id=.*/console_id=$id/; s/^port=.*/port=$port/; s/^enabled=.*/enabled=0/" "$SD/config/boreale/link.conf" > "$sd/config/boreale/link.conf"
     cp "$SD/config/boreale/agent.conf" "$sd/config/boreale/"
-    cp "$SD/config/playguard/sync.conf" "$sd/config/playguard/"
+    cp "$SD/config/boreale/playguard/sync.conf" "$sd/config/boreale/playguard/"
     printf 'schema=1\nread_only=0\nfirmware=22.0.0\nextra_weekday=2\nextra_date=2026-06-09\nextra_base=60\nextra_value=90\n' \
-        > "$sd/config/playguard/nand/sysmmc/sync/nro_state.txt"
+        > "$sd/config/boreale/playguard/nand/sysmmc/sync/nro_state.txt"
     printf 'clock %s\nlimits 60 60 90 60 60 60 60\nspent 600\n' "$noon" > "$WORK/console4.init"
     sed "s/^listener .*/listener $port 127.0.0.1/" "$WORK/mosquitto.conf" > "$WORK/mosquitto4.conf"
     "$WORK/mosq" -c "$WORK/mosquitto4.conf" > "$WORK/mosquitto4.log" 2>&1 & broker=$!
@@ -320,16 +320,16 @@ OFFLINE=$!
 # a day, a weekly limit). `week_budget` makes the agent read its rules at once,
 # in place of the minute it would wait.
 SD3="$WORK/console3/sdmc:"
-RULES="$SD3/config/playguard/nand/sysmmc/rules.json"
+RULES="$SD3/config/boreale/playguard/nand/sysmmc/rules.json"
 ID3=c3d4e5f6
 S3="^boreale/$ID3/playguard/state [01] "
-mkdir -p "$SD3/config/boreale/apps" "$SD3/switch" "$SD3/config/playguard/nand/sysmmc/sync"
+mkdir -p "$SD3/config/boreale/apps" "$SD3/switch" "$SD3/config/boreale/playguard/nand/sysmmc/sync"
 cp "$SD/config/boreale/apps/playguard.conf" "$SD3/config/boreale/apps/"
 : > "$SD3/switch/PlayGuard.nro"
 sed "s/^console_id=.*/console_id=$ID3/" "$SD/config/boreale/link.conf" > "$SD3/config/boreale/link.conf.tmp"   # a power cut while it was replaced
 printf 'schema=1\ncheck_versions=0\ncheck_clock=0\n' > "$SD3/config/boreale/agent.conf"
-cp "$SD/config/playguard/sync.conf" "$SD3/config/playguard/"
-cp "$SD/config/playguard/nand/sysmmc/sync/nro_state.txt" "$SD3/config/playguard/nand/sysmmc/sync/"
+cp "$SD/config/boreale/playguard/sync.conf" "$SD3/config/boreale/playguard/"
+cp "$SD/config/boreale/playguard/nand/sysmmc/sync/nro_state.txt" "$SD3/config/boreale/playguard/nand/sysmmc/sync/"
 printf '{"schema":1,"active":true,"nominal":[60,60,60,60,60,60,60],"week_budget_min":1000,"later":7}' > "$RULES"
 printf 'limits 60 60 60 60 60 60 60\nspent 600\n' > "$WORK/console3.init"
 mkfifo "$WORK/in3"
@@ -378,6 +378,40 @@ order3 break_interval 0
 check "without the pauses, the parent's limit and both extra times" "$WORK/topics" "$S3.*\"limit_today_min\":125,"
 printf 'crash\n' >&5
 exec 5>&-
+
+# PlayGuard's folder still under its earlier name (agent_home.h): the agent
+# reads none of it and writes nothing until it is moved, then takes it up.
+SD5="$WORK/console5/sdmc:"
+ID5=e5f6a7b8
+mkdir -p "$SD5/config/boreale/apps" "$SD5/switch" "$SD5/config/playguard/nand/sysmmc/sync"
+cp "$SD/config/boreale/apps/playguard.conf" "$SD5/config/boreale/apps/"
+: > "$SD5/switch/PlayGuard.nro"
+sed "s/^console_id=.*/console_id=$ID5/" "$SD/config/boreale/link.conf" > "$SD5/config/boreale/link.conf"
+cp "$SD/config/boreale/agent.conf" "$SD5/config/boreale/"
+printf 'schema=1\npolicy=auto\n' > "$SD5/config/playguard/sync.conf"
+printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$SD5/config/playguard/nand/sysmmc/sync/nro_state.txt"
+mosquitto_sub -p "$PORT" -t "boreale/$ID5/#" -F '%t %r %p' -W 60 > "$WORK/topics5" 2>&1 &
+PIDS+=($!)
+mkfifo "$WORK/in5"
+exec 7<>"$WORK/in5"
+"$BIN" "$WORK/console5" "$WORK/console.init" < "$WORK/in5" > "$WORK/agent5.out" 2>&1 &
+AGENT5=$!
+PIDS+=($AGENT5)
+check "with PlayGuard's folder not moved yet, the agent starts" "$WORK/agent5.out" '^READY$'
+check "it says what it waits for" "$SD5/config/boreale/agent.log" ' W home config/playguard/sync.conf is still to be moved'
+sleep 3
+if [ -e "$SD5/config/boreale/playguard" ]; then echo "FAIL something was written in the new folder"; FAILED=1; else echo "ok   nothing is written in the new folder"; fi
+if grep -q "availability [01] online" "$WORK/topics5"; then echo "FAIL the link started on an absent folder"; FAILED=1; else echo "ok   the link waits"; fi
+mkdir -p "$SD5/config/boreale/playguard"
+mv "$SD5/config/playguard/nand" "$SD5/config/boreale/playguard/nand"   # cut between two renames
+sleep 2
+check "half moved, it still waits" "$SD5/config/boreale/agent.log" ' W home config/playguard/sync.conf' 1
+mv "$SD5/config/playguard/sync.conf" "$SD5/config/boreale/playguard/sync.conf"
+check "moved, it is taken up" "$SD5/config/boreale/agent.log" ' I home config/boreale/playguard: moved, taken up'
+check "and the link starts" "$WORK/topics5" "^boreale/$ID5/availability [01] online"
+printf 'crash\n' >&7
+wait "$AGENT5" 2>/dev/null || true
+exec 7>&-
 
 wait "$OFFLINE" || FAILED=1
 cat "$WORK/offline.out"

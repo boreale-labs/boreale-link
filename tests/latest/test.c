@@ -119,6 +119,22 @@ static void test_firmware(void)
     CHECK(!strcmp(bl_firmware_scan_end(&s), "5.1.0"));
 }
 
+// A console that no longer looks for versions keeps none, and keeps its clocks.
+static void test_forget(void)
+{
+    static const char text[] = "schema=1\nchecked=1792000000\natmosphere=1.12.0\nagent=0.4.0\nclock_checked=1792000001\n"
+                               "clock_network=-2\nlater=kept\n";
+    BlLatest l;
+    bl_latest_parse(&l, text, sizeof(text) - 1);
+    CHECK(bl_latest_forget_versions(&l));
+    CHECK(!l.checked && !l.atmosphere[0] && !l.agent[0]);
+    CHECK(l.clock_checked == 1792000001 && l.clock_network == -2);
+    CHECK(!bl_latest_forget_versions(&l));
+    char out[1024];
+    CHECK(bl_latest_write(&l, out, sizeof(out)) > 0);
+    CHECK(strstr(out, "\nchecked=0\n") && strstr(out, "later=kept") && !strstr(out, "1.12.0"));
+}
+
 int main(void)
 {
     test_round_trip();
@@ -126,5 +142,6 @@ int main(void)
     test_due();
     test_tags();
     test_firmware();
+    test_forget();
     return CHECK_DONE("latest: assertions passed");
 }

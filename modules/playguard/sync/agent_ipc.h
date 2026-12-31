@@ -27,9 +27,10 @@ extern "C" {
 
 #define AGENT_SERVICE_NAME "pg:agent"
 // 2: the 1.0.0 layout (sd:/config/playguard, each system's files in
-// nand/<system>/sync/). 3: PushGames. An agent of another protocol is
-// refused, and PlayGuard offers the one it carries.
-#define AGENT_PROTOCOL     3
+// nand/<system>/sync/). 3: PushGames. 4: those files in
+// sd:/config/boreale/playguard. An agent of another protocol is refused, and
+// PlayGuard offers the one it carries.
+#define AGENT_PROTOCOL     4
 // The size of each structure exchanged (and of the ones they embed), checked
 // at build time below: a change to any of them fails the build until it is
 // written here and AGENT_PROTOCOL goes up. AgentHello and AgentHelloReply
