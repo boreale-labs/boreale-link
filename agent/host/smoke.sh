@@ -172,6 +172,10 @@ check "its retained document is kept track of" "$SD/config/boreale/relay-topics.
 check "its activity is dated" "$SD/config/boreale/relay-activity.json" '"module":"asktime","last":[0-9]+'
 check "its opening is in the journal" "$SD/config/boreale/agent.log" 'relay app=asktime opened: version 0\.5\.0, identity hbl, protocol 1'
 check "a refusal too" "$SD/config/boreale/agent.log" 'relay app=asktime refused: pending'
+check "what it publishes, with its content" "$SD/config/boreale/agent.log" 'relay app=asktime publish state, retained, 12 B: \{"schema":1\}'
+mosquitto_pub -p "$PORT" -t "$BASE/asktime/answer/set" -m '{"minutes":15}'
+check "an order it gets, with its content" "$SD/config/boreale/agent.log" 'relay app=asktime order answer/set received, waiting for the app, 14 B: \{"minutes":15\}'
+check "and that the app took it" "$SD/config/boreale/agent.log" 'relay app=asktime order answer/set taken by the app'
 printf '{"schema":1,"apps":{%s,"asktime":{"allowed":false}}}' "$ALLOWED" > "$GRANTS"
 for _ in $(seq 1 30); do grep -q 'topic=asktime' "$SD/config/boreale/relay-topics.txt" || break; sleep 0.5; done
 left=$(mosquitto_sub -p "$PORT" -t "$BASE/asktime/#" -W 2 -v 2>/dev/null || true)

@@ -690,6 +690,10 @@ static void load_conf(void)
         g_conf_ok = true;
     }
     log_hide(BlRedact_Broker, g_conf.host);
+    // Nor does the password reach it in what an app sends or is sent.
+    mutexLock(&g_lock);
+    agent_relay_set_secret(&g_relay, g_conf.password);
+    mutexUnlock(&g_lock);
     g_conf.emummc = g_emummc;   // this system's device (sync_conf_device_id)
     apply_console_id();
     g_conf_mtime = mtime_of(CONF_PATH);

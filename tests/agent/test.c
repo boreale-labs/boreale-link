@@ -798,7 +798,7 @@ static void test_activity(void)
     CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Pending);
     CHECK(!agent_relay_take_line(&r, 6000, line));
     CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Pending);
-    CHECK(line_is(&r, 65000, "app=asktime refused: pending"));
+    CHECK(line_is(&r, 65000, "app=asktime refused: pending (after 1 repeat(s))"));
     // A name that is none is not repeated.
     CHECK(open_as(&r, &a, "x\ny", "hbl", 1) == BlRelayReason_NameInvalid);
     CHECK(line_is(&r, 65000, "an app refused: name-invalid"));
@@ -817,7 +817,8 @@ static void test_activity(void)
     // What it does next does not write the card within the hour.
     CHECK(call_as(&r, &a, BlRelayCmd_Publish, 1, "state", true) == 0 && !r.access.activity_dirty);
     CHECK(call_as(&r, &a, BlRelayCmd_Close, 1, "x", false) == 0 && !r.access.activity_dirty);
-    CHECK(line_is(&r, 71000, "app=asktime closed: 1 published, 0 order(s)"));
+    CHECK(line_is(&r, 71000, "app=asktime publish state, retained, 1 B, waits: offline: x"));
+    CHECK(line_is(&r, 71000, "app=asktime closed: 1 published, 0 order(s), 1 not sent, 0 order(s) not taken"));
 
     // Revoked: the refusal is on record, beside what it did before.
     r.access.grants.items[0].allowed = false;
@@ -847,6 +848,115 @@ static void test_activity(void)
         while (agent_relay_take_line(&r, 300000, line)) said++;
     }
     CHECK(said == AGENT_RELAY_LINES_PER_MIN);
+}
+
+static uint32_t publish_text(AgentRelay *r, int *slot, const char *sub, const void *payload, size_t len)
+{
+    static uint8_t b[BL_RELAY_PAYLOAD_MAX + BL_RELAY_SUB_MAX + 2];
+    const size_t n = bl_relay_encode_publish(sub, payload, len, false, b, sizeof(b));
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf = b;
+    c.buf_len = n;
+    c.session = 1;
+    return agent_relay_dispatch(r, slot, BlRelayCmd_Publish, &c);
+}
+
+// Every exchange is said, with its content unless it must not be.
+static void test_traffic_lines(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    agent_relay_set_link(&r, "0123abcd", true);
+    agent_relay_set_secret(&r, "hunter2!");
+    r.host = &FAKE_HOST;
+    s_registry = AgentRegistry_Absent;
+    allow(&r, "asktime", "hbl", true, true);
+    char line[AGENT_RELAY_LINE_MAX];
+    int a = -1;
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Ok);
+    CHECK(agent_relay_take_line(&r, 1000, line));
+#define SAY(sub, text) CHECK(publish_text(&r, &a, sub, text, strlen(text)) == 0); r.sessions[a].out[0].used = false
+    SAY("state", "{\"asking\":true,\n\"minutes\":15}");
+    CHECK(line_is(&r, 2000, "app=asktime publish state, 29 B: {\"asking\":true, \"minutes\":15}"));
+    // The same again within the minute is counted; a change is said.
+    SAY("state", "{\"asking\":true,\n\"minutes\":15}");
+    CHECK(!agent_relay_take_line(&r, 3000, line));
+    SAY("state", "{\"asking\":false}");
+    CHECK(line_is(&r, 4000, "app=asktime publish state, 16 B: {\"asking\":false} (after 1 repeat(s))"));
+    SAY("state", "");
+    CHECK(line_is(&r, 4000, "app=asktime publish state, 0 B: (empty)"));
+    SAY("a", "{\"api_Token\":\"abc\"}");
+    CHECK(line_is(&r, 4000, "app=asktime publish a, 19 B: (hidden: names a secret)"));
+    SAY("b", "{\"x\":\"hunter2!\"}");
+    CHECK(line_is(&r, 4000, "app=asktime publish b, 16 B: (hidden: holds the broker password)"));
+    SAY("c", "password=abc");
+    CHECK(line_is(&r, 4000, "app=asktime publish c, 12 B: (hidden: names a secret)"));
+    SAY("token", "abc");
+    CHECK(line_is(&r, 4000, "app=asktime publish token, 3 B: (hidden: names a secret)"));
+    SAY("d", "a\x01z");
+    CHECK(line_is(&r, 4000, "app=asktime publish d, 3 B: (not text)"));
+    // A value may say the word: only a member's name hides.
+    SAY("e", "{\"msg\":\"the key\"}");
+    CHECK(line_is(&r, 4000, "app=asktime publish e, 17 B: {\"msg\":\"the key\"}"));
+    static char big[601];
+    for (int i = 0; i < 300; i++) memcpy(big + 2 * i, "\xC3\xA9", 2);
+    SAY("big", big);
+    CHECK(agent_relay_take_line(&r, 4000, line) && strlen(line) < AGENT_RELAY_LINE_MAX);
+    CHECK(strlen(line) > AGENT_RELAY_LINE_MAX - 4 && !strcmp(line + strlen(line) - 5, "\xC3\xA9..."));
+    {
+        static const char BAD[] = "\0../x\0" "1";
+        AgentCall raw;
+        memset(&raw, 0, sizeof(raw));
+        raw.buf = BAD;
+        raw.buf_len = sizeof(BAD) - 1;
+        raw.session = 1;
+        CHECK(agent_relay_dispatch(&r, &a, BlRelayCmd_Publish, &raw) == AGENT_RC_BAD_INPUT);
+    }
+    CHECK(line_is(&r, 4000, "app=asktime publish refused: bad-topic"));
+
+    // Orders: what came, what became of it, and the app taking it.
+    CHECK(agent_relay_deliver(&r, "asktime/pause/set", "{\"minutes\":5}", 13, false));
+    CHECK(line_is(&r, 5000, "app=asktime order pause/set received, waiting for the app, 13 B: {\"minutes\":5}"));
+    static uint8_t out[1 + BL_RELAY_SUB_MAX + BL_RELAY_ORDER_MAX];
+    uint32_t n = 0;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf_out = out;
+    c.buf_out_cap = sizeof(out);
+    c.out = &n;
+    c.out_cap = sizeof(n);
+    c.session = 1;
+    CHECK(agent_relay_dispatch(&r, &a, BlRelayCmd_PopOrder, &c) == 0 && n);
+    CHECK(line_is(&r, 5000, "app=asktime order pause/set taken by the app"));
+    CHECK(agent_relay_dispatch(&r, &a, BlRelayCmd_PopOrder, &c) == 0 && !n);
+    CHECK(!agent_relay_take_line(&r, 5000, line));
+    CHECK(!agent_relay_deliver(&r, "other/pause/set", "1", 1, false));
+    CHECK(line_is(&r, 5000, "app=other order pause/set dropped: app not open, 1 B: 1"));
+
+    // The parent takes a right back.
+    r.access.grants.items[0].orders = false;
+    agent_relay_apply(&r);
+    CHECK(line_is(&r, 6000, "app=asktime rights changed: publish yes, orders no, 0 not sent and 0 order(s) dropped"));
+    CHECK(!agent_relay_deliver(&r, "asktime/pause/set", "1", 1, false));
+    CHECK(line_is(&r, 6000, "app=asktime order pause/set dropped: no right to orders, 1 B: 1"));
+
+    // A minute holds no more than its documents, leaves room for the rest, and
+    // says what it left out.
+    int said = 0;
+    for (int i = 0; i < 2 * AGENT_RELAY_TRAFFIC_PER_MIN; i++) {
+        char text[16];
+        snprintf(text, sizeof(text), "%d", i);
+        SAY("f", text);
+        while (agent_relay_take_line(&r, 100000, line)) said++;
+    }
+    CHECK(said == AGENT_RELAY_TRAFFIC_PER_MIN);
+    agent_relay_closed(&r, a, 1);
+    CHECK(agent_relay_take_line(&r, 100000, line) && strstr(line, "app=asktime closed:"));
+    char want[AGENT_RELAY_LINE_MAX];
+    snprintf(want, sizeof(want), "%d line(s) about apps left out: too many at once", AGENT_RELAY_TRAFFIC_PER_MIN);
+    CHECK(line_is(&r, 200000, want));
+#undef SAY
 }
 
 static void test_activity_file(void)
@@ -907,6 +1017,7 @@ int main(void)
     test_access_ours();
     test_grants_file();
     test_activity();
+    test_traffic_lines();
     test_activity_file();
     return CHECK_DONE("agent: ok");
 }
