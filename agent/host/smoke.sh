@@ -176,6 +176,18 @@ check "what it publishes, with its content" "$SD/config/boreale/agent.log" 'rela
 mosquitto_pub -p "$PORT" -t "$BASE/asktime/answer/set" -m '{"minutes":15}'
 check "an order it gets, with its content" "$SD/config/boreale/agent.log" 'relay app=asktime order answer/set received, waiting for the app, 14 B: \{"minutes":15\}'
 check "and that the app took it" "$SD/config/boreale/agent.log" 'relay app=asktime order answer/set taken by the app'
+# An answer given while the app is closed waits at the broker: handed at the
+# next opening, once, then emptied there.
+say "relay close asktime"
+check "it closes" "$WORK/agent.out" '^OK close asktime'
+KEPT="{\"ts\":$(date +%s),\"minutes\":30}"
+mosquitto_pub -p "$PORT" -r -q 1 -t "$BASE/asktime/later/set" -m "$KEPT"
+sleep 1
+say "relay app asktime 0.5.0 hbl"
+check "an answer kept while it was closed reaches it" "$WORK/agent.out" '^ORDER asktime later/set \{"ts":[0-9]+,"minutes":30\}' 30
+check "and is remembered as done, without what it said" "$SD/config/boreale/relay-topics.txt" '^done=[0-9a-f]{8},0,asktime/later/set$'
+left=$(mosquitto_sub -p "$PORT" -t "$BASE/asktime/later/set" -W 2 -v 2>/dev/null || true)
+[ -z "$left" ] && echo "ok   the broker no longer keeps it" || { echo "FAIL still kept: $left"; FAILED=1; }
 printf '{"schema":1,"apps":{%s,"asktime":{"allowed":false}}}' "$ALLOWED" > "$GRANTS"
 for _ in $(seq 1 30); do grep -q 'topic=asktime' "$SD/config/boreale/relay-topics.txt" || break; sleep 0.5; done
 left=$(mosquitto_sub -p "$PORT" -t "$BASE/asktime/#" -W 2 -v 2>/dev/null || true)

@@ -715,7 +715,7 @@ static void test_relay_places(void)
     start();
     turns(4);
     CHECK(sync_engine_online(&eng));
-    SyncRelayModule m[2] = { { "one", "1" }, { "two", "1" } };
+    SyncRelayModule m[2] = { { "one", "1", 1 }, { "two", "1", 2 } };
     sync_engine_relay_sync(&eng, m, 2);
     snprintf(m[0].name, sizeof(m[0].name), "three");
     snprintf(m[1].name, sizeof(m[1].name), "four");
@@ -743,6 +743,45 @@ static int public_broker(const BlIo *io)
 {
     (void)io;
     return 0;
+}
+
+static int s_relayed;
+static void h_relay(void *ctx, const char *rel, const void *payload, size_t len, bool retained)
+{
+    (void)ctx; (void)payload; (void)len;
+    if (!strcmp(rel, "asktime/answer/set") && retained) s_relayed++;
+}
+
+// A module opened again is subscribed to again: the order the broker kept
+// while it was closed comes back.
+static void test_relay_reopened(void)
+{
+    setup(T0, 60);
+    start();
+    turns(4);
+    eng.host.relay = h_relay;
+    SyncRelayModule m = { "asktime", "1", 1 };
+    s_relayed = 0;
+    sync_engine_relay_sync(&eng, &m, 1);
+    turns(4);
+    sync_engine_relay_sync(&eng, NULL, 0);
+    char topic[160];
+    snprintf(topic, sizeof(topic), "%s/asktime/answer/set", eng.base);
+    publish_text(topic, "{\"ts\":1}");   // live, dropped by a closed app
+    turns(4);
+    CHECK(s_relayed == 0);
+    m.session = 2;
+    sync_engine_relay_sync(&eng, &m, 1);
+    turns(4);
+    CHECK(s_relayed == 1);
+    sync_engine_relay_sync(&eng, &m, 1);   // still the same one
+    turns(4);
+    CHECK(s_relayed == 1);
+    // Closed and opened again between two turns of the agent.
+    m.session = 3;
+    sync_engine_relay_sync(&eng, &m, 1);
+    turns(4);
+    CHECK(s_relayed == 2);
 }
 
 static void test_public_clear_broker(void)
@@ -796,6 +835,7 @@ int main(void)
     test_restarted_engine();
     test_group();
     test_relay_places();
+    test_relay_reopened();
     test_public_clear_broker();
     return CHECK_DONE("engine: order expiry assertions passed");
 }

@@ -243,6 +243,11 @@ static bool done_kept(SyncEngine *e, const SyncDone *d)
     return e->conf.guarded && d->ts && !sync_order_expired(now_posix(e), d->ts, order_ttl(e));
 }
 
+uint32_t sync_engine_order_ttl(const SyncEngine *e)
+{
+    return order_ttl(e);
+}
+
 void sync_engine_reconfigure(SyncEngine *e, const SyncConf *conf)
 {
     const bool reconnect = strcmp(conf->host, e->conf.host) || conf->port != e->conf.port || conf->tls != e->conf.tls ||
@@ -1326,6 +1331,19 @@ static int relay_find(const SyncEngine *e, const char *module)
     return -1;
 }
 
+// Subscribes to the module's orders: the retained ones come (back) with it.
+static void relay_subscribe(SyncEngine *e, size_t i)
+{
+    // Offline: the next connection subscribes to them with the rest.
+    if (!bl_session_online(&e->session)) return;
+    char filter[160];
+    relay_filter(e, i, filter, sizeof(filter));
+    const char *topics[1] = { filter };
+    const uint8_t qos[1] = { 1 };
+    if (bl_session_subscribe(&e->session, topics, qos, 1, 0) > 0)
+        logf_(e, "remote link: the broker refused %s", filter, NULL);
+}
+
 // A place for a module not listed, subscribed to: a free one, else the one of a
 // module whose session is closed (its orders that still come find nobody, as
 // before). -1: PlayGuard's own, an unusable name, or every place is open.
@@ -1339,16 +1357,7 @@ static int relay_add(SyncEngine *e, const char *module)
     if (at >= SYNC_RELAY_MODULES) return -1;
     snprintf(e->relay_modules[at], SYNC_RELAY_MODULE_MAX, "%s", module);
     BL_TRACE(BL_LOG_DEBUG, "sync", "relaying for the module %.20s", module);
-    // Connected: this module's orders now (retained ones come back with it);
-    // else the next connection subscribes to them with the rest.
-    if (bl_session_online(&e->session)) {
-        char filter[160];
-        relay_filter(e, at, filter, sizeof(filter));
-        const char *topics[1] = { filter };
-        const uint8_t qos[1] = { 1 };
-        if (bl_session_subscribe(&e->session, topics, qos, 1, 0) > 0)
-            logf_(e, "remote link: the broker refused %s", filter, NULL);
-    }
+    relay_subscribe(e, at);
     return (int)at;
 }
 
@@ -1370,9 +1379,14 @@ void sync_engine_relay_sync(SyncEngine *e, const SyncRelayModule *open, size_t n
     }
     for (size_t i = 0; open && i < n_open; i++) {
         int at = relay_find(e, open[i].name);
+        // Listed already, but opened again: its retained orders were dropped
+        // while it was closed, so they are asked for again.
+        const bool again = at >= 0 && (!was_open[at] || e->relay_sessions[at] != open[i].session);
         if (at < 0) at = relay_add(e, open[i].name);
         if (at < 0) continue;
         e->relay_open[at] = true;
+        e->relay_sessions[at] = open[i].session;
+        if (again) relay_subscribe(e, (size_t)at);
         snprintf(e->relay_versions[at], sizeof(e->relay_versions[at]), "%s", open[i].version);
     }
     for (size_t i = 0; i < SYNC_RELAY_MODULES; i++) {

@@ -687,7 +687,7 @@ static void test_access(void)
         agent_access_cleared(&r.access, module, got);
         cleared++;
     }
-    CHECK(cleared == AGENT_TOPICS_PER_MODULE && r.access.requests.count == 0);
+    CHECK(cleared == AGENT_TOPICS_PER_MODULE + 1 && r.access.requests.count == 0);   // and the order topic it was sent on
     int x = -1;
     CHECK(open_as(&r, &x, "asktime", "hbl", 5) == BlRelayReason_Revoked && r.access.requests.count == 0);
 }
@@ -964,6 +964,7 @@ static void test_public_relay(void)
     static AgentRelay r;
     agent_relay_init(&r);
     agent_relay_set_link(&r, "0123abcd", true);
+    r.host = &FAKE_HOST;
     allow(&r, "asktime", "unknown", true, true);
     int a = -1;
     open_app(&r, &a, "asktime", BL_RELAY_PROTOCOL, BL_RELAY_PROTOCOL);
@@ -972,7 +973,7 @@ static void test_public_relay(void)
     // An app that cannot ask is handed nothing from a public broker without TLS.
     CHECK(!agent_relay_deliver(&r, "asktime/pause/set", "1", 1, false));
     r.sessions[a].features |= BL_RELAY_FEATURE_CONFIRMS;
-    CHECK(agent_relay_deliver(&r, "asktime/pause/set", "1", 1, true));
+    CHECK(agent_relay_deliver(&r, "asktime/pause/set", "{\"ts\":1000}", 11, true));
     static uint8_t out[1 + BL_RELAY_SUB_MAX + BL_RELAY_ORDER_MAX];
     uint32_t n = 0;
     AgentCall c;
@@ -986,6 +987,93 @@ static void test_public_relay(void)
     bool retained = false;
     CHECK(bl_relay_decode_order(out, n, &sub, NULL, NULL, &retained) && retained && !strcmp(sub, "pause/set"));
 }
+
+// Takes one order; false: none waits.
+static bool pop(AgentRelay *r, int *slot, uint32_t session, bool *retained)
+{
+    static uint8_t out[1 + BL_RELAY_SUB_MAX + BL_RELAY_ORDER_MAX];
+    uint32_t n = 0;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf_out = out;
+    c.buf_out_cap = sizeof(out);
+    c.out = &n;
+    c.out_cap = sizeof(n);
+    c.session = session;
+    if (agent_relay_dispatch(r, slot, BlRelayCmd_PopOrder, &c) != 0 || !n) return false;
+    if (retained) *retained = (out[0] & 1) != 0;
+    return true;
+}
+
+static bool to_empty(AgentRelay *r, const char *want)
+{
+    char module[BL_APP_MODULE_MAX], sub[BL_RELAY_SUB_MAX];
+    size_t at = 0;
+    if (!agent_relay_to_empty(r, &at, module, sizeof(module), sub, sizeof(sub))) return false;
+    return !want || !strcmp(sub, want);
+}
+
+#define KEPT(sub, text, retained) agent_relay_deliver(&r, "asktime/" sub "/set", text, sizeof(text) - 1, retained)
+
+// An order kept by the broker while the app was closed: handed once, while it
+// is fresh, and never again.
+static void test_kept_orders(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    r.host = &FAKE_HOST;   // the clock says 1000
+    r.order_ttl_min = 1;   // a minute, and the clocks' five
+    allow(&r, "asktime", "hbl", true, true);
+    int a = -1;
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Ok);
+    bool retained = false;
+
+    // Fresh: handed, said to have waited, then its topic is to be emptied.
+    CHECK(KEPT("answer", "{\"ts\":990,\"minutes\":15}", true));
+    CHECK(KEPT("answer", "{\"ts\":990,\"minutes\":15}", true));   // subscribed again: once in the queue
+    CHECK(!to_empty(&r, NULL));
+    CHECK(pop(&r, &a, 1, &retained) && retained && !pop(&r, &a, 1, NULL));
+    CHECK(to_empty(&r, "answer/set"));
+
+    // Handed again by the broker, the emptying lost: not the app's twice, even
+    // after a restart.
+    static char text[AGENT_TOPICS_TEXT];
+    const size_t n = agent_access_topics_write(&r.access, text, sizeof(text));
+    CHECK(n && !strstr(text, "minutes"));   // what it said is not on the card
+    agent_access_topics_parse(&r.access, text, n);
+    CHECK(to_empty(&r, "answer/set"));
+    agent_access_emptied(&r.access, "asktime", "answer/set");
+    CHECK(!to_empty(&r, NULL));
+    CHECK(!KEPT("answer", "{\"ts\":990,\"minutes\":15}", true) && !pop(&r, &a, 1, NULL));
+    CHECK(to_empty(&r, "answer/set"));
+    agent_access_emptied(&r.access, "asktime", "answer/set");
+    // The same words sent live are a new press; a newer stamp is a new order.
+    CHECK(KEPT("answer", "{\"ts\":990,\"minutes\":15}", false) && pop(&r, &a, 1, &retained) && !retained);
+    CHECK(KEPT("answer", "{\"ts\":995,\"minutes\":15}", true) && pop(&r, &a, 1, NULL));
+
+    // Not handed, and emptied: no stamp, too old, stamped in the future.
+    CHECK(!KEPT("a", "{\"minutes\":15}", true) && !KEPT("b", "15", true));
+    CHECK(!KEPT("c", "{\"ts\":1,\"minutes\":15}", true));
+    CHECK(!KEPT("d", "{\"ts\":9999,\"minutes\":15}", true));
+    CHECK(!pop(&r, &a, 1, NULL) && to_empty(&r, NULL));
+    // Live, a stamp is the app's own to read.
+    CHECK(KEPT("a", "15", false) && pop(&r, &a, 1, NULL));
+    // An emptied topic is not an order.
+    CHECK(!agent_relay_deliver(&r, "asktime/a/set", "", 0, false) && !pop(&r, &a, 1, NULL));
+
+    // While a newer one waits on a topic, the broker's copy stays.
+    for (size_t i = 0; i < AGENT_DONE; i++) r.access.done[i].empty = false;
+    CHECK(KEPT("e", "{\"ts\":990}", false) && pop(&r, &a, 1, NULL));
+    CHECK(KEPT("e", "{\"ts\":991}", false));
+    CHECK(!to_empty(&r, NULL));
+    CHECK(pop(&r, &a, 1, NULL) && to_empty(&r, "e/set"));
+
+    // Closed: nothing is handed, nothing is emptied.
+    for (size_t i = 0; i < AGENT_DONE; i++) r.access.done[i].empty = false;
+    agent_relay_closed(&r, a, 1);
+    CHECK(!KEPT("f", "{\"ts\":990}", true) && !to_empty(&r, NULL));
+}
+#undef KEPT
 
 static void test_confirms_orders(void)
 {
@@ -1049,6 +1137,7 @@ int main(void)
     test_confirms_group();
     test_confirms_orders();
     test_public_relay();
+    test_kept_orders();
     test_sealed_link();
     test_relay();
     test_open();

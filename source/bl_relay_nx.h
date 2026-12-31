@@ -44,7 +44,9 @@ void bl_relay_close(void);
 // away ends the session (`bl_relay_connected` turns false).
 uint32_t bl_relay_publish(const char *sub, const void *payload, size_t len, bool retained);
 // The next order for this module: `*got` false when none waits. The pointers
-// of `out` stay valid until the next call.
+// of `out` stay valid until the next call. `retained`: it waited at the broker
+// while the app was closed; its `ts` says since when (docs/relay.md). An order
+// is handed once: keep what you need of it.
 typedef struct {
     uint8_t     buf[1 + BL_RELAY_SUB_MAX + BL_RELAY_ORDER_MAX];
     const char *sub;
