@@ -110,6 +110,20 @@ static void test_kinds(void)
     CHECK(!strcmp(sync_reason_name(SyncReason_AlarmNeeded), "alarm_needed"));
 }
 
+static void test_time_request_answer(void)
+{
+    SyncIntent in;
+    CHECK(sync_apply_parse("time_request_answer", "0123abcd:30", 11, &in) == SyncReason_None);
+    CHECK(in.kind == SyncIntent_BonusTime && in.minutes == 30 && !strcmp(in.profile, "0123abcd"));
+    CHECK(sync_apply_parse("time_request_answer", "0123abcd:0", 10, &in) == SyncReason_None && in.minutes == 0);
+    CHECK(sync_apply_parse("time_request_answer", "0123abcd:4", 10, &in) == SyncReason_OutOfRange);
+    CHECK(sync_apply_parse("time_request_answer", "0123abcd:181", 12, &in) == SyncReason_OutOfRange);
+    CHECK(sync_apply_parse("time_request_answer", "0123ABCD:30", 11, &in) == SyncReason_Invalid);
+    CHECK(sync_apply_parse("time_request_answer", "123:30", 6, &in) == SyncReason_Invalid);
+    CHECK(sync_apply_parse("time_request_answer", "30", 2, &in) == SyncReason_Invalid);
+    CHECK(sync_intent_is_one_shot(SyncIntent_BonusTime));
+}
+
 int main(void)
 {
     test_interval();
@@ -117,5 +131,6 @@ int main(void)
     test_week_budget();
     test_group();
     test_kinds();
+    test_time_request_answer();
     return CHECK_DONE("apply: break orders assertions passed");
 }

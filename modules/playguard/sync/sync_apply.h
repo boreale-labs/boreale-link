@@ -101,6 +101,8 @@ typedef enum {
     SyncReason_AlarmNeeded,          // the console only warns when the time is up: with its alarm off, nothing would say so
     SyncReason_NoGroup,              // an order for the group, and this console is linked to none
     SyncReason_NoCommonLimit,        // the group's extra time needs a common limit
+    SyncReason_RequestsOff,          // an answer to a time request, "Time requests" being off
+    SyncReason_NoRequest,            // no time request waiting with this id
 } SyncReason;
 
 // Bytes of `payload` (not NUL-terminated) for `entity`. On success *out is

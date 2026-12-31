@@ -121,6 +121,8 @@ static void on_kv(void *vctx, const char *key, const char *value)
         else if (!strcmp(value, "off")) c->policy = SyncPolicy_Off;
     } else if (!strcmp(key, "remote_timer_writes")) {
         if (bl_parse_bool(value, &b)) c->remote_timer_writes = b;
+    } else if (!strcmp(key, "time_requests")) {
+        if (bl_parse_bool(value, &b)) c->time_requests = b;
     } else if (!strcmp(key, "publish_report")) {
         if (bl_parse_bool(value, &b)) c->publish_report = b;
     } else if (!strcmp(key, "publish_activity")) {
@@ -179,6 +181,7 @@ size_t sync_conf_write(const SyncConf *c, char *out, size_t cap)
         "schema=%d\n"
         "policy=%s\n"
         "remote_timer_writes=%d\n"
+        "time_requests=%d\n"
         "publish_report=%d\n"
         "publish_activity=%d\n"
         "publish_games=%d\n"
@@ -192,7 +195,7 @@ size_t sync_conf_write(const SyncConf *c, char *out, size_t cap)
         "order_ttl_min=%u\n"
         "log_level=%d\n"
         "%s%s%s",
-        SYNC_CONF_SCHEMA, sync_policy_name(c->policy), c->remote_timer_writes,
+        SYNC_CONF_SCHEMA, sync_policy_name(c->policy), c->remote_timer_writes, c->time_requests,
         c->publish_report, c->publish_activity, c->publish_games, c->publish_icons, c->publish_console, c->publish_network,
         c->publish_hardware, c->publish_serial, c->ha_discovery, (unsigned)c->poll_s, (unsigned)c->order_ttl_min, c->log_level,
         c->legacy_prefix[0] ? "legacy_prefix=" : "", c->legacy_prefix, c->legacy_prefix[0] ? "\n" : "");

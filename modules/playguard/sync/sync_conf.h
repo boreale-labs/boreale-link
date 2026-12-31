@@ -82,6 +82,10 @@ typedef struct {
     char       console_name[SYNC_NAME_MAX];
     SyncPolicy policy;
     bool       remote_timer_writes;     // orders may change the play timer (unlocking with the stored PIN); on by default
+    // "Time requests" (sync_ask.h): the child may ask for more time and the
+    // parent's answer is applied without a confirmation on the console. Off by
+    // default; PlayGuard turns it on behind the PIN.
+    bool       time_requests;
     // What is published beside the parental controls (always): each on by
     // default, the serial number too (published only with publish_hardware).
     // Off: its values are null, its documents cleared, its entities removed

@@ -176,7 +176,7 @@ size_t sync_discovery_build(const SyncDiscovery *d, char *out, size_t cap)
             // event_type()), and what the console did on its own (sync_watch.c).
             static const char *const types[] = { "command_applied", "command_rejected", "command_waiting",
                                                  "play_started",    "play_stopped",     "time_warning",
-                                                 "play_blocked" };
+                                                 "play_blocked",    "time_requested" };
             for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); t++) bl_json_str(&j, types[t]);
             bl_json_arr_end(&j);
         } else if (e->value_template) {

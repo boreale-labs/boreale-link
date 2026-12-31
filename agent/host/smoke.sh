@@ -116,6 +116,35 @@ mosquitto_pub -p "$PORT" -t "$BASE/playguard/limit_mon/set" -m 90
 check "an order for PlayGuard is carried out" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_applied\",\"entity\":\"limit_mon\",\"payload\":\"90\""
 check "its next state tells the new limit" "$WORK/topics" "^$BASE/playguard/state 0 .*\"mon\":90"
 
+# The child asks for more time (sync_ask.h): refused until the parent turns
+# "Time requests" on, then published, answered once and granted without
+# anything to confirm, under "ask" too.
+say "pg open 1.4.0"
+say "pg foreground 0"
+say "pg ask 30"
+sleep 1
+say "pg request"
+check "Time requests off: nothing is made" "$WORK/agent.out" '^OK request status=0 minutes=0 granted=0 refused=1 '
+printf 'schema=1\npolicy=ask\ntime_requests=1\n' > "$SD/config/playguard/sync.conf"
+say "pg reload"
+sleep 2
+say "pg ask 30"
+check "the request is published, retained" "$WORK/topics" "^$BASE/playguard/time_request [01] \{\"schema\":1,.*\"minutes\":30,\"status\":\"pending\""
+check "and told with the order that grants it" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"time_requested\".*\"payload\":\"[0-9a-f]{8}:30\""
+ASK_ID=$(grep -Eo "^$BASE/playguard/time_request [01] .*" "$WORK/topics" | grep -Eo '"id":"[0-9a-f]{8}"' | tail -n 1 | cut -d'"' -f4)
+say "pg close"
+mosquitto_pub -p "$PORT" -r -q 1 -t "$BASE/playguard/time_request_answer/set" -m "$ASK_ID:20"
+check "the parent's answer is applied, no confirmation" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_applied\",\"entity\":\"time_request_answer\""
+check "the request is granted" "$WORK/topics" "^$BASE/playguard/time_request [01] .*\"status\":\"granted\",\"granted_min\":20"
+check "it is kept on the SD card" "$SD/config/playguard/nand/sysmmc/sync/time_request.txt" '^status=granted$'
+mosquitto_pub -p "$PORT" -r -q 1 -t "$BASE/playguard/time_request_answer/set" -m "$ASK_ID:20"
+check "only once" "$WORK/topics" "^$BASE/playguard/event 0 .*\"event_type\":\"command_rejected\",\"entity\":\"time_request_answer\".*\"reason\":\"no_request\""
+printf 'schema=1\npolicy=auto\ntime_requests=1\n' > "$SD/config/playguard/sync.conf"
+say "pg open 1.4.0"
+say "pg reload"
+say "pg close"
+sleep 2
+
 # PlayGuard left open behind the HOME menu keeps its session and takes no order:
 # the agent carries out the new ones, and those it had handed out.
 say "pg open 1.4.0"

@@ -45,6 +45,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `modules/playguard/sync/sync_people.{h,c}` | Who plays on the linked consoles: which account of one is the same person as which of another (`people.json`, `schema` 1, written by PlayGuard), published on `<base>/playguard/people` and taken from a linked console when newer. Host-tested (`tests/people`). See [Who plays on the linked consoles](#who-plays-on-the-linked-consoles). |
 | `modules/playguard/sync/sync_time.{h,c}` | The play-time settings linked consoles keep the same (the limit of each day, the weekly limit, the breaks, the bedtime): what a console tells in its card under `time`, with a revision; the last change is taken by all, the asker's at the link, the stricter of each on two changes made at once; the record `sync/time_state.json`. Pure, host-tested (`tests/time`). See [The play-time settings of a group](#the-play-time-settings-of-a-group). |
 | `modules/playguard/sync/sync_common.{h,c}` | The play time a group shares in a day: what the day's limit, the same on every linked console, leaves this console (the others' play time, the offline buffer of a console away, a console alone), handed to the local rules as today's ceiling; the document on `<base>/playguard/common` and in `sync/common.json`, the agent's record `sync/common_state.txt`. See [The time the group shares](#the-time-the-group-shares). |
+| `modules/playguard/sync/sync_ask.{h,c}` | The child's request for more time and the parent's answer: its states, why it cannot be made, expiry, `nand/<system>/sync/time_request.txt` (`schema` 1) and the retained document. Pure, host-tested (`tests/ask`, `tests/engine`). See [Time requests](#time-requests). |
 | `modules/playguard/sync/sync_owners.{h,c}` | `nand/<system>/homebrew_owners.json` (`schema` 1, a newer one read as absent), PlayGuard's file of which account plays each homebrew, read by the agent to add their time to that account's (`util/playlog.h`, `playlog_owner_days`: never a launch in which the console opened an account). Never written. Pure, host-tested (`tests/owners`). |
 | `modules/playguard/` | PlayGuard's module of the agent, and the C service layer PlayGuard's app shares with it: `core/` (parental controls, play time and log, recovery marker), `sync/` (the remote link's documents, orders and discovery), `util/` (the play log). Not part of the library: only an app that carries PlayGuard's module builds it. |
 
@@ -915,6 +916,67 @@ is left alone and never written over) and keeps the keys this version does not
 know. An account's nickname is not in it: it is in the `names` of its console
 (`sync/peers/<console>/names.json`).
 
+## Time requests
+
+A child asks for more time from PlayGuard's child view; the parent answers
+from anywhere on the broker. **Prerequisite:** the parent first turns *Time
+requests* on in PlayGuard, behind the PIN (`time_requests=1` in `sync.conf`,
+off by default). Without it nothing is published, the button says why, and an
+answer is refused (`requests_off`).
+
+The request asks, it grants nothing, so it needs no PIN. The console publishes
+it, retained, on `<base>/playguard/time_request`:
+
+```json
+{"schema":1,"source":"agent","id":"1a2b3c4d","ts":1798000000,"expires_ts":1798001800,"minutes":30,"status":"pending","granted_min":0}
+```
+
+`status` is `pending`, `granted`, `declined` or `expired`. The console also
+sends the event `time_requested` once (not retained); its `payload` is
+`<id>:<minutes>`, the order that grants the time asked.
+
+**The answer** is the order `<base>/playguard/time_request_answer/set`, plain
+text or the stamped envelope: `<id>:<minutes>` (5 to 180) grants, `<id>:0`
+declines. It is answered on `<base>/playguard/event` like every order, and it
+is a one-shot: a retained one older than the order delay is `expired`.
+
+- A grant is extra time, applied **without a confirmation on the console**,
+  under `ask` too, once, and only for the waiting request. The other checks
+  stay: `policy_off`, `timer_writes_disabled`, `read_only`, no limit today,
+  console locked. On a linked console it is the group's extra time, as
+  `add_bonus_time`.
+- A public broker without TLS keeps its rule: the grant is confirmed on the
+  console.
+- `no_request`: no request waits with this id. `expired`: that one expired.
+  `busy`: an answer is already being carried out.
+- A grant the console refused leaves the request pending.
+- An ordinary extra time order that is applied, or time given on the console,
+  grants the waiting request too.
+
+**Limits.** One request at a time. It expires unanswered after 30 minutes, at
+the change of day, and when the setting is turned off. After a refusal or an
+expiry, 5 minutes pass before another. It outlives the app and a restart
+(`sync/time_request.txt`; a newer schema is left alone and no request is made).
+The console cannot know that a phone received it: the screen says *sent*.
+
+**Why the button cannot serve** (`SyncAskBlock`, `sync_ask_block_name`), the
+first that applies: `requests_off`, `newer`, `link_off`, `policy_off`,
+`timer_writes_disabled`, `read_only`, `no_limit_today`, `pending`, `cooldown`,
+`clock_unknown`, `invalid`.
+
+**Hosts.** The agent keeps the request while it runs. It hands PlayGuard a
+grant like any order while PlayGuard is in front; an order whose entity is
+`time_request_answer` (`sync_engine_order_approved()`) is carried out without
+asking unless `AgentOrder.confirm` is set. PlayGuard talks to it after `Hello`:
+`AgentCmd_AskTime` (22, `AgentAskTime`: the minutes, and whether today has a
+limit), `AgentCmd_GiveTime` (23, minutes given on the console) and
+`AgentCmd_GetTimeRequest` (24, `AgentTimeRequest`; `serial` moves once an
+`AskTime` was carried out, `refused` says why it made nothing). An agent from
+before answers `AGENT_RC_UNKNOWN_CMD`; no protocol goes up. Without an agent,
+PlayGuard's own engine takes a `SyncAsk` (`sync_engine_set_ask()`), reads and
+writes the file, and calls `sync_engine_ask()`, `sync_engine_time_given()` and
+`SyncHost.today`.
+
 ## The update check made for all
 
 `sd:/config/boreale/updates.conf` (`bl_updates`) keeps the newest release
@@ -1176,7 +1238,7 @@ shared broker settings; `tests/app` the registry's files; `tests/cache` the
 shared cache of icons and names; `tests/prefs` the shared look;
 `tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/cards` the cards on a Switch 2 (when one is due, its words, a newer file); `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
 the shared bell's files; `tests/relay` the relay's module and topic rules and its
-queue of orders; `tests/agent` the agent's two services, who may relay and the grants and requests files; `tests/agent` the agent's two services, who may relay and the grants and requests files; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
+queue of orders; `tests/ask` the child's time request; `tests/agent` the agent's two services, who may relay and the grants and requests files; `tests/agent` the agent's two services, who may relay and the grants and requests files; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
 broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `tests/people` who plays (the schema rule, unknown keys kept, the changes, which of two tables wins); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto, shares a quota between them (a console lost, the broker gone, unlinking), passes who plays from one to the other and has one take the other's history. CI runs them under gcc and
 clang, and builds every source for the Switch in devkitPro's image.
 

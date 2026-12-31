@@ -43,6 +43,8 @@ extern "C" {
 #define AGENT_SIZE_SYNC_INTENT  68
 #define AGENT_SIZE_SYNC_STATUS  264
 #define AGENT_SIZE_SYNC_RECORDS 34
+#define AGENT_SIZE_ASK_TIME     4
+#define AGENT_SIZE_TIME_REQUEST 32
 // The version fields of AgentHello, AgentHelloReply and AgentStatus: frozen
 // at 24 (they are how two protocols find out they differ), so a full build
 // ("1.10.0-dev.12345+abcdef0", 24 characters) is cut to 23 there. The whole
@@ -105,7 +107,34 @@ typedef enum {
     // is public and without TLS). An agent from before answers
     // AGENT_RC_UNKNOWN_CMD. Forgotten as ConfirmsGroup is.
     AgentCmd_ConfirmsOrders  = 21,
+    // The child's time request (sync_ask.h), which the agent keeps and
+    // publishes. After Hello. An agent from before answers
+    // AGENT_RC_UNKNOWN_CMD: PlayGuard then offers to update it.
+    AgentCmd_AskTime         = 22,  // in AgentAskTime: the child asks; taken at the loop's next turn (GetTimeRequest's `serial` moves)
+    AgentCmd_GiveTime        = 23,  // in u16: minutes of extra time given on the console itself (a waiting request is granted)
+    AgentCmd_GetTimeRequest  = 24,  // out AgentTimeRequest
 } AgentCmd;
+
+typedef struct {
+    uint16_t minutes;
+    uint8_t  limited_today;   // today has a limit (PlayGuard reads the console while in front)
+    uint8_t  pad;
+} AgentAskTime;
+
+// The request as the agent has it, for the child view. Without a request,
+// `status` is 0 (SyncAsk_None).
+typedef struct {
+    uint64_t ts;            // made, POSIX seconds
+    uint16_t minutes;       // asked
+    uint16_t granted_min;
+    uint8_t  status;        // SyncAskStatus
+    uint8_t  enabled;       // "Time requests" is on
+    uint8_t  block;         // SyncAskBlock: why none can be made now (today taken as limited)
+    uint8_t  refused;       // SyncAskBlock of the last AskTime, 0 when it made the request
+    char     id[9];
+    uint8_t  pad[3];
+    uint32_t serial;        // AskTime commands carried out since the agent started
+} AgentTimeRequest;
 
 // Frozen across protocols, as is its reply: any PlayGuard must be able to
 // say hello to any agent and learn its protocol. The agent reads `protocol`
@@ -176,6 +205,8 @@ AGENT_SIZE_CHECK(AgentRecords, AGENT_SIZE_RECORDS);
 AGENT_SIZE_CHECK(SyncIntent, AGENT_SIZE_SYNC_INTENT);
 AGENT_SIZE_CHECK(SyncStatus, AGENT_SIZE_SYNC_STATUS);
 AGENT_SIZE_CHECK(SyncRecords, AGENT_SIZE_SYNC_RECORDS);
+AGENT_SIZE_CHECK(AgentAskTime, AGENT_SIZE_ASK_TIME);
+AGENT_SIZE_CHECK(AgentTimeRequest, AGENT_SIZE_TIME_REQUEST);
 #undef AGENT_SIZE_CHECK
 
 #ifdef __cplusplus
