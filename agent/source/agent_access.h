@@ -48,6 +48,9 @@ typedef struct {
     AgentTopic topics[AGENT_TOPICS];
     bool       topics_dirty;
     bool       topics_newer;
+    BlActivities activity;         // when each app last spoke (bl_grants.h)
+    bool         activity_dirty;   // to write
+    bool         activity_newer;   // the file is a newer agent's: not written over
 } AgentAccess;
 
 // Boréale's own apps that relay.

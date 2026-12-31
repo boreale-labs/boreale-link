@@ -169,6 +169,9 @@ check "a name kept for Boréale is refused, with its reason" "$WORK/agent.out" '
 say 'relay publish asktime state retained {"schema":1}'
 check "its document is relayed" "$WORK/topics" "^$BASE/asktime/state [01] \{\"schema\":1\}"
 check "its retained document is kept track of" "$SD/config/boreale/relay-topics.txt" '^topic=asktime/state$'
+check "its activity is dated" "$SD/config/boreale/relay-activity.json" '"module":"asktime","last":[0-9]+'
+check "its opening is in the journal" "$SD/config/boreale/agent.log" 'relay app=asktime opened: version 0\.5\.0, identity hbl, protocol 1'
+check "a refusal too" "$SD/config/boreale/agent.log" 'relay app=asktime refused: pending'
 printf '{"schema":1,"apps":{%s,"asktime":{"allowed":false}}}' "$ALLOWED" > "$GRANTS"
 for _ in $(seq 1 30); do grep -q 'topic=asktime' "$SD/config/boreale/relay-topics.txt" || break; sleep 0.5; done
 left=$(mosquitto_sub -p "$PORT" -t "$BASE/asktime/#" -W 2 -v 2>/dev/null || true)
@@ -178,6 +181,7 @@ check "its session is over" "$WORK/agent.out" '^ERR publish refused'
 say "relay close asktime"
 say "relay app asktime 0.5.0 hbl"
 check "and it is told why" "$WORK/agent.out" '^ERR open asktime refused \(rc 0x0, reason 7\)'
+check "the refusal is on record" "$SD/config/boreale/relay-activity.json" '"module":"asktime","last":[0-9]+,"refused":[0-9]+'
 
 : > "$WORK/topics.mark"
 say "crash"

@@ -206,3 +206,134 @@ bool bl_requests_prune(BlRequests *r, const BlGrants *g)
     r->count = kept;
     return went;
 }
+
+// Keeps the member whose key is token `i`, as it was written.
+static void keep_member(const char *text, const BlJTok *t, int n, int i, char *extra, size_t cap, size_t *len)
+{
+    if (*len + 2 >= cap) return;
+    const size_t sep = *len ? 1 : 0;
+    const size_t got = bl_jread_member(text, t, n, i, extra + *len + sep, cap - *len - sep);
+    if (got) {
+        if (sep) extra[*len] = ',';
+        *len += sep + got;
+    }
+    extra[*len] = '\0';
+}
+
+static void read_activity(const char *text, const BlJTok *t, int n, int obj, BlActivity *a)
+{
+    size_t extra = 0;
+    for (int i = obj + 1, k = 0; k < t[obj].size; k++) {
+        const BlJTok *v = &t[i + 1];
+        if (bl_jread_eq(text, &t[i], "module")) str_of(text, v, a->module, sizeof(a->module));
+        else if (bl_jread_eq(text, &t[i], "last")) a->has_last = bl_jread_int(text, v, &a->last);
+        else if (bl_jread_eq(text, &t[i], "refused")) a->has_refused = bl_jread_int(text, v, &a->refused);
+        else keep_member(text, t, n, i, a->extra, sizeof(a->extra), &extra);
+        i = bl_jread_skip(t, n, i + 1);
+    }
+}
+
+BlGrantsRead bl_activities_parse(BlActivities *a, const char *text, size_t len, BlJTok *t, int cap)
+{
+    memset(a, 0, sizeof(*a));
+    int n = 0;
+    const BlGrantsRead read = open_document(text, len, t, cap, BL_ACTIVITY_SCHEMA, &n);
+    if (read != BlGrantsRead_Ok) return read;
+    const int list = member(text, t, n, 0, "apps");
+    if (list < 0 || t[list].type != BlJ_Arr) return BlGrantsRead_Bad;
+    size_t extra = 0;
+    for (int i = 1, k = 0; k < t[0].size; k++) {
+        if (bl_jread_eq(text, &t[i], "since")) { if (!bl_jread_int(text, &t[i + 1], &a->since)) a->since = 0; }
+        else if (!bl_jread_eq(text, &t[i], "schema") && !bl_jread_eq(text, &t[i], "apps"))
+            keep_member(text, t, n, i, a->extra, sizeof(a->extra), &extra);
+        i = bl_jread_skip(t, n, i + 1);
+    }
+    for (int i = list + 1, k = 0; k < t[list].size && a->count < BL_ACTIVITY_MAX; k++) {
+        BlActivity *one = &a->items[a->count];
+        memset(one, 0, sizeof(*one));
+        if (t[i].type == BlJ_Obj) read_activity(text, t, n, i, one);
+        if (bl_app_module_valid(one->module) && !bl_activities_find(a, one->module)) a->count++;
+        else memset(one, 0, sizeof(*one));
+        i = bl_jread_skip(t, n, i);
+    }
+    bl_activities_saved(a);
+    return BlGrantsRead_Ok;
+}
+
+size_t bl_activities_write(const BlActivities *a, char *out, size_t cap)
+{
+    BlJson j;
+    bl_json_init(&j, out, cap);
+    bl_json_obj(&j);
+    bl_json_kint(&j, "schema", BL_ACTIVITY_SCHEMA);
+    if (a->since) bl_json_kint(&j, "since", a->since);
+    bl_json_key(&j, "apps");
+    bl_json_arr(&j);
+    for (size_t i = 0; i < a->count; i++) {
+        const BlActivity *q = &a->items[i];
+        bl_json_obj(&j);
+        bl_json_kstr(&j, "module", q->module);
+        if (q->has_last) bl_json_kint(&j, "last", q->last);
+        if (q->has_refused) bl_json_kint(&j, "refused", q->refused);
+        if (q->extra[0]) bl_json_members(&j, q->extra);
+        bl_json_obj_end(&j);
+    }
+    bl_json_arr_end(&j);
+    if (a->extra[0]) bl_json_members(&j, a->extra);
+    bl_json_obj_end(&j);
+    return bl_json_end(&j);
+}
+
+// The place of `module`, BL_ACTIVITY_MAX when it is not on record.
+static size_t activity_at(const BlActivities *a, const char *module)
+{
+    for (size_t i = 0; i < a->count; i++)
+        if (!strcmp(a->items[i].module, module)) return i;
+    return BL_ACTIVITY_MAX;
+}
+
+const BlActivity *bl_activities_find(const BlActivities *a, const char *module)
+{
+    const size_t at = activity_at(a, module);
+    return at < BL_ACTIVITY_MAX ? &a->items[at] : NULL;
+}
+
+static int64_t heard(const BlActivity *a) { return a->last > a->refused ? a->last : a->refused; }
+
+bool bl_activities_note(BlActivities *a, const char *module, bool refused, int64_t now, int64_t gap)
+{
+    size_t at = activity_at(a, module);
+    if (at == BL_ACTIVITY_MAX) {
+        at = a->count;
+        if (at == BL_ACTIVITY_MAX) {
+            at = 0;
+            for (size_t i = 1; i < a->count; i++)
+                if (heard(&a->items[i]) < heard(&a->items[at])) at = i;
+        } else {
+            a->count++;
+        }
+        memset(&a->items[at], 0, sizeof(a->items[at]));
+        snprintf(a->items[at].module, sizeof(a->items[at].module), "%s", module);
+    }
+    BlActivity *q = &a->items[at];
+    int64_t *when = refused ? &q->refused : &q->last;
+    bool *has = refused ? &q->has_refused : &q->has_last;
+    const int64_t saved = refused ? q->saved_refused : q->saved_last;
+    const bool saved_has = refused ? q->saved_has_refused : q->saved_has_last;
+    if (now > 0) *when = now;
+    *has = true;
+    if (!saved_has) return true;
+    // A clock set back counts as time passed, or the file would stay ahead.
+    return now > 0 && (now >= saved + gap || now < saved);
+}
+
+void bl_activities_saved(BlActivities *a)
+{
+    for (size_t i = 0; i < a->count; i++) {
+        BlActivity *q = &a->items[i];
+        q->saved_last = q->last;
+        q->saved_refused = q->refused;
+        q->saved_has_last = q->has_last;
+        q->saved_has_refused = q->has_refused;
+    }
+}

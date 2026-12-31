@@ -56,6 +56,11 @@ typedef struct {
     const char *module, *version, *name;   // name: "" none
 } Asking;
 
+static int64_t now_of(const AgentRelay *r)
+{
+    return r->host && r->host->time ? r->host->time(r->host->ctx) : 0;
+}
+
 static AgentRegistry registry_of(const AgentRelay *r, const char *module)
 {
     return r->host && r->host->registry ? r->host->registry(r->host->ctx, module) : AgentRegistry_Absent;
@@ -70,8 +75,43 @@ static void note_request(AgentRelay *r, const Asking *who, const char *identity,
     snprintf(q.version, sizeof(q.version), "%s", who->version);
     snprintf(q.identity, sizeof(q.identity), "%s", identity);
     if (program_id) bl_identity_program(program_id, q.program_id);
-    const int64_t now = r->host && r->host->time ? r->host->time(r->host->ctx) : 0;
+    const int64_t now = now_of(r);
     if (bl_requests_note(&r->access.requests, &q, now)) r->access.requests_dirty = true;
+}
+
+static void note_activity(AgentRelay *r, const char *module, bool refused, int64_t gap)
+{
+    if (bl_activities_note(&r->access.activity, module, refused, now_of(r), gap)) r->access.activity_dirty = true;
+}
+
+// Queued for the journal, which the caller's lock does not let it write here.
+// Past the room, the newest is not said.
+static AgentRelayEvent *add_event(AgentRelay *r, AgentRelayEventKind kind, const char *module)
+{
+    if (r->n_events == AGENT_RELAY_EVENTS) return NULL;
+    AgentRelayEvent *e = &r->events[r->n_events++];
+    memset(e, 0, sizeof(*e));
+    e->kind = (uint8_t)kind;
+    if (bl_app_module_valid(module)) snprintf(e->module, sizeof(e->module), "%s", module);
+    return e;
+}
+
+static void session_over(AgentRelay *r, const AgentRelaySession *s, AgentRelayEventKind kind, BlRelayReason why)
+{
+    AgentRelayEvent *e = add_event(r, kind, s->module);
+    if (!e) return;
+    e->reason = (uint16_t)why;
+    e->published = s->published;
+    e->orders = s->taken;
+}
+
+static void refused(AgentRelay *r, const char *module, BlRelayReason why)
+{
+    AgentRelayEvent *e = add_event(r, AgentRelayEvent_Refused, module);
+    if (e) e->reason = (uint16_t)why;
+    // On record only for an app the parent knows: any name can be asked.
+    if (bl_app_module_valid(module) && (bl_grants_find(&r->access.grants, module) || agent_access_ours(module)))
+        note_activity(r, module, true, AGENT_ACTIVITY_GAP_S);
 }
 
 // Takes a free place for the homebrew: Ok and `*slot`, or why not.
@@ -124,6 +164,17 @@ bool agent_relay_asks(uint32_t cmd, const AgentCall *c, char module[BL_APP_MODUL
     return bl_app_module_valid(module);
 }
 
+static void opened(AgentRelay *r, const AgentRelaySession *s)
+{
+    AgentRelayEvent *e = add_event(r, AgentRelayEvent_Opened, s->module);
+    if (e) {
+        e->protocol = s->protocol;
+        snprintf(e->version, sizeof(e->version), "%s", s->version);
+        snprintf(e->identity, sizeof(e->identity), "%s", s->identity);
+    }
+    note_activity(r, s->module, false, AGENT_ACTIVITY_GAP_S);
+}
+
 static uint32_t hello(AgentRelay *r, int *slot, AgentCall *c)
 {
     if (!c->out || c->out_cap < sizeof(BlRelayHelloReply)) return AGENT_RC_BAD_INPUT;
@@ -142,10 +193,14 @@ static uint32_t hello(AgentRelay *r, int *slot, AgentCall *c)
         in.module[sizeof(in.module) - 1] = '\0';
         in.version[sizeof(in.version) - 1] = '\0';
         const Asking who = {in.module, in.version, ""};
-        if (take_session(r, slot, c, &who) == BlRelayReason_Ok) {
+        const BlRelayReason why = take_session(r, slot, c, &who);
+        if (why == BlRelayReason_Ok) {
             r->sessions[*slot].protocol = (uint16_t)protocol;
             r->sessions[*slot].features = BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED;
             reply.accepted = 1;
+            opened(r, &r->sessions[*slot]);
+        } else {
+            refused(r, who.module, why);
         }
     }
     memcpy(c->out, &reply, sizeof(reply));
@@ -194,6 +249,9 @@ static uint32_t open_session(AgentRelay *r, int *slot, AgentCall *c)
         reply.protocol = protocol;
         if (!s->may_orders) reply.features &= ~BL_RELAY_FEATURE_ORDERS;
         if (!s->may_publish) reply.features &= ~(BL_RELAY_FEATURE_PUBLISH | BL_RELAY_FEATURE_RETAINED);
+        opened(r, s);
+    } else {
+        refused(r, who.module, why);
     }
     reply.reason = (uint16_t)why;
     const size_t out = c->buf_out_cap < sizeof(reply) ? c->buf_out_cap : sizeof(reply);
@@ -235,6 +293,7 @@ static uint32_t publish(AgentRelay *r, AgentRelaySession *s, const AgentCall *c)
     snprintf(slot->sub, sizeof(slot->sub), "%s", sub);
     memcpy(slot->payload, payload, n);
     slot->len = n;
+    s->published++;
     return 0;
 }
 
@@ -254,6 +313,7 @@ static uint32_t pop_order(AgentRelaySession *s, AgentCall *c)
         memcpy(b + 1, o.sub, sub_len + 1);
         memcpy(b + 1 + sub_len + 1, o.payload, o.len);
         n = (uint32_t)(1 + sub_len + 1 + o.len);
+        s->taken++;
     }
     memcpy(c->out, &n, sizeof(n));
     c->out_len = sizeof(n);
@@ -410,6 +470,7 @@ uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall 
     }
     AgentRelaySession *s = session_at(r, *slot, c->session);
     if (!s) return AGENT_RC_NO_SESSION;
+    if (cmd != BlRelayCmd_Close) note_activity(r, s->module, false, AGENT_ACTIVITY_GAP_S);
     switch (cmd) {
     case BlRelayCmd_Publish:  return publish(r, s, c);
     case BlRelayCmd_PopOrder: return pop_order(s, c);
@@ -422,7 +483,10 @@ uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall 
 
 void agent_relay_closed(AgentRelay *r, int slot, uint32_t owner)
 {
-    if (!session_at(r, slot, owner)) return;
+    const AgentRelaySession *s = session_at(r, slot, owner);
+    if (!s) return;
+    note_activity(r, s->module, false, AGENT_ACTIVITY_CLOSE_GAP_S);
+    session_over(r, s, AgentRelayEvent_Closed, BlRelayReason_Ok);
     memset(&r->sessions[slot], 0, sizeof(r->sessions[slot]));
 }
 
@@ -443,6 +507,7 @@ void agent_relay_apply(AgentRelay *r)
         } else if (why != BlRelayReason_Pending || s->by_grant) {
             // Pending alone ends only what a decision had admitted: one of ours
             // whose registry did not read this time stays.
+            session_over(r, s, AgentRelayEvent_Ended, why);
             memset(s, 0, sizeof(*s));
         }
     }
@@ -526,4 +591,91 @@ bool agent_relay_deliver(AgentRelay *r, const char *rel_topic, const void *paylo
     if (!bl_relay_split(rel_topic, module, sizeof(module), &sub)) return false;
     AgentRelaySession *s = find_module(r, module);
     return s && s->may_orders && bl_relay_queue_push(&s->orders, sub, payload, len, retained);
+}
+
+// ---- the journal's lines ----
+
+static const char *reason_word(uint16_t why)
+{
+    switch ((BlRelayReason)why) {
+    case BlRelayReason_AppTooOld:       return "app-too-old";
+    case BlRelayReason_AgentTooOld:     return "agent-too-old";
+    case BlRelayReason_NameInvalid:     return "name-invalid";
+    case BlRelayReason_NameReserved:    return "name-reserved";
+    case BlRelayReason_Pending:         return "pending";
+    case BlRelayReason_Revoked:         return "revoked";
+    case BlRelayReason_OtherProgram:    return "other-program";
+    case BlRelayReason_AlreadyOpen:     return "already-open";
+    case BlRelayReason_NoRoom:          return "no-room";
+    case BlRelayReason_Off:             return "off";
+    default:                           return "refused";
+    }
+}
+
+// A version as a homebrew says it, with nothing that could fake a line.
+static void clean_version(const char *in, char *out, size_t cap)
+{
+    size_t n = 0;
+    for (; in[n] && n + 1 < cap; n++) {
+        const char ch = in[n];
+        const bool ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                        ch == '.' || ch == '-' || ch == '+' || ch == '_';
+        out[n] = ok ? ch : '?';
+    }
+    out[n] = '\0';
+}
+
+// Whether this was said less than a minute ago; else it is kept as said.
+static bool said_lately(AgentRelay *r, const AgentRelayEvent *e, uint64_t now_ms)
+{
+    AgentRelaySaid *at = &r->said[0];
+    for (int i = 0; i < AGENT_RELAY_SAID; i++) {
+        AgentRelaySaid *x = &r->said[i];
+        if (x->at && x->kind == e->kind && x->reason == e->reason && !strcmp(x->module, e->module) &&
+            now_ms < x->at + AGENT_RELAY_REPEAT_MS)
+            return true;
+        if (x->at < at->at) at = x;
+    }
+    at->kind = e->kind;
+    at->reason = e->reason;
+    snprintf(at->module, sizeof(at->module), "%s", e->module);
+    at->at = now_ms ? now_ms : 1;
+    return false;
+}
+
+bool agent_relay_take_line(AgentRelay *r, uint64_t now_ms, char line[AGENT_RELAY_LINE_MAX])
+{
+    while (r->n_events) {
+        const AgentRelayEvent e = r->events[0];
+        memmove(&r->events[0], &r->events[1], --r->n_events * sizeof(r->events[0]));
+        if (now_ms >= r->minute_at + 60000) {
+            r->minute_at = now_ms;
+            r->minute_lines = 0;
+        }
+        if (r->minute_lines >= AGENT_RELAY_LINES_PER_MIN || said_lately(r, &e, now_ms)) continue;
+        r->minute_lines++;
+        char name[BL_APP_MODULE_MAX + 8], version[AGENT_VERSION_MAX];
+        if (e.module[0]) snprintf(name, sizeof(name), "app=%s", e.module);
+        else snprintf(name, sizeof(name), "an app");
+        clean_version(e.version, version, sizeof(version));
+        switch ((AgentRelayEventKind)e.kind) {
+        case AgentRelayEvent_Opened:
+            snprintf(line, AGENT_RELAY_LINE_MAX, "%s opened: version %s, identity %s, protocol %u", name,
+                     version[0] ? version : "?", e.identity, (unsigned)e.protocol);
+            break;
+        case AgentRelayEvent_Refused:
+            snprintf(line, AGENT_RELAY_LINE_MAX, "%s refused: %s", name, reason_word(e.reason));
+            break;
+        case AgentRelayEvent_Closed:
+            snprintf(line, AGENT_RELAY_LINE_MAX, "%s closed: %u published, %u order(s)", name, (unsigned)e.published,
+                     (unsigned)e.orders);
+            break;
+        default:
+            snprintf(line, AGENT_RELAY_LINE_MAX, "%s ended: %s, %u published, %u order(s)", name, reason_word(e.reason),
+                     (unsigned)e.published, (unsigned)e.orders);
+            break;
+        }
+        return true;
+    }
+    return false;
 }

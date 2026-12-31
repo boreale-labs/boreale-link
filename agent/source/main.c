@@ -1860,6 +1860,7 @@ static void host_relay(void *ctx, const char *rel, const void *payload, size_t l
 #define GRANTS_PATH   "sdmc:/" BL_GRANTS_FILE
 #define REQUESTS_PATH "sdmc:/" BL_REQUESTS_FILE
 #define TOPICS_PATH   "sdmc:/" AGENT_TOPICS_FILE
+#define ACTIVITY_PATH "sdmc:/" BL_ACTIVITY_FILE
 #define ACCESS_CHECK_MS 2000ULL
 
 // One reader at a time (the IPC thread on Hello and Open, the main loop):
@@ -2010,12 +2011,18 @@ static void relay_access_load(void)
             bl_requests_parse(&g_relay.access.requests, g_access_text, n, g_access_toks, BL_GRANTS_TOKENS) == BlGrantsRead_Newer;
     n = read_file(TOPICS_PATH, g_access_text, AGENT_TOPICS_TEXT);
     agent_access_topics_parse(&g_relay.access, g_access_text, n);
+    n = read_file(ACTIVITY_PATH, g_access_text, BL_GRANTS_TEXT);
+    const BlGrantsRead how = n ? bl_activities_parse(&g_relay.access.activity, g_access_text, n, g_access_toks, BL_GRANTS_TOKENS)
+                               : BlGrantsRead_Bad;
+    g_relay.access.activity_newer = how == BlGrantsRead_Newer;
+    // Written even with nothing in it: the screen tells by the file that activity is recorded.
+    g_relay.access.activity_dirty = how == BlGrantsRead_Bad;
     relay_grants_load(true);
     ALOG(BL_LOG_DEBUG, "relay", "%u request(s) waiting, %u decision(s)", (unsigned)g_relay.access.requests.count,
          (unsigned)g_relay.access.grants.count);
 }
 
-// Writes what the relay changed of its two files. A write that failed is
+// Writes what the relay changed of its files. A write that failed is
 // tried again at the next turn.
 static void relay_access_save(void)
 {
@@ -2042,6 +2049,38 @@ static void relay_access_save(void)
         g_relay.access.topics_dirty = true;
         mutexUnlock(&g_lock);
     }
+    mutexLock(&g_lock);
+    n = 0;
+    BlActivities *activity = &g_relay.access.activity;
+    if (!activity->since && g_relay_now > 0) {
+        activity->since = g_relay_now;
+        g_relay.access.activity_dirty = true;
+    }
+    if (g_relay.access.activity_dirty && !g_relay.access.activity_newer) {
+        n = bl_activities_write(activity, out, BL_GRANTS_TEXT);
+        bl_activities_saved(activity);
+    }
+    g_relay.access.activity_dirty = false;
+    mutexUnlock(&g_lock);
+    if (n && !write_file(ACTIVITY_PATH, out, n)) {
+        mutexLock(&g_lock);
+        g_relay.access.activity_dirty = true;
+        mutexUnlock(&g_lock);
+    }
+}
+
+// The lines about the apps, written here: the core queues them under g_lock,
+// which the journal takes.
+static void relay_journal(void)
+{
+    for (;;) {
+        char line[AGENT_RELAY_LINE_MAX];
+        mutexLock(&g_lock);
+        const bool got = agent_relay_take_line(&g_relay, bl_now_ms(), line);
+        mutexUnlock(&g_lock);
+        if (!got) return;
+        ALOG(BL_LOG_INFO, "relay", "%s", line);
+    }
 }
 
 // A revoked app's retained documents, emptied a few per turn.
@@ -2055,7 +2094,7 @@ static void relay_clear_revoked(void)
         mutexUnlock(&g_lock);
         if (!got || !bl_relay_topic(module, sub, topic, sizeof(topic))) break;
         if (sync_engine_publish_relay(&g_engine, topic, "", 0, true) != 0) break;
-        ALOG(BL_LOG_INFO, "relay", "%.60s emptied: the app was revoked", topic);
+        ALOG(BL_LOG_INFO, "relay", "app=%s emptied: %.60s, the app was revoked", module, topic);
         mutexLock(&g_lock);
         agent_access_cleared(&g_relay.access, module, sub);
         mutexUnlock(&g_lock);
@@ -5017,6 +5056,8 @@ static void relay_pump(void)
         checked_at = bl_now_ms();
         relay_access_check();
     }
+    relay_clock();   // what the apps do between two turns is dated with it
+    relay_journal();
     // Before anything goes out: a retained document is on the card before it
     // is on the broker.
     relay_access_save();
@@ -5051,7 +5092,8 @@ static void relay_pump(void)
                          agent_relay_take_publish(&g_relay, bl_now_ms(), topic, sizeof(topic), g_doc, sizeof(g_doc), &len, &retained);
         mutexUnlock(&g_lock);
         if (!got) break;
-        ALOG(BL_LOG_DEBUG, "relay", "publish for %.60s: %u B%s", topic, (unsigned)len, retained ? ", retained" : "");
+        ALOG(BL_LOG_DEBUG, "relay", "app=%.*s publish: %.60s, %u B%s", (int)strcspn(topic, "/"), topic, topic, (unsigned)len,
+             retained ? ", retained" : "");
         if (sync_engine_publish_relay(&g_engine, topic, g_doc, len, retained) == 0 || sync_engine_online(&g_engine)) continue;
         // The connection was lost on it: it goes out once back.
         mutexLock(&g_lock);
@@ -5395,6 +5437,8 @@ int agent_run(void)
     // Asked to exit (kaiHEN's Stop): offline, and the journal on the card.
     agent_cards_set(false);
     engine_stop();
+    relay_journal();
+    relay_access_save();
     orders_done_save();
     ALOG(BL_LOG_INFO, "agent", "stopped: asked to exit");
     if (s_sd_mounted) log_flush(bl_now_ms() + LOG_FLUSH_MS);

@@ -772,6 +772,120 @@ static void test_grants_file(void)
     CHECK(acc.topics_newer && !acc.topics[0].module[0]);
 }
 
+static bool line_is(AgentRelay *r, uint64_t now_ms, const char *want)
+{
+    char line[AGENT_RELAY_LINE_MAX] = "";
+    if (!agent_relay_take_line(r, now_ms, line)) return false;
+    if (strcmp(line, want)) printf("line: %s\n", line);
+    return !strcmp(line, want);
+}
+
+// What an app did is dated, and said in the journal under its name.
+static void test_activity(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    r.host = &FAKE_HOST;   // its clock says 1000
+    s_registry = AgentRegistry_Absent;
+    char line[AGENT_RELAY_LINE_MAX];
+    int a = -1;
+
+    // Waiting for a decision: said, but any name can ask, so not put on record.
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Pending);
+    CHECK(line_is(&r, 5000, "app=asktime refused: pending"));
+    CHECK(!r.access.activity.count && !r.access.activity_dirty);
+    // Asked again within the minute: nothing new to say.
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Pending);
+    CHECK(!agent_relay_take_line(&r, 6000, line));
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Pending);
+    CHECK(line_is(&r, 65000, "app=asktime refused: pending"));
+    // A name that is none is not repeated.
+    CHECK(open_as(&r, &a, "x\ny", "hbl", 1) == BlRelayReason_NameInvalid);
+    CHECK(line_is(&r, 65000, "an app refused: name-invalid"));
+
+    allow(&r, "asktime", "hbl", true, true);
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Ok);
+    CHECK(line_is(&r, 70000, "app=asktime opened: version 1.0.0, identity hbl, protocol 1"));
+    const BlActivity *q = bl_activities_find(&r.access.activity, "asktime");
+    CHECK(q && q->has_last && q->last == 1000 && !q->has_refused && r.access.activity_dirty);
+
+    static char text[BL_GRANTS_TEXT];
+    size_t n = bl_activities_write(&r.access.activity, text, sizeof(text));
+    CHECK(n && strstr(text, "\"apps\":[{\"module\":\"asktime\",\"last\":1000}]"));
+    bl_activities_saved(&r.access.activity);
+    r.access.activity_dirty = false;
+    // What it does next does not write the card within the hour.
+    CHECK(call_as(&r, &a, BlRelayCmd_Publish, 1, "state", true) == 0 && !r.access.activity_dirty);
+    CHECK(call_as(&r, &a, BlRelayCmd_Close, 1, "x", false) == 0 && !r.access.activity_dirty);
+    CHECK(line_is(&r, 71000, "app=asktime closed: 1 published, 0 order(s)"));
+
+    // Revoked: the refusal is on record, beside what it did before.
+    r.access.grants.items[0].allowed = false;
+    a = -1;
+    CHECK(open_as(&r, &a, "asktime", "hbl", 2) == BlRelayReason_Revoked && r.access.activity_dirty);
+    CHECK(line_is(&r, 72000, "app=asktime refused: revoked"));
+    n = bl_activities_write(&r.access.activity, text, sizeof(text));
+    CHECK(n && strstr(text, "\"last\":1000,\"refused\":1000"));
+    CHECK(!strstr(text, "Ask"));   // nothing the app says of itself
+
+    // Ended by the agent.
+    r.access.grants.items[0].allowed = true;
+    a = -1;
+    CHECK(open_as(&r, &a, "asktime", "hbl", 3) == BlRelayReason_Ok);
+    CHECK(agent_relay_take_line(&r, 140000, line));
+    r.access.grants.items[0].allowed = false;
+    agent_relay_apply(&r);
+    CHECK(line_is(&r, 141000, "app=asktime ended: revoked, 0 published, 0 order(s)"));
+
+    // However many names ask, a minute holds no more than its lines.
+    int said = 0;
+    for (int i = 0; i < 2 * AGENT_RELAY_LINES_PER_MIN; i++) {
+        char module[BL_APP_MODULE_MAX];
+        snprintf(module, sizeof(module), "flood%d", i);
+        int f = -1;
+        open_as(&r, &f, module, "hbl", 9);
+        while (agent_relay_take_line(&r, 300000, line)) said++;
+    }
+    CHECK(said == AGENT_RELAY_LINES_PER_MIN);
+}
+
+static void test_activity_file(void)
+{
+    static BlActivities a;
+    static BlJTok toks[BL_GRANTS_TOKENS];
+    static char out[BL_GRANTS_TEXT];
+    static const char TEXT[] = "{\"schema\":1,\"since\":500,\"note\":\"n\",\"apps\":["
+                               "{\"module\":\"asktime\",\"last\":1000,\"why\":\"x\"},{\"module\":\"Bad Name\"},"
+                               "{\"module\":\"other\",\"refused\":0}]}";
+    CHECK(bl_activities_parse(&a, TEXT, sizeof(TEXT) - 1, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Ok && a.count == 2);
+    CHECK(a.since == 500 && bl_activities_find(&a, "asktime")->last == 1000 && !bl_activities_find(&a, "asktime")->has_refused);
+    CHECK(bl_activities_find(&a, "other")->has_refused && !bl_activities_find(&a, "other")->has_last);
+    // What a later agent added is written back.
+    CHECK(bl_activities_write(&a, out, sizeof(out)) && strstr(out, "\"why\":\"x\"") && strstr(out, "\"note\":\"n\""));
+    CHECK(!bl_activities_note(&a, "asktime", false, 1100, 3600) && a.items[0].last == 1100);
+    CHECK(bl_activities_note(&a, "asktime", false, 4600, 3600));
+    CHECK(bl_activities_note(&a, "asktime", false, 10, 3600));   // the clock set back
+    CHECK(!bl_activities_note(&a, "asktime", false, 0, 3600) && a.items[0].last == 10);   // no clock: what was known stays
+
+    static const char NEWER[] = "{\"schema\":2,\"apps\":[]}";
+    CHECK(bl_activities_parse(&a, NEWER, sizeof(NEWER) - 1, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Newer && !a.count);
+    CHECK(bl_activities_parse(&a, TEXT, 30, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Bad && !a.count);
+
+    // Full: the one quiet longest makes room, and the whole fits its bound.
+    for (int i = 0; i <= BL_ACTIVITY_MAX; i++) {
+        char module[BL_APP_MODULE_MAX];
+        memset(module, 'a', sizeof(module));
+        snprintf(module + sizeof(module) - 4, 4, "%02d", i);
+        CHECK(bl_activities_note(&a, module, false, 1800000000 + i, 3600));
+        bl_activities_note(&a, module, true, 1800000000 + i, 3600);
+    }
+    CHECK(a.count == BL_ACTIVITY_MAX && a.items[0].last == 1800000000 + BL_ACTIVITY_MAX);
+    CHECK(bl_activities_write(&a, out, sizeof(out)) > 0);
+    const size_t n = strlen(out);
+    static BlActivities back;
+    CHECK(bl_activities_parse(&back, out, n, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Ok && back.count == BL_ACTIVITY_MAX);
+}
+
 int main(void)
 {
     test_utc_offset();
@@ -792,5 +906,7 @@ int main(void)
     test_access();
     test_access_ours();
     test_grants_file();
+    test_activity();
+    test_activity_file();
     return CHECK_DONE("agent: ok");
 }

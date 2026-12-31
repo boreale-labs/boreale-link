@@ -973,6 +973,43 @@ refused). Publishing without the right answers `AGENT_RC_DENIED`; a session
 without `orders` receives none. `BlRelayOpenReply.features` says which of the
 two it has. `Shutdown` is refused on the session of another author's app.
 
+**Activity.** The agent alone writes `relay-activity.json` (`schema` 1,
+`bl_activities_*` in `bl_grants.h`):
+
+```json
+{"schema":1,"since":1798000000,"apps":[{"module":"asktime","last":1798000100,"refused":1798000200}]}
+```
+
+`last` is when the app last spoke to the agent in a session it was allowed to
+open (open, publish, order, close), `refused` when it was last refused, in
+epoch seconds as in `relay-requests.json`. A member left out never happened; 0
+happened with the clock unknown. A screen reads it so: no file, an agent that
+records nothing; an app with a decision and no `last`, no activity since
+`since`; no decision and no entry, an app never seen (one waiting is in the
+requests). Refusals are recorded for apps with a decision and for Boréale's
+own only, so that asking under made-up names writes nothing. 20 apps at most,
+the one quiet longest making room. To spare the card the file is written when
+something happens for the first time, then when its date is an hour old, or a
+minute old as a session ends: a date may trail by that much while the app
+runs. Nothing an app sends is in it.
+
+**Journal.** At Info, module `relay`, one line per event, the app named by its
+module, which a screen looks for as `app=<module> `:
+
+```
+app=asktime opened: version 0.5.0, identity hbl, protocol 1
+app=asktime refused: pending
+app=asktime closed: 3 published, 1 order(s)
+app=asktime ended: revoked, 3 published, 1 order(s)
+app=asktime emptied: asktime/state, the app was revoked
+```
+
+The refusals are `app-too-old`, `agent-too-old`, `name-reserved`, `pending`,
+`revoked`, `other-program`, `already-open`, `no-room` and `off`; a name that is
+not one gives `an app refused: name-invalid`. The same line is said once a
+minute, 20 lines a minute at most for all apps. A version is cut to the
+characters of one; no name, topic payload or password is said.
+
 **What an identity is worth.** The kernel writes the process id beside `Open`;
 the agent asks `pm:info` what it is: `hbl` for any `.nro` (they all run as the
 homebrew loader, so none can be told from another), else the title's or
