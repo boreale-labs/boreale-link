@@ -81,6 +81,8 @@ static void on_kv(void *ctx, const char *key, const char *value)
         str_field(c->username, sizeof(c->username), value);
     } else if (!strcmp(key, "password")) {
         str_field(c->password, sizeof(c->password), value);
+    } else if (!strcmp(key, "password_box")) {
+        str_field(c->password_box, sizeof(c->password_box), value);
     } else if (!strcmp(key, "allow_anonymous")) {
         if (bl_parse_bool(value, &b)) c->allow_anonymous = b;
     } else if (!strcmp(key, "console_id")) {
@@ -100,6 +102,66 @@ void bl_link_conf_parse(BlLinkConf *c, const char *text, size_t len)
 {
     bl_kv_file_init(&c->file, c->kept, sizeof(c->kept));   // a copied BlLinkConf: its own buffer
     bl_kv_read(&c->file, text, len, on_kv, c);
+    // A password typed by hand beside a box is the newer one.
+    if (c->password[0]) c->password_box[0] = '\0';
+    c->opened[0] = '\0';
+}
+
+// The box is still the password's: never unlocked and nothing typed, or
+// unlocked and unchanged.
+static bool keeps_box(const BlLinkConf *c)
+{
+    return c->password_box[0] && !strcmp(c->password, c->opened);
+}
+
+BlLinkPassword bl_link_conf_password(const BlLinkConf *c)
+{
+    if (keeps_box(c)) return c->opened[0] ? BlLinkPassword_Sealed : BlLinkPassword_Locked;
+    return c->password[0] ? BlLinkPassword_Clear : BlLinkPassword_None;
+}
+
+static void wipe(void *p, size_t n)
+{
+    volatile char *b = (volatile char *)p;
+    while (n--) *b++ = 0;
+}
+
+BlLinkPassword bl_link_conf_unlock(BlLinkConf *c, const BlLinkKey *key)
+{
+    char clear[BL_LINK_PASS_MAX] = "";
+    if (keeps_box(c) && !c->opened[0] && key && key->open &&
+        key->open(key->ctx, c->password_box, clear, sizeof(clear)) && clear[0] && memchr(clear, '\0', sizeof(clear))) {
+        copy(c->password, sizeof(c->password), clear);
+        copy(c->opened, sizeof(c->opened), clear);
+    }
+    wipe(clear, sizeof(clear));
+    return bl_link_conf_password(c);
+}
+
+bool bl_link_conf_set_password(BlLinkConf *c, const char *password)
+{
+    if (strlen(password) >= sizeof(c->password)) return false;
+    copy(c->password, sizeof(c->password), password);
+    c->password_box[0] = '\0';
+    c->opened[0] = '\0';
+    return true;
+}
+
+bool bl_link_conf_seal(BlLinkConf *c, const BlLinkKey *key)
+{
+    if (!bl_link_conf_may_write(c)) return false;
+    if (bl_link_conf_password(c) == BlLinkPassword_Sealed) return true;
+    if (!c->password[0] || !key || !key->seal || !key->open) return false;
+    char box[BL_LINK_BOX_MAX] = "", back[BL_LINK_PASS_MAX] = "";
+    const bool ok = key->seal(key->ctx, c->password, box, sizeof(box)) && !strncmp(box, "v1:", 3) &&
+                    memchr(box, '\0', sizeof(box)) && !strpbrk(box, "\r\n") &&
+                    key->open(key->ctx, box, back, sizeof(back)) && !strcmp(back, c->password);
+    if (ok) {
+        copy(c->password_box, sizeof(c->password_box), box);
+        copy(c->opened, sizeof(c->opened), c->password);
+    }
+    wipe(back, sizeof(back));
+    return ok;
 }
 
 bool bl_link_conf_may_write(const BlLinkConf *c)
@@ -109,11 +171,13 @@ bool bl_link_conf_may_write(const BlLinkConf *c)
 
 size_t bl_link_conf_write(const BlLinkConf *c, char *out, size_t cap)
 {
+    const bool sealed = keeps_box(c);
     const int n = snprintf(out, cap,
         "# Boréale: the MQTT broker every homebrew of the console shares. Written\n"
         "# by the homebrew whose screen sets it (PlayGuard's Remote access); it can\n"
-        "# also be edited by hand. Keep this file private: it holds the broker's\n"
-        "# password.\n"
+        "# also be edited by hand. Keep this file private. A password typed after\n"
+        "# password= replaces the sealed one of password_box=, which only this\n"
+        "# console opens.\n"
         "schema=%u\n"
         "enabled=%d\n"
         "host=%s\n"
@@ -123,13 +187,16 @@ size_t bl_link_conf_write(const BlLinkConf *c, char *out, size_t cap)
         "mqtt_version=%s\n"
         "username=%s\n"
         "password=%s\n"
+        "%s%s%s"
         "allow_anonymous=%d\n"
         "console_id=%s\n"
         "console_name=%s\n"
         "topic_prefix=%s\n"
         "discovery_prefix=%s\n",
-        (unsigned)BL_LINK_CONF_SCHEMA, c->enabled, c->host, (unsigned)c->port, c->tls, c->ca_file,
-        bl_link_mqtt_name(c->mqtt_version), c->username, c->password, c->allow_anonymous, c->console_id,
+        sealed ? 2u : 1u, c->enabled, c->host, (unsigned)c->port, c->tls, c->ca_file,
+        bl_link_mqtt_name(c->mqtt_version), c->username, sealed ? "" : c->password,
+        sealed ? "password_box=" : "", sealed ? c->password_box : "", sealed ? "\n" : "",
+        c->allow_anonymous, c->console_id,
         c->console_name, c->topic_prefix, c->discovery_prefix);
     if (n < 0 || (size_t)n >= cap) return 0;
     BlKvFile kept = c->file;

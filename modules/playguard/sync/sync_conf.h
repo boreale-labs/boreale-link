@@ -72,6 +72,7 @@ typedef struct {
     SyncMqttVersion mqtt_version;
     char       username[SYNC_USER_MAX];
     char       password[SYNC_PASS_MAX];
+    bool       password_locked;                 // link.conf's is sealed and could not be opened
     bool       allow_anonymous;         // connect without a user name
     char       console_id[SYNC_ID_LEN + 1];
     // The id link.conf held before console_id was made from the NAND
