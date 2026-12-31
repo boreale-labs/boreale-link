@@ -106,6 +106,37 @@ Being a `bl_kv` file with a `schema`, a homebrew of another version keeps
 the keys it does not know when it writes it, and never writes over a file
 of a newer schema.
 
+**The sealed password.** `password_box=` holds the password sealed for this
+console (`v1:…`, the format of boreale-kit's `util/secret_box` under the
+shared id, with `device_key_of(BOREALE_KEY)`), and the file is then `schema`
+2 with an empty `password=`. A copy of the card, a zip or a report holds no
+password. **It is not a full protection:** a homebrew written for it derives
+the same key and opens the box.
+
+| In the file | `bl_link_conf_password()` | What happens |
+|---|---|---|
+| `password=` | `Clear` | Read as ever; the file stays `schema` 1 until an app seals it |
+| `password_box=`, opened | `Sealed` | `bl_link_conf_unlock()` puts it in `password` |
+| `password_box=`, not opened | `Locked` | Another console's card, a damaged box, no key, a Switch 2: the person types it again; a rewrite keeps the box, so the card still works back home |
+| both | `Clear` | The typed one wins, and the box goes |
+
+A program that does not know `password_box` reads no password and, the file
+being `schema` 2, cannot write one back. So **the agent never writes
+`link.conf`**, and an app seals (`bl_link_conf_seal()`, which opens the box
+again and compares before taking it) only when all of this holds:
+
+- the console is not a Switch 2 (the key was never tried there);
+- every homebrew of `apps/` whose `.nro` is there says `reads_sealed`
+  ([the registry](#the-registry-of-the-homebrews-installed));
+- no agent is installed, or the running one answers `AgentCmd_SealedLink`
+  (20) with 1. An installed agent that is not running cannot answer: nothing
+  is sealed then.
+
+A program that offers to install an older agent over a sealed file writes the
+password back in clear first (`bl_link_conf_set_password()`), or the older
+agent has none. A program that reads `link.conf` without unlocking it (another
+author's) gets no password.
+
 **The console's id.** `console_id` is what the first homebrew drew at random.
 A fresh SD card or a wiped `config/` lost it and the console came back to Home
 Assistant as a second device, so the agent no longer takes it as is
@@ -157,6 +188,11 @@ that day, set since, is kept. A file of a newer schema is left alone, and
 the bedtime is then not turned off at all.
 
 ## The registry of the homebrews installed
+
+`link_sealed=<version>` (`BlApp.reads_sealed`) is how a homebrew says it reads
+a sealed password of `link.conf`: it counts only while it names the file's own
+`version`, so an older version installed over it, which keeps the line, does
+not inherit it.
 
 Each Boréale homebrew writes `sd:/config/boreale/apps/<module>.conf`
 (`bl_app`) when it starts, `<module>` being its topics' level

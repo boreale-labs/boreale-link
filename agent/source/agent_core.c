@@ -112,7 +112,7 @@ uint32_t agent_dispatch(AgentShared *s, uint32_t cmd, AgentCall *c)
     c->buf_out_len = 0;
     // Everything but Hello needs PlayGuard's session first.
     if (cmd != AgentCmd_Hello && cmd != AgentCmd_GetStatus && cmd != AgentCmd_GetLog && cmd != AgentCmd_GetVersion &&
-        !s->app_session)
+        cmd != AgentCmd_SealedLink && !s->app_session)
         return AGENT_RC_NO_SESSION;
     switch (cmd) {
     case AgentCmd_Hello: {
@@ -189,6 +189,13 @@ uint32_t agent_dispatch(AgentShared *s, uint32_t cmd, AgentCall *c)
     case AgentCmd_SyncNow:
         s->want_sync_now = true;
         return 0;
+    case AgentCmd_SealedLink: {
+        const uint32_t reads = s->sealed_link ? 1 : 0;
+        if (!c->out || c->out_cap < sizeof(reads)) return AGENT_RC_BAD_INPUT;
+        memcpy(c->out, &reads, sizeof(reads));
+        c->out_len = sizeof(reads);
+        return 0;
+    }
     case AgentCmd_GetStatus: {
         if (!c->buf_out || c->buf_out_cap < sizeof(AgentStatus)) return AGENT_RC_BAD_INPUT;
         AgentStatus st = s->status;

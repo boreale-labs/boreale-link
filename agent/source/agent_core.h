@@ -34,6 +34,7 @@ typedef struct {
     // Written by the main loop.
     char        version[AGENT_VERSION_MAX];
     char        console_id[SYNC_ID_LEN + 1];
+    bool        sealed_link;   // link.conf's sealed password can be opened here
     AgentStatus status;
     AgentRecords records;
     char        log[AGENT_LOG_LINES][AGENT_LOG_LINE];

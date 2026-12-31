@@ -230,6 +230,7 @@ const char *sync_conf_problem(const SyncConf *c)
 {
     if (!c->host[0]) return "no broker host";
     if (!sync_conf_id_valid(c->console_id)) return "no console id";
+    if (c->password_locked && !c->password[0]) return "the broker password was sealed for another console or cannot be opened: type it again";
     if (!c->username[0] && !c->allow_anonymous) return "no user name (anonymous brokers must be allowed explicitly)";
     // Line breaks would end up in the file: the next read would split them.
     const char *fields[] = { c->host, c->username, c->password, c->console_name, c->ca_file };
@@ -272,6 +273,7 @@ void sync_conf_from_link(SyncConf *c, const BlLinkConf *l)
     c->mqtt_version = (SyncMqttVersion)l->mqtt_version;
     copy(c->username, sizeof(c->username), l->username);
     copy(c->password, sizeof(c->password), l->password);
+    c->password_locked = l->password_box[0] && !l->password[0] && !l->opened[0];   // BlLinkPassword_Locked
     c->allow_anonymous = l->allow_anonymous;
     copy(c->console_id, sizeof(c->console_id), l->console_id);
     copy(c->console_name, sizeof(c->console_name), l->console_name);

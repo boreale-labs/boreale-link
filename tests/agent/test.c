@@ -192,6 +192,23 @@ static void test_confirms_group(void)
     CHECK(!s.app_confirms_group);
 }
 
+static void test_sealed_link(void)
+{
+    static AgentShared s;
+    agent_shared_init(&s, "1.0.0");
+    AgentCall c;
+    uint32_t reads = 7;
+    // No session needed; 0 until the console's key was had.
+    memset(&c, 0, sizeof(c));
+    c.out = &reads;
+    c.out_cap = sizeof(reads);
+    CHECK(call(&s, AgentCmd_SealedLink, &c) == 0 && c.out_len == sizeof(reads) && reads == 0);
+    s.sealed_link = true;
+    CHECK(call(&s, AgentCmd_SealedLink, &c) == 0 && reads == 1);
+    c.out_cap = 2;
+    CHECK(call(&s, AgentCmd_SealedLink, &c) == AGENT_RC_BAD_INPUT);
+}
+
 static void test_relay(void)
 {
     static AgentRelay r;
@@ -439,6 +456,7 @@ int main(void)
     test_pushed_documents();
     test_background();
     test_confirms_group();
+    test_sealed_link();
     test_relay();
     test_leaving_ends();
     test_holds();

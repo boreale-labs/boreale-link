@@ -130,12 +130,36 @@ static void test_unlocks(void)
     CHECK(a.publish && !bl_app_unlocks(&a));                // a newer schema: as if absent
 }
 
+static void test_reads_sealed(void)
+{
+    BlApp a;
+    char out[1024];
+    // Said by the version that writes the file.
+    bl_app_defaults(&a);
+    const char old[] = "name=PlayGuard\nversion=1.4.0\nnro=switch/a.nro\n";
+    bl_app_parse(&a, old, strlen(old));
+    CHECK(!a.reads_sealed);
+    strcpy(a.version, "1.5.0");
+    a.reads_sealed = true;
+    CHECK(bl_app_write(&a, out, sizeof(out)) > 0 && strstr(out, "link_sealed=1.5.0\n"));
+    bl_app_defaults(&a);
+    bl_app_parse(&a, out, strlen(out));
+    CHECK(a.reads_sealed && bl_app_may_write(&a));
+    // An older version writes over it: the line stays, and no longer counts.
+    const char downgraded[] = "name=PlayGuard\nversion=1.4.0\nlink_sealed=1.5.0\n";
+    bl_app_defaults(&a);
+    bl_app_parse(&a, downgraded, strlen(downgraded));
+    CHECK(!a.reads_sealed);
+    CHECK(bl_app_write(&a, out, sizeof(out)) > 0 && !strstr(out, "link_sealed"));
+}
+
 int main(void)
 {
     test_names();
     test_round_trip();
     test_bad_values();
     test_newer_schema();
+    test_reads_sealed();
     test_unlocks();
     return CHECK_DONE("app: all tests passed");
 }

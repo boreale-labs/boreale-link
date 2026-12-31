@@ -5,9 +5,16 @@
 // A bl_kv file with a `schema`: the keys a version does not know are kept
 // and written back, a file of a newer schema is read but never written over.
 //
+// The password may be sealed for this console (`password_box=`, `schema` 2,
+// util/secret_box's "v1:…" of boreale-kit): a copy of the card, a zip or a
+// report then holds no password. It is not a protection against a homebrew
+// written for it: any program of the console can derive the same key.
+// A file with a plain password stays `schema` 1 and is read as ever.
+//
 //     BlLinkConf c;
 //     bl_link_conf_defaults(&c);
 //     if (read_file(BL_LINK_CONF_FILE, text, &len)) bl_link_conf_parse(&c, text, len);
+//     bl_link_conf_unlock(&c, &key);   // `password` from the box, if any
 //     …
 //     if (bl_link_conf_may_write(&c) && (n = bl_link_conf_write(&c, out, sizeof(out)))) save(out, n);
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
@@ -29,11 +36,13 @@ extern "C" {
 #define BL_LINK_CONF_FILE   BL_LINK_CONF_DIR "/link.conf"
 #define BL_LINK_CONF_CA     BL_LINK_CONF_DIR "/ca.pem"
 
-#define BL_LINK_CONF_SCHEMA 1
+// 2: the password is sealed. A file is written with 1 unless it holds a box.
+#define BL_LINK_CONF_SCHEMA 2
 
 #define BL_LINK_HOST_MAX    254
 #define BL_LINK_USER_MAX    65
 #define BL_LINK_PASS_MAX    129
+#define BL_LINK_BOX_MAX     256    // the sealed password: "v1:" and the base64
 #define BL_LINK_PATH_MAX    128
 #define BL_LINK_ID_LEN      8      // the console id: 8 lower-case hex digits
 #define BL_LINK_NAME_MAX    33
@@ -55,7 +64,9 @@ typedef struct {
     char       ca_file[BL_LINK_PATH_MAX];       // PEM, for a broker with a private certificate authority
     BlLinkMqtt mqtt_version;
     char       username[BL_LINK_USER_MAX];
-    char       password[BL_LINK_PASS_MAX];
+    char       password[BL_LINK_PASS_MAX];      // "" with a box not unlocked
+    char       password_box[BL_LINK_BOX_MAX];   // the sealed password, "" none
+    char       opened[BL_LINK_PASS_MAX];        // what the box holds, once unlocked
     bool       allow_anonymous;                 // connect without a user name
     char       console_id[BL_LINK_ID_LEN + 1];  // random, made once; "" not yet
     char       console_name[BL_LINK_NAME_MAX];  // "" the console's own
@@ -77,6 +88,41 @@ bool bl_link_conf_may_write(const BlLinkConf *c);
 // The file's content, the keys kept after its own; the length written, 0
 // when `cap` is too small.
 size_t bl_link_conf_write(const BlLinkConf *c, char *out, size_t cap);
+
+// What a program seals and opens the password with: the console's key. The
+// apps give boreale-kit's secret_box::seal_shared / open_shared, the agent
+// sealed_box_open with device_key_of(BOREALE_KEY). NULL for what it cannot do.
+typedef struct {
+    bool (*seal)(void *ctx, const char *clear, char *box, size_t cap);
+    bool (*open)(void *ctx, const char *box, char *clear, size_t cap);
+    void *ctx;
+} BlLinkKey;
+
+typedef enum {
+    BlLinkPassword_None = 0,   // no password
+    BlLinkPassword_Clear,      // plain in the file (or typed, not yet written)
+    BlLinkPassword_Sealed,     // unlocked from its box
+    BlLinkPassword_Locked,     // a box this program cannot open: another console's card,
+                               // a damaged one, no key. The person types it again
+} BlLinkPassword;
+
+BlLinkPassword bl_link_conf_password(const BlLinkConf *c);
+// Opens the box into `password`; the state afterwards.
+BlLinkPassword bl_link_conf_unlock(BlLinkConf *c, const BlLinkKey *key);
+// The person's new password, "" none: the box goes. False when too long.
+bool bl_link_conf_set_password(BlLinkConf *c, const char *password);
+// Seals a plain password, the box opened again and compared before it is
+// taken: true when the file, written now, holds no plain password. False,
+// nothing changed, without a password or a key, or for a file not to be
+// written over.
+//
+// A program that does not know `password_box` reads no password at all, so
+// only an app seals, and only when (none of this is checked here):
+//   - the console is not a Switch 2 (the key was never tried there);
+//   - every homebrew of apps/ whose .nro is there says bl_app.reads_sealed;
+//   - no agent is installed, or the running one answers AgentCmd_SealedLink.
+// The agent never writes link.conf.
+bool bl_link_conf_seal(BlLinkConf *c, const BlLinkKey *key);
 
 // 8 lower-case hex digits.
 bool bl_link_id_valid(const char *id);

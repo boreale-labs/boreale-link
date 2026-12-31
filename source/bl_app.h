@@ -54,6 +54,8 @@ typedef struct {
     char     icon[BL_APP_PATH_MAX];        // a JPEG under the SD card's root, "" the .nro's own
     char     repo[BL_APP_REPO_MAX];        // where its releases are: "boreale-labs/PlayGuard"
     bool     publish;                      // the homebrew's setting: the agent may publish its module (absent: no)
+    bool     reads_sealed;                 // this version reads link.conf's sealed password (bl_link_conf_seal)
+    char     sealed_by[BL_APP_VERSION_MAX];   // the file's `link_sealed`: the version that said so
     bool     read;                         // the file had at least one line read
     BlKvFile file;                         // its schema, what it skipped, the lines kept
     char     kept[BL_APP_KEPT_MAX];
