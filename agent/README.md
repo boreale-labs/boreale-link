@@ -24,7 +24,8 @@ boreale-kit's `tests/sysmodule_flow/`).
 ## What it does
 
 - Connects to the broker set in `sd:/config/boreale/link.conf` (the same
-  settings as PlayGuard, same session engine: `modules/playguard/sync/sync_engine.c` on
+  settings as PlayGuard, its password plain or sealed for the console, never
+  written back; same session engine: `modules/playguard/sync/sync_engine.c` on
   boreale-link's `bl_session.c`),
   as the client `bl-<id>-link`, with `offline` as its last will. `<id>` is
   this system's: on an emuMMC it differs from the sysMMC's, so the two are

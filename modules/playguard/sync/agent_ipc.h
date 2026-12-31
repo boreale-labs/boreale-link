@@ -94,6 +94,11 @@ typedef enum {
     // this, such an order is never handed over. An agent from before answers
     // AGENT_RC_UNKNOWN_CMD. Forgotten at each Hello and at the session's end.
     AgentCmd_ConfirmsGroup   = 19,
+    // out u32: 1 when this agent reads a sealed password in link.conf
+    // (bl_link_conf_seal), no session needed. 0 on a Switch 2 and without the
+    // console's key; an agent from before answers AGENT_RC_UNKNOWN_CMD: an app
+    // seals on a 1 only.
+    AgentCmd_SealedLink      = 20,
 } AgentCmd;
 
 // Frozen across protocols, as is its reply: any PlayGuard must be able to

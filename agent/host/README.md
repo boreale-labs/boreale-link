@@ -21,6 +21,7 @@ and pure code; `agent/KIT_REF` names the commit).
 ```sh
 make -C agent/host                      # -> agent/host/out/boreale-link-host
 agent/host/smoke.sh                     # needs mosquitto and mosquitto-clients
+agent/host/smoke-link.sh                # link.conf's password, plain and sealed, against a Mosquitto that asks for it (needs python3)
 agent/host/smoke-outbox.py              # waiting backups sent to a made-up Lantern server, the link off (Python only)
 agent/host/smoke-group.sh               # two agents linked as a group: the same play-time settings, the day's limit shared, orders; one takes the other's play time
 agent/host/out/boreale-link-host <dir> [<commands>]

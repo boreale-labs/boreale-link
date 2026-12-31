@@ -40,6 +40,7 @@
 
 #include "agent_core.h"
 #include "agent_outbox.h"
+#include "sealed_box.h"
 #include "agent_host.h"
 #include "agent_relay.h"
 #include "bl_agent_conf.h"
@@ -639,6 +640,38 @@ static void apply_console_id(void)
     }
 }
 
+// link.conf's sealed password, opened with the console's key the apps sealed it
+// with. Never on a Switch 2 yet: spl was never tried in a kaiHEN plugin, and no
+// app seals there; a box from another console is typed again.
+static bool link_key(AgentOutboxEnv *env, uint8_t key[16])
+{
+#ifdef __SWITCH2__
+    (void)env;
+    (void)key;
+    return false;
+#else
+    memset(env, 0, sizeof(*env));
+    agent_outbox_platform(env);
+    return env->console_key(key);
+#endif
+}
+
+static bool link_open(void *ctx, const char *box, char *clear, size_t cap)
+{
+    (void)ctx;
+    AgentOutboxEnv env;
+    uint8_t key[16], room[SEALED_BOX_ROOM(BL_LINK_BOX_MAX)];
+    if (!link_key(&env, key)) return false;
+    const long n = sealed_box_open(env.crypto, SEALED_SHARED_ID, key, box, strlen(box), room, sizeof(room));
+    const bool ok = n > 0 && (size_t)n < cap;
+    if (ok) memcpy(clear, room, (size_t)n + 1);
+    memset(room, 0, sizeof(room));
+    memset(key, 0, sizeof(key));
+    return ok;
+}
+
+static const char *const PASSWORD_STATES[] = { "none", "in clear", "sealed", "sealed, not opened" };
+
 static void load_conf(void)
 {
     sync_conf_defaults(&g_conf);
@@ -649,6 +682,10 @@ static void load_conf(void)
     bl_link_conf_defaults(&g_link);
     if (l > 0) {
         bl_link_conf_parse(&g_link, g_text, l);
+        static const BlLinkKey key = { .open = link_open };
+        const BlLinkPassword password = bl_link_conf_unlock(&g_link, &key);
+        ALOG(password == BlLinkPassword_Locked ? BL_LOG_WARN : BL_LOG_DEBUG, "conf", "link.conf broker secret: %s",
+             PASSWORD_STATES[password]);
         sync_conf_from_link(&g_conf, &g_link);
         g_conf_ok = true;
     }
@@ -5195,6 +5232,13 @@ int agent_run(void)
     bl_logbuf_init(&g_log_buf, g_log_store, sizeof(g_log_store));
     bl_trace_set(trace_sink);
     agent_shared_init(&g_shared, AGENT_VERSION);
+    {
+        // What an app asks before it seals link.conf's password (AgentCmd_SealedLink).
+        AgentOutboxEnv env;
+        uint8_t key[16];
+        g_shared.sealed_link = link_key(&env, key);
+        memset(key, 0, sizeof(key));
+    }
     agent_relay_init(&g_relay);
     agent_relay_set_version(&g_relay, AGENT_VERSION);
     g_relay.host = &g_relay_host;
