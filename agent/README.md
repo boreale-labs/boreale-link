@@ -208,6 +208,7 @@ right after, and the sockets stay up once the first connection made them.
 | `pctl:a`, `pctl:s`, `pctl:r` | the parental-control session, libnx takes the first that answers | one order, then closed |
 | `set:sys`, `set` | firmware version at boot, model, nickname (`set:sys`); region, language of a title (`set`) | one read |
 | `spl:`, `spl:mig` | Atmosphère's mark at boot (`splGetConfig` 65000); the key that opens the access an app sealed (`device_key_of`) | boot only; one derivation |
+| `pm:info` | which program asks `bl:link` for a session (`hbl`, or its program id) | the whole run |
 | `psm`, `ts`, `apm`, `omm`, `nifm:u` | the console readings thread (battery, temperature, performance mode, operation mode, network) | one read each |
 | `pdm:qry` | the play log (today, the week) | one read |
 | `bsd:u`, `bsd:s`, `sfdnsres`, `ssl` | the broker, the version checks, SNTP; `ssl` per TLS connection | sockets: from the first connection; `ssl`: per connection |
@@ -224,7 +225,7 @@ apps' side of the shared module).
 
 Memory: a static 1.5 MiB heap (`INNER_HEAP_SIZE`, 256 KiB of it for the
 sockets' buffers), a 64 KiB main stack (the manifest) and five stacks made by
-`threadCreate`: 16 KiB for the IPC server, the readings thread and the life
+`threadCreate`: 24 KiB for the IPC server, 16 KiB for the readings thread and the life
 marks' thread, 24 KiB for the checks thread, 8 KiB for the watchdog (and 8 KiB for each `omm` call,
 which lives for one call). Counting stack frames of the host build at `-O2`
 (`-fstack-usage`, x86-64, so only an order of magnitude), the deepest path of

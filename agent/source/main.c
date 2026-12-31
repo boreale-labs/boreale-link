@@ -1818,6 +1818,213 @@ static void host_relay(void *ctx, const char *rel, const void *payload, size_t l
     mutexUnlock(&g_lock);
 }
 
+// ---- who may relay (agent_access, config/boreale/) ----
+
+#define GRANTS_PATH   "sdmc:/" BL_GRANTS_FILE
+#define REQUESTS_PATH "sdmc:/" BL_REQUESTS_FILE
+#define TOPICS_PATH   "sdmc:/" AGENT_TOPICS_FILE
+#define ACCESS_CHECK_MS 2000ULL
+
+// One reader at a time (the IPC thread on Hello and Open, the main loop):
+// taken before g_lock, never under it. The card is read and the journal
+// written without g_lock, which the journal takes.
+static Mutex   g_access_lock;
+static char    g_access_text[AGENT_TOPICS_TEXT > BL_GRANTS_TEXT ? AGENT_TOPICS_TEXT : BL_GRANTS_TEXT];
+static BlJTok  g_access_toks[BL_GRANTS_TOKENS];
+
+// What the core asks under g_lock: the registries read last, and the time.
+static struct {
+    char          module[BL_APP_MODULE_MAX];
+    AgentRegistry registry;
+} g_registries[AGENT_RELAY_SESSIONS + 2];
+static size_t  g_registry_next;
+static int64_t g_relay_now;
+
+// relay-grants.json into the relay if it changed (`now`: whether it did or
+// not). A read that failed, or a file that does not parse, keeps what was there.
+static void relay_grants_load(bool now)
+{
+    static uint64_t seen_mtime;
+    static off_t seen_size = -1;
+    static BlGrants read;
+    struct stat st;
+    if (stat(GRANTS_PATH, &st) != 0) {
+        if (errno == ENOENT) {
+            mutexLock(&g_lock);
+            memset(&g_relay.access.grants, 0, sizeof(g_relay.access.grants));
+            mutexUnlock(&g_lock);
+            seen_size = -1;
+        }
+        return;
+    }
+    const bool changed = st.st_size != seen_size || (uint64_t)st.st_mtime != seen_mtime;
+    if (!now && !changed) return;
+    const size_t n = read_file(GRANTS_PATH, g_access_text, BL_GRANTS_TEXT);
+    if (!n) return;
+    const BlGrantsRead how = bl_grants_parse(&read, g_access_text, n, g_access_toks, BL_GRANTS_TOKENS);
+    seen_mtime = (uint64_t)st.st_mtime;
+    seen_size = st.st_size;
+    if (how == BlGrantsRead_Bad) {
+        if (changed) ALOG(BL_LOG_WARN, "relay", "relay-grants.json does not read: the decisions are kept as they were");
+        return;
+    }
+    mutexLock(&g_lock);
+    g_relay.access.grants = read;   // empty for a newer schema: taken as absent
+    mutexUnlock(&g_lock);
+    if (changed)
+        ALOG(BL_LOG_DEBUG, "relay", "relay-grants.json: %u decision(s)%s", (unsigned)read.count,
+             how == BlGrantsRead_Newer ? ", of a newer schema" : "");
+}
+
+static AgentRegistry registry_read(const char *module)
+{
+    static BlApp app;
+    static char text[2048];
+    char rel[BL_APP_PATH_MAX], path[BL_APP_PATH_MAX + 8];
+    if (!bl_app_path(module, rel, sizeof(rel))) return AgentRegistry_Absent;
+    snprintf(path, sizeof(path), "sdmc:/%s", rel);
+    const size_t n = read_file(path, text, sizeof(text));
+    if (!n) return AgentRegistry_Absent;
+    bl_app_defaults(&app);
+    bl_app_parse(&app, text, n);
+    if (app.read && app.file.schema >= 1 && app.file.schema <= BL_APP_SCHEMA && !app.publish) return AgentRegistry_Off;
+    if (!bl_app_unlocks(&app)) return AgentRegistry_Absent;
+    snprintf(path, sizeof(path), "sdmc:/%s", app.nro);
+    return exists(path) ? AgentRegistry_On : AgentRegistry_Absent;
+}
+
+static void relay_registry_load(const char *module)
+{
+    const AgentRegistry read = registry_read(module);
+    mutexLock(&g_lock);
+    size_t at = 0;
+    while (at < sizeof(g_registries) / sizeof(g_registries[0]) && strcmp(g_registries[at].module, module)) at++;
+    if (at == sizeof(g_registries) / sizeof(g_registries[0]))
+        at = g_registry_next++ % (sizeof(g_registries) / sizeof(g_registries[0]));
+    snprintf(g_registries[at].module, sizeof(g_registries[at].module), "%s", module);
+    g_registries[at].registry = read;
+    mutexUnlock(&g_lock);
+}
+
+static AgentRegistry relay_registry(void *ctx, const char *module)
+{
+    (void)ctx;
+    for (size_t i = 0; i < sizeof(g_registries) / sizeof(g_registries[0]); i++)
+        if (!strcmp(g_registries[i].module, module)) return g_registries[i].registry;
+    return AgentRegistry_Absent;
+}
+
+static int64_t relay_time(void *ctx)
+{
+    (void)ctx;
+    return g_relay_now;
+}
+
+static const AgentRelayHost g_relay_host = {NULL, relay_registry, relay_time};
+
+static void relay_clock(void)
+{
+    u64 now = 0;
+    time_local_now(&now, NULL);
+    mutexLock(&g_lock);
+    g_relay_now = (int64_t)now;
+    mutexUnlock(&g_lock);
+}
+
+uint32_t agent_relay_serve(int *slot, uint32_t cmd, AgentCall *c)
+{
+    char module[BL_APP_MODULE_MAX];
+    if (agent_relay_asks(cmd, c, module)) {
+        mutexLock(&g_access_lock);
+        relay_grants_load(true);
+        relay_registry_load(module);
+        relay_clock();
+        mutexUnlock(&g_access_lock);
+    }
+    mutexLock(&g_lock);
+    const uint32_t rc = agent_relay_dispatch(&g_relay, slot, cmd, c);
+    mutexUnlock(&g_lock);
+    return rc;
+}
+
+// The main loop: what changed on the card, applied to the sessions.
+static void relay_access_check(void)
+{
+    char open[AGENT_RELAY_SESSIONS][BL_APP_MODULE_MAX];
+    size_t n = 0;
+    mutexLock(&g_lock);
+    for (int i = 0; i < AGENT_RELAY_SESSIONS; i++)
+        if (agent_relay_module_at(&g_relay, i, open[n], sizeof(open[n]), NULL, 0)) n++;
+    mutexUnlock(&g_lock);
+    mutexLock(&g_access_lock);
+    relay_grants_load(false);
+    for (size_t i = 0; i < n; i++) relay_registry_load(open[i]);
+    mutexUnlock(&g_access_lock);
+    mutexLock(&g_lock);
+    agent_relay_apply(&g_relay);
+    mutexUnlock(&g_lock);
+}
+
+static void relay_access_load(void)
+{
+    size_t n = read_file(REQUESTS_PATH, g_access_text, BL_GRANTS_TEXT);
+    if (n)
+        g_relay.access.requests_newer =
+            bl_requests_parse(&g_relay.access.requests, g_access_text, n, g_access_toks, BL_GRANTS_TOKENS) == BlGrantsRead_Newer;
+    n = read_file(TOPICS_PATH, g_access_text, AGENT_TOPICS_TEXT);
+    agent_access_topics_parse(&g_relay.access, g_access_text, n);
+    relay_grants_load(true);
+    ALOG(BL_LOG_DEBUG, "relay", "%u request(s) waiting, %u decision(s)", (unsigned)g_relay.access.requests.count,
+         (unsigned)g_relay.access.grants.count);
+}
+
+// Writes what the relay changed of its two files. A write that failed is
+// tried again at the next turn.
+static void relay_access_save(void)
+{
+    static char out[AGENT_TOPICS_TEXT > BL_GRANTS_TEXT ? AGENT_TOPICS_TEXT : BL_GRANTS_TEXT];
+    mutexLock(&g_lock);
+    size_t n = 0;
+    const bool requests = g_relay.access.requests_dirty && !g_relay.access.requests_newer;
+    if (requests) n = bl_requests_write(&g_relay.access.requests, out, BL_GRANTS_TEXT);
+    g_relay.access.requests_dirty = false;
+    mutexUnlock(&g_lock);
+    if (n && !write_file(REQUESTS_PATH, out, n)) {
+        mutexLock(&g_lock);
+        g_relay.access.requests_dirty = true;
+        mutexUnlock(&g_lock);
+    }
+    mutexLock(&g_lock);
+    n = 0;
+    if (g_relay.access.topics_dirty && !g_relay.access.topics_newer)
+        n = agent_access_topics_write(&g_relay.access, out, sizeof(out));
+    g_relay.access.topics_dirty = false;
+    mutexUnlock(&g_lock);
+    if (n && !write_file(TOPICS_PATH, out, n)) {
+        mutexLock(&g_lock);
+        g_relay.access.topics_dirty = true;
+        mutexUnlock(&g_lock);
+    }
+}
+
+// A revoked app's retained documents, emptied a few per turn.
+static void relay_clear_revoked(void)
+{
+    size_t at = 0;
+    for (int i = 0; i < 4; i++) {
+        char module[BL_APP_MODULE_MAX], sub[BL_RELAY_SUB_MAX], topic[BL_APP_MODULE_MAX + BL_RELAY_SUB_MAX];
+        mutexLock(&g_lock);
+        const bool got = agent_access_to_clear(&g_relay.access, &at, module, sizeof(module), sub, sizeof(sub));
+        mutexUnlock(&g_lock);
+        if (!got || !bl_relay_topic(module, sub, topic, sizeof(topic))) break;
+        if (sync_engine_publish_relay(&g_engine, topic, "", 0, true) != 0) break;
+        ALOG(BL_LOG_INFO, "relay", "%.60s emptied: the app was revoked", topic);
+        mutexLock(&g_lock);
+        agent_access_cleared(&g_relay.access, module, sub);
+        mutexUnlock(&g_lock);
+    }
+}
+
 // ---- the linked consoles ----
 //
 // The group this console forms with others of the same broker (sync_group.h).
@@ -4768,6 +4975,14 @@ static void hand_over(void)
 // per turn so the loop is not held up.
 static void relay_pump(void)
 {
+    static uint64_t checked_at;
+    if (bl_now_ms() - checked_at >= ACCESS_CHECK_MS) {
+        checked_at = bl_now_ms();
+        relay_access_check();
+    }
+    // Before anything goes out: a retained document is on the card before it
+    // is on the broker.
+    relay_access_save();
     SyncRelayModule open[AGENT_RELAY_SESSIONS];
     size_t n_open = 0;
     const bool online = sync_engine_online(&g_engine);
@@ -4788,12 +5003,15 @@ static void relay_pump(void)
     agent_relay_set_link(&g_relay, g_shared.console_id, online);
     mutexUnlock(&g_lock);
     if (!online) return;
+    relay_clear_revoked();
     for (int n = 0; n < 4; n++) {
         char topic[BL_APP_MODULE_MAX + BL_RELAY_SUB_MAX];
         size_t len = 0;
         bool retained = false;
         mutexLock(&g_lock);
-        const bool got = agent_relay_take_publish(&g_relay, bl_now_ms(), topic, sizeof(topic), g_doc, sizeof(g_doc), &len, &retained);
+        // One that came since the save waits for it.
+        const bool got = !g_relay.access.topics_dirty &&
+                         agent_relay_take_publish(&g_relay, bl_now_ms(), topic, sizeof(topic), g_doc, sizeof(g_doc), &len, &retained);
         mutexUnlock(&g_lock);
         if (!got) break;
         ALOG(BL_LOG_DEBUG, "relay", "publish for %.60s: %u B%s", topic, (unsigned)len, retained ? ", retained" : "");
@@ -4973,11 +5191,13 @@ int main(int argc, char **argv)
 int agent_run(void)
 {
     mutexInit(&g_lock);
+    mutexInit(&g_access_lock);
     bl_logbuf_init(&g_log_buf, g_log_store, sizeof(g_log_store));
     bl_trace_set(trace_sink);
     agent_shared_init(&g_shared, AGENT_VERSION);
     agent_relay_init(&g_relay);
     agent_relay_set_version(&g_relay, AGENT_VERSION);
+    g_relay.host = &g_relay_host;
 #ifndef __SWITCH2__
     g_relay.backups = true;
 #endif
@@ -5000,6 +5220,7 @@ int agent_run(void)
     load_conf();
     load_records();
     seen_load();
+    relay_access_load();
     g_module_on = module_read();
     agent_ipc_start();
     wall_read(bl_now_ms());

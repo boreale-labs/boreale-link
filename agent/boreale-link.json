@@ -33,7 +33,8 @@
 		"bsd:s",
 		"sfdnsres",
 		"ssl",
-		"nifm:u"
+		"nifm:u",
+		"pm:info"
 	],
 	"service_host": [
 		"pg:agent",

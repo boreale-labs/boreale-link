@@ -5,7 +5,7 @@
 // held; the main loop takes the publications and delivers the orders the
 // broker brings, under the same lock. No libnx: host-tested
 // (tests/agent_relay). The rules of what a module may publish are
-// boreale-link's bl_relay.
+// boreale-link's bl_relay; who may relay at all is agent_access's.
 //
 // One session per module, a few at a time. A document asked for twice
 // before the main loop took it replaces the first (the newest state wins).
@@ -13,6 +13,7 @@
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #pragma once
 
+#include "agent_access.h"
 #include "agent_core.h"
 #include "bl_app.h"
 #include "bl_relay.h"
@@ -45,6 +46,10 @@ typedef struct {
     char          name[BL_APP_NAME_MAX];   // Open's, "" none
     uint16_t      protocol;
     uint32_t      features;                // Open's (Hello: orders and retained documents)
+    uint32_t      owner;                   // the IPC session that opened it (AgentCall.session)
+    char          identity[BL_IDENTITY_MAX];
+    bool          may_publish, may_orders;
+    bool          by_grant;                // admitted by the parent's decision
     BlRelayQueue  orders;
     AgentRelayOut out[AGENT_RELAY_OUTBOX];
 } AgentRelaySession;
@@ -62,7 +67,18 @@ typedef struct {
     uint64_t at;         // when `left` was counted
 } AgentRelayRate;
 
+// What the core asks of the console side, with the shared lock held: both
+// answer from what was read before, never from the card or with a line in the
+// journal (which takes that lock).
 typedef struct {
+    void *ctx;
+    AgentRegistry (*registry)(void *ctx, const char *module);
+    int64_t (*time)(void *ctx);   // epoch seconds, 0 not known
+} AgentRelayHost;
+
+typedef struct {
+    const AgentRelayHost *host;   // NULL: no registry, no clock, the grants as set
+    AgentAccess       access;
     AgentRelaySession sessions[AGENT_RELAY_SESSIONS];
     AgentRelayRate    rates[AGENT_RELAY_RATES];
     AgentRelayHold    holds[AGENT_RELAY_HOLDS];
@@ -94,7 +110,19 @@ bool agent_relay_leaving(AgentRelay *r, uint64_t now_ms);
 // session: they work on a fresh one that said no Hello. Returns 0 or an AGENT_RC_*.
 uint32_t agent_relay_dispatch(AgentRelay *r, int *slot, uint32_t cmd, AgentCall *c);
 // The session ended (Close, exit or crash): its orders and publications go.
-void agent_relay_closed(AgentRelay *r, int slot);
+// `owner`: the IPC session's number, so that one revoked cannot end the next
+// homebrew's in the same place.
+void agent_relay_closed(AgentRelay *r, int slot, uint32_t owner);
+// The module a Hello or an Open asks for, so that its files are read before
+// the request is dispatched. False: another command, or no valid name.
+bool agent_relay_asks(uint32_t cmd, const AgentCall *c, char module[BL_APP_MODULE_MAX]);
+// The console side's dispatch (main.c): reads what Hello and Open need, then
+// agent_relay_dispatch() under the shared lock. The IPC thread calls it.
+uint32_t agent_relay_serve(int *slot, uint32_t cmd, AgentCall *c);
+// The main loop, when the grants may have changed: ends the sessions that are
+// no longer allowed, gives the others their rights and drops the requests
+// that were answered.
+void agent_relay_apply(AgentRelay *r);
 
 // A session of any kind ended: the boxes it held are the agent's again.
 void agent_relay_unhold(AgentRelay *r, uint32_t session);

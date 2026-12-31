@@ -131,7 +131,7 @@ static bool say_hello(const char *module, const char *version, BlRelayOpenReply 
     if (R_FAILED(rc) || !said.accepted) return false;
     r->protocol = 1;
     r->reason = BlRelayReason_Ok;
-    r->features = BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED;
+    r->features = BL_RELAY_FEATURE_PUBLISH | BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED;
     memcpy(r->console_id, said.console_id, sizeof(r->console_id));
     r->online = said.online;
     // Hello's field cut a full build's version: the agent gets the whole one apart.

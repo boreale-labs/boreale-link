@@ -66,6 +66,7 @@ extern "C" {
 #define AGENT_RC_PROTOCOL     AGENT_RC(4)
 #define AGENT_RC_NO_SESSION   AGENT_RC(5)
 #define AGENT_RC_FULL         AGENT_RC(6)   // no room: try again later
+#define AGENT_RC_DENIED       AGENT_RC(7)   // bl:link: not one of the rights the parent gave
 
 typedef enum {
     AgentCmd_Hello           = 0,   // in AgentHello, out AgentHelloReply

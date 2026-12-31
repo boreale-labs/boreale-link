@@ -6,7 +6,8 @@
 // What a homebrew would be sent (an order) is printed on stdout.
 //
 //   relay open <module> <version>           a homebrew says Hello on bl:link
-//   relay app <module> <version>            the same with Open, its reason said
+//   relay app <module> <version> [identity]  the same with Open, its reason said;
+//                                           as the program the kernel would tell ("hbl", 16 hex)
 //   relay publish <module> <sub> <retained|volatile> <payload…>
 //   relay close <module>
 //   relay shutdown | relay resume            a manager asks the agent to leave / come back
@@ -68,10 +69,18 @@ static int *slot_of(const char *module)
 
 static uint32_t call_relay(int *slot, uint32_t cmd, AgentCall *c)
 {
-    pthread_mutex_lock(&g_lock);
-    const uint32_t rc = agent_relay_dispatch(&g_relay, slot, cmd, c);
-    pthread_mutex_unlock(&g_lock);
-    return rc;
+    // Each homebrew is an IPC session of its own, as on the console.
+    for (int i = 0; i < MAX_HOMEBREWS && !c->session; i++)
+        if (&s_hb[i].slot == slot) c->session = (uint32_t)i + 1;
+    return agent_relay_serve(slot, cmd, c);
+}
+
+// The IPC session number of the homebrew whose place is `slot`.
+static uint32_t session_of(const int *slot)
+{
+    for (int i = 0; i < MAX_HOMEBREWS; i++)
+        if (&s_hb[i].slot == slot) return (uint32_t)i + 1;
+    return 0;
 }
 
 static void relay_open(const char *module, const char *version)
@@ -91,6 +100,8 @@ static void relay_open(const char *module, const char *version)
     memset(&c, 0, sizeof(c));
     c.in = &h; c.in_len = sizeof(h);
     c.out = &reply; c.out_cap = sizeof(reply);
+    const uint32_t session = session_of(free_entry);
+    c.session = session;
     int slot = -1;
     const uint32_t rc = call_relay(&slot, BlRelayCmd_Hello, &c);
     if (rc || !reply.accepted || slot < 0) { say("ERR hello refused (rc 0x%x)", (unsigned)rc); return; }
@@ -102,11 +113,12 @@ static void relay_open(const char *module, const char *version)
     // The whole version, as a homebrew sends it after Hello.
     memset(&c, 0, sizeof(c));
     c.buf = version; c.buf_len = strlen(version) + 1;
+    c.session = session;
     call_relay(&slot, BlRelayCmd_SetVersion, &c);
     say("OK open %s console %s online %d", module, reply.console_id, reply.online);
 }
 
-static void relay_app(const char *module, const char *version)
+static void relay_app(const char *module, const char *version, const char *identity)
 {
     int *free_entry = NULL;
     for (int i = 0; i < MAX_HOMEBREWS && !free_entry; i++)
@@ -125,6 +137,8 @@ static void relay_app(const char *module, const char *version)
     memset(&c, 0, sizeof(c));
     c.buf = &in; c.buf_len = sizeof(in);
     c.buf_out = &reply; c.buf_out_cap = sizeof(reply);
+    c.identity = identity && identity[0] ? identity : NULL;
+    c.session = session_of(free_entry);
     int slot = -1;
     const uint32_t rc = call_relay(&slot, BlRelayCmd_Open, &c);
     if (rc || reply.reason != BlRelayReason_Ok || slot < 0) {
@@ -328,7 +342,9 @@ static void command(char *line)
     } else if (sscanf(line, "relay open %32s %23s", a, d) == 2) {
         relay_open(a, d);
     } else if (sscanf(line, "relay app %32s %47s", a, d) == 2) {
-        relay_app(a, d);
+        char identity[17] = "";
+        sscanf(line, "relay app %*s %*s %16s", identity);
+        relay_app(a, d, identity);
     } else if (sscanf(line, "relay publish %32s %95s %15s %n", a, d, e, &at) == 3 && at) {
         relay_publish(a, d, !strcmp(e, "retained"), line + at);
     } else if (sscanf(line, "relay close %32s", a) == 1) {

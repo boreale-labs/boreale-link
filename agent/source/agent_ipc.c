@@ -6,6 +6,7 @@
 // written in place. Closing the session PlayGuard said Hello on — by Close
 // or because PlayGuard ended — gives the agent its independence back.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
+#include <stdio.h>
 #include <string.h>
 #include <switch.h>
 
@@ -37,6 +38,33 @@ static u32     s_serial[MAX_HANDLES];         // each accepted session's own num
 static u32     s_serials;
 static s32    s_count;
 static Handle s_app;                         // the session that said Hello
+
+#ifndef __SWITCH2__
+// Who asks, from the process id the kernel wrote beside the request: "hbl"
+// for a .nro (every one runs as the loader's host), else the program id.
+// A Switch 2 has no way tried to tell (kaiHEN): "unknown" there.
+static bool s_pm;
+
+static void caller(u64 pid, AgentCall *c, char identity[BL_IDENTITY_MAX])
+{
+    if (!s_pm) return;
+    // Atmosphère's pm:info extension, AtmosphereGetProcessInfo.
+    struct {
+        u64 program_id;
+        u8  storage, pad[7];
+        u64 keys_held, flags;
+    } info;
+    const Result rc = serviceDispatchInOut(pminfoGetServiceSession(), 65002, pid, info);
+    if (R_FAILED(rc)) {
+        ALOG(BL_LOG_DEBUG, "ipc", "the caller's program could not be told: 0x%x", (unsigned)rc);
+        return;
+    }
+    c->program_id = info.program_id;
+    if (info.flags & 1) snprintf(identity, BL_IDENTITY_MAX, "%s", BL_IDENTITY_HBL);
+    else bl_identity_program(info.program_id, identity);
+    c->identity = identity;
+}
+#endif
 
 static const char *cmd_name(uint32_t cmd)
 {
@@ -88,7 +116,7 @@ static void close_session(s32 index)
          (int)s_count);
     if (s_kind[index] == K_RELAY) {
         mutexLock(&g_lock);
-        agent_relay_closed(&g_relay, s_slot[index]);
+        agent_relay_closed(&g_relay, s_slot[index], s_serial[index]);
         agent_relay_unhold(&g_relay, s_serial[index]);
         mutexUnlock(&g_lock);
     } else if (h == s_app) {
@@ -166,6 +194,11 @@ static bool handle(s32 index)
     c.out = out;
     c.out_cap = sizeof(out);
     c.session = s_serial[index];
+#ifndef __SWITCH2__
+    char identity[BL_IDENTITY_MAX];
+    if (s_kind[index] == K_RELAY && (cmd == BlRelayCmd_Hello || cmd == BlRelayCmd_Open) && r.meta.send_pid)
+        caller(r.pid, &c, identity);
+#endif
 
 #ifdef AGENT_CARDS
     // Another homebrew's cards, drawn by the agent while its own are on
@@ -192,9 +225,7 @@ static bool handle(s32 index)
     const uint64_t t0 = bl_now_ms();
     uint32_t rc;
     if (s_kind[index] == K_RELAY) {
-        mutexLock(&g_lock);
-        rc = agent_relay_dispatch(&g_relay, &s_slot[index], cmd, &c);
-        mutexUnlock(&g_lock);
+        rc = agent_relay_serve(&s_slot[index], cmd, &c);
     } else {
         mutexLock(&g_lock);
         const bool had_session = g_shared.app_session;
@@ -244,6 +275,7 @@ static void control(s32 index)
             s_handles[s_count] = session;
             s_kind[s_count] = K_PG;
             s_slot[s_count] = -1;
+            s_serial[s_count] = ++s_serials;
             s_count++;
         }
         ALOG(R_SUCCEEDED(rc) ? BL_LOG_DEBUG : BL_LOG_WARN, "ipc", "session asked by HEN: 0x%x (%d handles)", (unsigned)rc, (int)s_count);
@@ -287,6 +319,8 @@ static void serve(void *arg)
     s_count = 1;
     // The relay is optional: without it the agent serves PlayGuard as before.
     Handle relay_port;
+    s_pm = R_SUCCEEDED(pminfoInitialize());
+    if (!s_pm) ALOG(BL_LOG_WARN, "ipc", "pm:info refused: the homebrews that relay cannot be told apart");
     rc = smRegisterService(&relay_port, smEncodeName(BL_RELAY_SERVICE), false, MAX_SESSIONS);
     if (R_SUCCEEDED(rc)) {
         s_handles[1] = relay_port;
@@ -360,6 +394,6 @@ static void serve(void *arg)
 
 void agent_ipc_start(void)
 {
-    if (R_FAILED(threadCreate(&s_thread, serve, NULL, NULL, 0x4000, 0x2C, -2))) return;
+    if (R_FAILED(threadCreate(&s_thread, serve, NULL, NULL, 0x6000, 0x2C, -2))) return;
     threadStart(&s_thread);
 }

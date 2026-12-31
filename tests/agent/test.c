@@ -192,12 +192,26 @@ static void test_confirms_group(void)
     CHECK(!s.app_confirms_group);
 }
 
+// The parent allowed `module` under `identity`.
+static void allow(AgentRelay *r, const char *module, const char *identity, bool publish, bool orders)
+{
+    BlGrant *g = &r->access.grants.items[r->access.grants.count++];
+    memset(g, 0, sizeof(*g));
+    snprintf(g->module, sizeof(g->module), "%s", module);
+    snprintf(g->programs[0], BL_IDENTITY_MAX, "%s", identity);
+    g->n_programs = 1;
+    g->allowed = true;
+    g->publish = publish;
+    g->orders = orders;
+}
+
 static void test_relay(void)
 {
     static AgentRelay r;
     agent_relay_init(&r);
     agent_relay_set_version(&r, FULL);
     agent_relay_set_link(&r, "0123abcd", true);
+    allow(&r, "playshelf", "unknown", true, true);
 
     // Info (the frozen layout) cuts it, InfoVersion has it whole, with no session.
     BlRelayInfo info;
@@ -288,9 +302,11 @@ static void test_open(void)
     agent_relay_init(&r);
     agent_relay_set_link(&r, "0123abcd", true);
     int a = -1, b = -1, none = -1;
+    static const char *const ALLOWED[] = {"asktime", "other", "second", "third"};
+    for (int i = 0; i < 4; i++) allow(&r, ALLOWED[i], "unknown", true, true);
     BlRelayOpenReply rep = open_app(&r, &a, "asktime", 1, 3);
     CHECK(rep.reason == BlRelayReason_Ok && rep.protocol == 1 && a >= 0 && rep.size == sizeof(rep));
-    CHECK(rep.features == (BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED) && !strcmp(rep.console_id, "0123abcd"));
+    CHECK(rep.features == (BL_RELAY_FEATURE_PUBLISH | BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED) && !strcmp(rep.console_id, "0123abcd"));
     CHECK(rep.payload_max == BL_RELAY_PAYLOAD_MAX && rep.order_max == BL_RELAY_ORDER_MAX && rep.publish_per_s == 10);
     char module[BL_APP_MODULE_MAX], version[AGENT_VERSION_MAX];
     CHECK(agent_relay_module_at(&r, a, module, sizeof(module), version, sizeof(version)) && !strcmp(version, FULL));
@@ -325,6 +341,8 @@ static void test_rate(void)
     static AgentRelay r;
     agent_relay_init(&r);
     int a = -1, b = -1;
+    allow(&r, "asktime", "unknown", true, true);
+    allow(&r, "other", "unknown", true, true);
     CHECK(open_app(&r, &a, "asktime", 1, 1).reason == BlRelayReason_Ok);
     char topic[BL_APP_MODULE_MAX + BL_RELAY_SUB_MAX];
     static char out[BL_RELAY_PAYLOAD_MAX];
@@ -342,7 +360,7 @@ static void test_rate(void)
     CHECK(relay_publish(&r, &b, "state", "y") == 0);
     CHECK(agent_relay_take_publish(&r, t, topic, sizeof(topic), out, sizeof(out), &n, &retained) && !strcmp(topic, "other/state"));
     // Closing and opening again gives nothing back.
-    agent_relay_closed(&r, a);
+    agent_relay_closed(&r, a, 0);
     a = -1;
     CHECK(open_app(&r, &a, "asktime", 1, 1).reason == BlRelayReason_Ok && relay_publish(&r, &a, "state", "late") == 0);
     CHECK(!agent_relay_take_publish(&r, t + 99, topic, sizeof(topic), out, sizeof(out), &n, &retained));
@@ -436,6 +454,7 @@ static void test_unsent(void)
 {
     static AgentRelay r;
     agent_relay_init(&r);
+    allow(&r, "pulka", "unknown", true, true);
     static const BlRelayHello HELLO = { BL_RELAY_PROTOCOL, "pulka", "1.0.0", { 0 } };
     BlRelayHelloReply rep;
     AgentCall c;
@@ -460,7 +479,7 @@ static void test_unsent(void)
     CHECK(!agent_relay_put_back(&r, topic, out, n, retained));
     CHECK(agent_relay_take_publish(&r, 1000, topic, sizeof(topic), out, sizeof(out), &n, &retained) && !memcmp(out, "two", 3));
     CHECK(!agent_relay_take_publish(&r, 1000, topic, sizeof(topic), out, sizeof(out), &n, &retained));
-    agent_relay_closed(&r, slot);
+    agent_relay_closed(&r, slot, 0);
     CHECK(!agent_relay_put_back(&r, "pulka/state", "x", 1, true));
 
     // PlayGuard's documents.
@@ -523,6 +542,219 @@ static void test_utc_offset(void)
     CHECK(agent_utc_offset(day - 1, 14 * 3600, (uint64_t)day * 86400 + 3600) == -11 * 3600);   // the day before, west
 }
 
+// ---- who may relay ----
+
+static AgentRegistry s_registry;   // what the fake card says of the module asked
+static BlRelayOpenReply s_reply;
+
+static AgentRegistry fake_registry(void *ctx, const char *module)
+{
+    (void)ctx;
+    (void)module;
+    return s_registry;
+}
+
+static int64_t fake_time(void *ctx) { (void)ctx; return 1000; }
+
+static const AgentRelayHost FAKE_HOST = {NULL, fake_registry, fake_time};
+
+// Open as the program `identity` (NULL: not said), from the IPC session `session`.
+static uint16_t open_as(AgentRelay *r, int *slot, const char *module, const char *identity, uint32_t session)
+{
+    BlRelayOpen in;
+    memset(&in, 0, sizeof(in));
+    in.size = sizeof(in);
+    in.min_protocol = in.max_protocol = 1;
+    snprintf(in.module, sizeof(in.module), "%s", module);
+    snprintf(in.version, sizeof(in.version), "1.0.0");
+    snprintf(in.name, sizeof(in.name), "Ask \"for\" Time");
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf = &in;
+    c.buf_len = sizeof(in);
+    c.buf_out = &s_reply;
+    c.buf_out_cap = sizeof(s_reply);
+    c.identity = identity;
+    c.program_id = identity ? 0x010000000000100DULL : 0;
+    c.session = session;
+    CHECK(agent_relay_dispatch(r, slot, BlRelayCmd_Open, &c) == 0);
+    return s_reply.reason;
+}
+
+static uint32_t call_as(AgentRelay *r, int *slot, uint32_t cmd, uint32_t session, const char *sub, bool retained)
+{
+    char b[160];
+    b[0] = retained ? 1 : 0;
+    const size_t n = strlen(sub);
+    memcpy(b + 1, sub, n + 1);
+    b[2 + n] = 'x';
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf = b;
+    c.buf_len = 3 + n;
+    c.session = session;
+    return agent_relay_dispatch(r, slot, cmd, &c);
+}
+
+static void test_access(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    r.host = &FAKE_HOST;
+    s_registry = AgentRegistry_Absent;
+    int a = -1;
+
+    // No decision: refused, and one request noted however often it asks.
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Pending && a == -1);
+    CHECK(r.access.requests.count == 1 && r.access.requests_dirty);
+    r.access.requests_dirty = false;
+    CHECK(open_as(&r, &a, "asktime", "hbl", 1) == BlRelayReason_Pending && !r.access.requests_dirty);
+    static char text[BL_GRANTS_TEXT];
+    static BlJTok toks[BL_GRANTS_TOKENS];
+    size_t n = bl_requests_write(&r.access.requests, text, sizeof(text));
+    static BlRequests back;
+    CHECK(n && bl_requests_parse(&back, text, n, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Ok && back.count == 1);
+    CHECK(!strcmp(back.items[0].module, "asktime") && !strcmp(back.items[0].name, "Ask \"for\" Time"));
+    CHECK(!strcmp(back.items[0].identity, "hbl") && !strcmp(back.items[0].program_id, "010000000000100D"));
+    CHECK(back.items[0].first == 1000 && back.items[0].last == 1000);
+
+    // Allowed under the loader: admitted; another program under that name is not,
+    // nor one that says nothing (Hello); both ask.
+    allow(&r, "asktime", "hbl", true, false);
+    CHECK(open_as(&r, &a, "asktime", "4200000000000001", 2) == BlRelayReason_OtherProgram);
+    CHECK(open_as(&r, &a, "asktime", NULL, 2) == BlRelayReason_OtherProgram);
+    CHECK(r.access.requests.count == 3);
+    agent_relay_apply(&r);
+    CHECK(r.access.requests.count == 2);   // the allowed one is answered
+    CHECK(open_as(&r, &a, "asktime", "hbl", 3) == BlRelayReason_Ok && a >= 0);
+    // Publish only: said in the reply, and no order reaches it.
+    CHECK(!(s_reply.features & BL_RELAY_FEATURE_ORDERS) && (s_reply.features & BL_RELAY_FEATURE_PUBLISH));
+    CHECK(!agent_relay_deliver(&r, "asktime/ask/set", "1", 1, false));
+    CHECK(call_as(&r, &a, BlRelayCmd_Publish, 3, "state", true) == 0);
+    // Another author's app does not stop the agent.
+    CHECK(call_as(&r, &a, BlRelayCmd_Shutdown, 3, "x", false) == AGENT_RC_DENIED && !agent_relay_leaving(&r, 1));
+
+    // Past its room of retained documents, a new one is refused.
+    char sub[16];
+    for (int i = 1; i < AGENT_TOPICS_PER_MODULE; i++) {
+        snprintf(sub, sizeof(sub), "t%d", i);
+        CHECK(agent_access_remember(&r.access, "asktime", sub));
+    }
+    r.sessions[a].out[0].used = false;
+    CHECK(call_as(&r, &a, BlRelayCmd_Publish, 3, "one-more", true) == AGENT_RC_FULL);
+    CHECK(call_as(&r, &a, BlRelayCmd_Publish, 3, "one-more", false) == 0);
+
+    // The topics survive a restart.
+    static char topics[AGENT_TOPICS_TEXT];
+    n = agent_access_topics_write(&r.access, topics, sizeof(topics));
+    agent_access_topics_parse(&r.access, topics, n);
+    char module[BL_APP_MODULE_MAX], got[BL_RELAY_SUB_MAX];
+    size_t at = 0;
+    CHECK(!agent_access_to_clear(&r.access, &at, module, sizeof(module), got, sizeof(got)));   // still allowed
+
+    // Revoked: the session ends, its documents are to clear, and its place can be
+    // taken by another without the old session ending or using it.
+    r.access.grants.items[0].allowed = false;
+    const int old = a;
+    agent_relay_apply(&r);
+    CHECK(!agent_relay_is_open(&r, "asktime"));
+    CHECK(call_as(&r, &a, BlRelayCmd_Publish, 3, "state", true) == AGENT_RC_NO_SESSION);
+    int b = -1, cleared = 0;
+    allow(&r, "newcomer", "hbl", true, true);
+    CHECK(open_as(&r, &b, "newcomer", "hbl", 4) == BlRelayReason_Ok && b == old);
+    CHECK(call_as(&r, &a, BlRelayCmd_Publish, 3, "state", true) == AGENT_RC_NO_SESSION);
+    agent_relay_closed(&r, a, 3);
+    CHECK(agent_relay_is_open(&r, "newcomer"));
+    while (agent_access_to_clear(&r.access, &at, module, sizeof(module), got, sizeof(got))) {
+        CHECK(!strcmp(module, "asktime"));
+        agent_access_cleared(&r.access, module, got);
+        cleared++;
+    }
+    CHECK(cleared == AGENT_TOPICS_PER_MODULE && r.access.requests.count == 0);
+    int x = -1;
+    CHECK(open_as(&r, &x, "asktime", "hbl", 5) == BlRelayReason_Revoked && r.access.requests.count == 0);
+}
+
+// Boréale's own app is admitted by its registry, under its name alone.
+static void test_access_ours(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    r.host = &FAKE_HOST;
+    int a = -1;
+    s_registry = AgentRegistry_On;
+    CHECK(open_as(&r, &a, "pulka", NULL, 1) == BlRelayReason_Ok);
+    CHECK(call_as(&r, &a, BlRelayCmd_Shutdown, 1, "x", false) == 0);
+    // A registry that did not read once does not end it; its switch off does.
+    s_registry = AgentRegistry_Absent;
+    agent_relay_apply(&r);
+    CHECK(agent_relay_is_open(&r, "pulka"));
+    s_registry = AgentRegistry_Off;
+    agent_relay_apply(&r);
+    CHECK(!agent_relay_is_open(&r, "pulka"));
+    a = -1;
+    CHECK(open_as(&r, &a, "pulka", "hbl", 2) == BlRelayReason_Off);
+    CHECK(open_as(&r, &a, "asktime", "hbl", 2) == BlRelayReason_Off);
+    // Not installed: it asks like any other; refused by the parent: refused.
+    s_registry = AgentRegistry_Absent;
+    CHECK(open_as(&r, &a, "pulka", "hbl", 2) == BlRelayReason_Pending);
+    s_registry = AgentRegistry_On;
+    allow(&r, "pulka", "hbl", true, true);
+    r.access.grants.items[0].allowed = false;
+    CHECK(open_as(&r, &a, "pulka", "hbl", 2) == BlRelayReason_Revoked);
+    // A registry does not open the way for another's name.
+    CHECK(open_as(&r, &a, "asktime", "hbl", 2) == BlRelayReason_Pending);
+}
+
+static void test_grants_file(void)
+{
+    static BlGrants g;
+    static BlJTok toks[BL_GRANTS_TOKENS];
+    static const char TEXT[] =
+        "{\"schema\":1,\"later\":[1],\"apps\":{"
+        "\"asktime\":{\"name\":\"Ask\",\"allowed\":true,\"publish\":true,\"programs\":[\"hbl\",\"unknown\"],\"new\":{}},"
+        "\"gone\":{\"allowed\":false},\"undecided\":{\"publish\":true},\"Bad Name\":{\"allowed\":true}}}";
+    CHECK(bl_grants_parse(&g, TEXT, sizeof(TEXT) - 1, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Ok && g.count == 2);
+    const BlGrant *a = bl_grants_find(&g, "asktime");
+    CHECK(a && a->allowed && a->publish && !a->orders && bl_grant_has_program(a, "unknown") && !bl_grant_has_program(a, "x"));
+    CHECK(bl_grants_find(&g, "gone") && !bl_grants_find(&g, "undecided"));
+    static const char NEWER[] = "{\"schema\":2,\"apps\":{\"asktime\":{\"allowed\":true}}}";
+    CHECK(bl_grants_parse(&g, NEWER, sizeof(NEWER) - 1, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Newer && !g.count);
+    CHECK(bl_grants_parse(&g, TEXT, 40, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Bad && !g.count);
+
+    // What a later agent added to a request is written back.
+    static BlRequests q;
+    static char out[BL_GRANTS_TEXT];
+    static const char ASK[] = "{\"schema\":1,\"requests\":[{\"module\":\"asktime\",\"identity\":\"hbl\",\"why\":\"x\"}]}";
+    CHECK(bl_requests_parse(&q, ASK, sizeof(ASK) - 1, toks, BL_GRANTS_TOKENS) == BlGrantsRead_Ok && q.count == 1);
+    CHECK(bl_requests_write(&q, out, sizeof(out)) && strstr(out, "\"why\":\"x\""));
+    // A ninth makes the one asked longest ago leave.
+    for (int i = 0; i < BL_REQUESTS_MAX; i++) {
+        BlRequest ask;
+        memset(&ask, 0, sizeof(ask));
+        snprintf(ask.module, sizeof(ask.module), "app%d", i);
+        snprintf(ask.identity, sizeof(ask.identity), "hbl");
+        CHECK(bl_requests_note(&q, &ask, 100 + i));
+    }
+    CHECK(q.count == BL_REQUESTS_MAX && strcmp(q.items[0].module, "asktime"));
+
+    // The name a Hello or an Open asks for, read before the request.
+    BlRelayHello h = {BL_RELAY_PROTOCOL, "asktime", "1", {0}};
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &h;
+    c.in_len = sizeof(h);
+    char module[BL_APP_MODULE_MAX];
+    CHECK(agent_relay_asks(BlRelayCmd_Hello, &c, module) && !strcmp(module, "asktime"));
+    CHECK(!agent_relay_asks(BlRelayCmd_Publish, &c, module));
+    snprintf(h.module, sizeof(h.module), "../x");
+    CHECK(!agent_relay_asks(BlRelayCmd_Hello, &c, module));
+
+    static AgentAccess acc;
+    agent_access_topics_parse(&acc, "schema=2\ntopic=asktime/state\n", 30);
+    CHECK(acc.topics_newer && !acc.topics[0].module[0]);
+}
+
 int main(void)
 {
     test_utc_offset();
@@ -539,5 +771,8 @@ int main(void)
     test_records_file();
     test_whose_records();
     test_unsent();
+    test_access();
+    test_access_ours();
+    test_grants_file();
     return CHECK_DONE("agent: ok");
 }
