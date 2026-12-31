@@ -1004,6 +1004,22 @@ refused). Publishing without the right answers `AGENT_RC_DENIED`; a session
 without `orders` receives none. `BlRelayOpenReply.features` says which of the
 two it has. `Shutdown` is refused on the session of another author's app.
 
+**Orders kept for a closed app.** The agent stores no order: the broker's
+retained message is what waits, one per topic `<module>/<name>/set`. At each
+opening of a session the agent subscribes to the module's orders again, so the
+retained ones come back. A retained one is handed only if its JSON object has a
+root `ts` (epoch seconds) younger than `order_ttl_min` (0 counts as 1440), 300
+seconds of clock skew allowed; without a `ts`, older, or ahead of the console's
+clock, it is refused (with the console's clock unknown it is left where it is).
+An order taken by its app, or refused for good, is emptied on the broker (an
+empty retained payload) and remembered in `relay-topics.txt` as
+`done=<hash>,<1: still to empty>,<module>/<name>/set` (16 topics, a hash of the
+payload and never its content), so that it is not handed again after a lost
+emptying or a restart. A live order needs no `ts` and is emptied once taken,
+in case its sender retained it. The order topics a module was sent on are listed
+with its retained documents (16 each, counted apart) and emptied when it is
+revoked. An empty payload is never an order.
+
 **Activity.** The agent alone writes `relay-activity.json` (`schema` 1,
 `bl_activities_*` in `bl_grants.h`):
 

@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "bl_jread.h"
+#include "sync_apply.h"
+
 _Static_assert(AGENT_RELAY_SECRET_MAX >= BL_LINK_PASS_MAX, "the whole password is looked for");
 _Static_assert(SYNC_ID_LEN == BL_RELAY_ID_LEN, "the console id the relay says is the one the sync engine uses");
 _Static_assert(AGENT_VERSION_MAX == BL_RELAY_VERSION_MAX, "the whole version a session carries");
@@ -37,6 +40,11 @@ static AgentRelaySession *find_module(AgentRelay *r, const char *module)
     for (int i = 0; i < AGENT_RELAY_SESSIONS; i++)
         if (r->sessions[i].open && !strcmp(r->sessions[i].module, module)) return &r->sessions[i];
     return NULL;
+}
+
+uint32_t agent_relay_session_at(const AgentRelay *r, int i)
+{
+    return i >= 0 && i < AGENT_RELAY_SESSIONS && r->sessions[i].open ? r->sessions[i].owner : 0;
 }
 
 bool agent_relay_is_open(const AgentRelay *r, const char *module)
@@ -457,6 +465,14 @@ static uint32_t publish(AgentRelay *r, AgentRelaySession *s, const AgentCall *c)
     return 0;
 }
 
+// What an order was, without keeping what it said.
+static uint32_t order_hash(const void *payload, size_t len)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; i++) h = (h ^ ((const uint8_t *)payload)[i]) * 16777619u;
+    return h;
+}
+
 static uint32_t pop_order(AgentRelay *r, AgentRelaySession *s, AgentCall *c)
 {
     // The order goes in the mapped output buffer, its length in the reply
@@ -474,6 +490,8 @@ static uint32_t pop_order(AgentRelay *r, AgentRelaySession *s, AgentCall *c)
         memcpy(b + 1 + sub_len + 1, o.payload, o.len);
         n = (uint32_t)(1 + sub_len + 1 + o.len);
         s->taken++;
+        // Handed once: the broker's copy goes, and a replay of it is known.
+        agent_access_done(&r->access, s->module, o.sub, order_hash(o.payload, o.len));
         say(r, true, 0, "app=%s order %s taken by the app", s->module, o.sub);
     }
     memcpy(c->out, &n, sizeof(n));
@@ -765,21 +783,86 @@ bool agent_relay_put_back(AgentRelay *r, const char *topic, const void *payload,
     return true;
 }
 
+// ---- orders kept for an app that was closed ----
+
+// The `ts` at the root of an order's JSON object (epoch seconds), 0: none.
+static int64_t order_ts(const char *payload, size_t len)
+{
+    BlJTok t[64];
+    const int n = bl_jread_parse(payload, len, t, 64);
+    if (n < 1 || t[0].type != BlJ_Obj) return 0;
+    int i = 1;
+    for (int k = 0; k < t[0].size && i + 1 < n; k++) {
+        int64_t ts = 0;
+        if (bl_jread_eq(payload, &t[i], "ts")) return bl_jread_int(payload, &t[i + 1], &ts) && ts > 0 ? ts : 0;
+        i = bl_jread_skip(t, n, i + 1);
+    }
+    return 0;
+}
+
+// Why a retained order is not handed to its app, NULL: it is. `*spent`: it
+// never will be, so the broker's copy is emptied.
+static const char *stale_order(const AgentRelay *r, const char *module, const char *sub, const void *payload, size_t len,
+                               bool *spent)
+{
+    *spent = true;
+    if (agent_access_was_done(&r->access, module, sub, order_hash(payload, len))) return "dropped: already taken";
+    const int64_t ts = order_ts((const char *)payload, len);
+    if (!ts) return "dropped: retained without a ts";
+    const uint32_t ttl = r->order_ttl_min ? r->order_ttl_min : SYNC_ORDER_TTL_MAX;
+    const int64_t now = now_of(r);
+    const SyncReason doubt = sync_order_clock_doubt((uint64_t)now, ts, ttl);
+    if (doubt != SyncReason_None) {
+        *spent = doubt != SyncReason_ClockUnknown;   // unknown: judged again later
+        return *spent ? "dropped: stamped ahead of the console's clock" : "dropped: the console's clock is unknown";
+    }
+    return sync_order_expired((uint64_t)now, ts, ttl) ? "dropped: too old" : NULL;
+}
+
+static bool queued(const AgentRelaySession *s, const char *sub, const void *payload, size_t len)
+{
+    for (int i = 0; i < s->orders.count; i++) {
+        const BlRelayOrder *o = &s->orders.items[(s->orders.head + i) % BL_RELAY_QUEUE];
+        if (!strcmp(o->sub, sub) && (!payload || (o->len == len && !memcmp(o->payload, payload, len)))) return true;
+    }
+    return false;
+}
+
+bool agent_relay_to_empty(const AgentRelay *r, size_t *at, char *module, size_t module_cap, char *sub, size_t sub_cap)
+{
+    for (; agent_access_to_empty(&r->access, at, module, module_cap, sub, sub_cap); (*at)++) {
+        // A newer one waits for the app on that topic: it is the retained one now.
+        const AgentRelaySession *s = find_module((AgentRelay *)r, module);
+        if (!s || !queued(s, sub, NULL, 0)) return true;
+    }
+    return false;
+}
+
 bool agent_relay_deliver(AgentRelay *r, const char *rel_topic, const void *payload, size_t len, bool retained)
 {
     char module[BL_APP_MODULE_MAX];
     const char *sub = NULL;
     if (!bl_relay_split(rel_topic, module, sizeof(module), &sub)) return false;
+    // An emptied topic, the agent's own clearing included: not an order.
+    if (!len) return false;
+    // Kept track of, to be emptied if the parent takes the app back.
+    if (bl_relay_sub_ok(sub) && (bl_grants_find(&r->access.grants, module) || agent_access_ours(module)))
+        agent_access_remember(&r->access, module, sub);
     AgentRelaySession *s = find_module(r, module);
     const bool right = s && s->may_orders;
     const bool asks = right && (!r->guarded || (s->features & BL_RELAY_FEATURE_CONFIRMS));
-    const bool kept = asks && bl_relay_queue_push(&s->orders, sub, payload, len, retained);
+    // The same one handed again by a new subscription, not taken yet.
+    if (asks && retained && queued(s, sub, payload, len)) return true;
+    bool spent = false;
+    const char *stale = asks && retained ? stale_order(r, module, sub, payload, len, &spent) : NULL;
+    if (stale && spent) agent_access_done(&r->access, module, sub, order_hash(payload, len));
+    const bool kept = asks && !stale && bl_relay_queue_push(&s->orders, sub, payload, len, retained);
     if (kept) s->orders.items[(s->orders.head + s->orders.count - 1) % BL_RELAY_QUEUE].confirm = r->guarded;
     const bool topic = bl_relay_sub_ok(sub);
     AgentRelayEvent *e = bl_app_module_valid(module) ? new_line(r, true, 0) : NULL;
     if (e) {
-        const char *what = kept ? "received, waiting for the app" :
-                           !s ? "dropped: app not open" : !right ? "dropped: no right to orders" :
+        const char *what = kept ? "received, waiting for the app" : stale ? stale :
+                           !s ? (retained ? "not handed: app not open" : "dropped: app not open") : !right ? "dropped: no right to orders" :
                            !asks ? "dropped: the app cannot ask on the console, and the broker is public without TLS" :
                            s->orders.count >= BL_RELAY_QUEUE ? "dropped: queue full" : "dropped: too large or bad topic";
         snprintf(e->text, sizeof(e->text), "app=%s order%s%s %s, %u B: ", module, topic ? " " : "", topic ? sub : "", what,

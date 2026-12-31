@@ -21,6 +21,7 @@ extern "C" {
 typedef struct {
     char name[33];       // boreale-link's BL_APP_MODULE_MAX
     char version[SYNC_VERSION_MAX];
+    unsigned session;   // which opening of it, so that the next one is seen
 } SyncRelayModule;
 
 #ifdef __cplusplus

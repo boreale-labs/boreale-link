@@ -1860,11 +1860,15 @@ static size_t host_notices(void *ctx, char *out, size_t cap)
 
 // An order for another homebrew's module (the broker brought it): handed to
 // the session of that module, which fetches it by bl:link.
+static void relay_clock(void);
+
 static void host_relay(void *ctx, const char *rel, const void *payload, size_t len, bool retained)
 {
     (void)ctx;
+    relay_clock();   // a retained order's age is judged on it
     mutexLock(&g_lock);
     g_relay.guarded = sync_engine_guarded(&g_engine);
+    g_relay.order_ttl_min = sync_engine_order_ttl(&g_engine);
     agent_relay_deliver(&g_relay, rel, payload, len, retained);
     mutexUnlock(&g_lock);
 }
@@ -2110,6 +2114,28 @@ static void relay_clear_revoked(void)
         if (sync_engine_publish_relay(&g_engine, topic, "", 0, true) != 0) break;
         ALOG(BL_LOG_INFO, "relay", "app=%s emptied: %.60s, the app was revoked", module, topic);
         mutexLock(&g_lock);
+        agent_access_cleared(&g_relay.access, module, sub);
+        mutexUnlock(&g_lock);
+    }
+}
+
+// The orders done: their retained copy emptied, so that no later opening, nor
+// a restart, hands one over again.
+static void relay_empty_orders(void)
+{
+    size_t at = 0;
+    for (int i = 0; i < 4; i++) {
+        char module[BL_APP_MODULE_MAX], sub[BL_RELAY_SUB_MAX], topic[BL_APP_MODULE_MAX + BL_RELAY_SUB_MAX];
+        mutexLock(&g_lock);
+        // Once the file says so: a restart in between would hand it over again.
+        const bool got = !g_relay.access.topics_dirty &&
+                         agent_relay_to_empty(&g_relay, &at, module, sizeof(module), sub, sizeof(sub));
+        mutexUnlock(&g_lock);
+        if (!got || !bl_relay_topic(module, sub, topic, sizeof(topic))) break;
+        if (sync_engine_publish_relay(&g_engine, topic, "", 0, true) != 0) break;
+        ALOG(BL_LOG_DEBUG, "relay", "app=%s order %.60s emptied: it is done", module, sub);
+        mutexLock(&g_lock);
+        agent_access_emptied(&g_relay.access, module, sub);
         agent_access_cleared(&g_relay.access, module, sub);
         mutexUnlock(&g_lock);
     }
@@ -5082,6 +5108,7 @@ static void relay_pump(void)
         mutexLock(&g_lock);
         const bool got = agent_relay_module_at(&g_relay, i, open[n_open].name, sizeof(open[n_open].name),
                                                open[n_open].version, sizeof(open[n_open].version));
+        open[n_open].session = agent_relay_session_at(&g_relay, i);
         mutexUnlock(&g_lock);
         if (got) n_open++;
     }
@@ -5096,6 +5123,7 @@ static void relay_pump(void)
     mutexUnlock(&g_lock);
     if (!online) return;
     relay_clear_revoked();
+    relay_empty_orders();
     for (int n = 0; n < 4; n++) {
         char topic[BL_APP_MODULE_MAX + BL_RELAY_SUB_MAX];
         size_t len = 0;
