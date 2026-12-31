@@ -83,7 +83,9 @@ typedef struct {
     size_t      out_cap, out_len;
     void       *buf_out;
     size_t      buf_out_cap, buf_out_len;
-    uint32_t    session;   // the IPC session asking, never 0 nor reused (bl:link's holds)
+    uint32_t    session;   // the IPC session asking, never 0 nor reused (bl:link's sessions and holds)
+    const char *identity;  // bl:link, Hello and Open: who asks (bl_grants.h), NULL not said
+    uint64_t    program_id;   // its program id, 0 not known
 } AgentCall;
 
 uint32_t agent_dispatch(AgentShared *s, uint32_t cmd, AgentCall *c);

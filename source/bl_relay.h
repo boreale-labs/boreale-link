@@ -130,6 +130,7 @@ typedef struct {
 #define BL_RELAY_FEATURE_ORDERS   0x1u   // orders handed back (PopOrder)
 #define BL_RELAY_FEATURE_RETAINED 0x2u   // retained documents
 #define BL_RELAY_FEATURE_OUTBOX   0x4u   // waiting backups sent (OutboxHold)
+#define BL_RELAY_FEATURE_PUBLISH  0x8u   // documents published: the parent may give orders only
 
 // Why Open was refused. A value a homebrew does not know is a refusal like
 // another. The values never change meaning, new ones go at the end.
@@ -140,12 +141,12 @@ typedef enum {
     BlRelayReason_AgentTooOld   = 3,   // newer than the agent's: update the agent
     BlRelayReason_NameInvalid   = 4,
     BlRelayReason_NameReserved  = 5,
-    BlRelayReason_Pending       = 6,   // waiting for the parent's agreement (not sent yet)
-    BlRelayReason_Revoked       = 7,   // the parent took it back (not sent yet)
-    BlRelayReason_OtherProgram  = 8,   // the name belongs to another program (not sent yet)
+    BlRelayReason_Pending       = 6,   // waiting for the parent's agreement
+    BlRelayReason_Revoked       = 7,   // the parent refused it or took it back
+    BlRelayReason_OtherProgram  = 8,   // the parent allowed this name to another program
     BlRelayReason_AlreadyOpen   = 9,
     BlRelayReason_NoRoom        = 10,
-    BlRelayReason_Off           = 11,  // the relay is off for this homebrew (not sent yet)
+    BlRelayReason_Off           = 11,  // the homebrew's own switch (`publish=0`)
 } BlRelayReason;
 
 // Open, in buffer. `size` is the sender's sizeof: fields are only added at the

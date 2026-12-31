@@ -22,7 +22,7 @@ SOURCES = [AGENT / "source", ROOT / "modules/playguard/core", ROOT / "modules/pl
 # What each libnx initializer asks sm for (libnx, nx/source/services). All of
 # them must be listed, but for pctl's last resort, which only applications have.
 LIBNX = {
-    "set": ["set"], "setsys": ["set:sys"], "psm": ["psm"], "ts": ["ts"], "apm": ["apm"], "nifm": ["nifm:u"],
+    "set": ["set"], "setsys": ["set:sys"], "psm": ["psm"], "ts": ["ts"], "apm": ["apm"], "nifm": ["nifm:u"], "pminfo": ["pm:info"],
     "spl": ["spl:"], "splCrypto": ["spl:mig"], "fs": ["fsp-srv"], "time": ["time:u"], "pdmqry": ["pdm:qry"], "ssl": ["ssl"],
     "socket": ["bsd:u", "bsd:s", "sfdnsres"], "pctl": ["pctl:a", "pctl:s", "pctl:r"],
 }

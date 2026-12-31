@@ -70,6 +70,13 @@ CONF
 printf 'schema=1\ncheck_versions=0\ncheck_clock=0\nlog_level=verbose\n' > "$SD/config/boreale/agent.conf"
 printf 'schema=1\nname=PlayGuard\nversion=1.4.0\nnro=switch/PlayGuard.nro\npublish=1\n' > "$SD/config/boreale/apps/playguard.conf"
 : > "$SD/switch/PlayGuard.nro"
+# Pulka, installed with its switch on: ours, admitted without a question.
+printf 'schema=1\nname=Pulka\nversion=1.3.0\nnro=switch/Pulka.nro\npublish=1\n' > "$SD/config/boreale/apps/pulka.conf"
+: > "$SD/switch/Pulka.nro"
+# A homebrew under its old name, allowed by the parent.
+GRANTS="$SD/config/boreale/relay-grants.json"
+ALLOWED='"playshelf":{"allowed":true,"publish":true,"orders":true,"programs":["unknown"]}'
+printf '{"schema":1,"apps":{%s}}' "$ALLOWED" > "$GRANTS"
 # PlayGuard last ran on this firmware and let the agent write; the policy is auto.
 mkdir -p "$SD/config/playguard/nand/sysmmc/sync"
 printf 'schema=1\nread_only=0\nfirmware=22.0.0\n' > "$SD/config/playguard/nand/sysmmc/sync/nro_state.txt"
@@ -147,12 +154,30 @@ check "an order for it reaches it" "$WORK/agent.out" '^ORDER pulka pause/set \{"
 
 # Open: the same session with a range of protocols, and why when it is refused.
 say "relay close pulka"
-say "relay app asktime 0.5.0"
+# Another author's app waits for the parent, is allowed, publishes, then is revoked.
+say "relay app asktime 0.5.0 hbl"
+check "an app nobody allowed is refused, waiting" "$WORK/agent.out" '^ERR open asktime refused \(rc 0x0, reason 6\)'
+check "its request is written for the parent" "$SD/config/boreale/relay-requests.json" '"module":"asktime".*"identity":"hbl"'
+ASK='"asktime":{"allowed":true,"publish":true,"orders":true,"programs":["hbl"]}'
+printf '{"schema":1,"apps":{%s,%s}}' "$ALLOWED" "$ASK" > "$GRANTS"
+say "relay app asktime 0.5.0 4200000000000001"
+check "allowed to the loader: a sysmodule under that name is refused" "$WORK/agent.out" '^ERR open asktime refused \(rc 0x0, reason 8\)'
+say "relay app asktime 0.5.0 hbl"
 check "a session opened with Open" "$WORK/agent.out" '^OK open asktime console [0-9a-f]{8} protocol 1'
 say "relay app lantern 1.0.0"
 check "a name kept for Boréale is refused, with its reason" "$WORK/agent.out" '^ERR open lantern refused \(rc 0x0, reason 5\)'
 say 'relay publish asktime state retained {"schema":1}'
 check "its document is relayed" "$WORK/topics" "^$BASE/asktime/state [01] \{\"schema\":1\}"
+check "its retained document is kept track of" "$SD/config/boreale/relay-topics.txt" '^topic=asktime/state$'
+printf '{"schema":1,"apps":{%s,"asktime":{"allowed":false}}}' "$ALLOWED" > "$GRANTS"
+for _ in $(seq 1 30); do grep -q 'topic=asktime' "$SD/config/boreale/relay-topics.txt" || break; sleep 0.5; done
+left=$(mosquitto_sub -p "$PORT" -t "$BASE/asktime/#" -W 2 -v 2>/dev/null || true)
+[ -z "$left" ] && echo "ok   nothing of it is left on the broker" || { echo "FAIL still on the broker: $left"; FAILED=1; }
+say 'relay publish asktime state retained {"schema":1}'
+check "its session is over" "$WORK/agent.out" '^ERR publish refused'
+say "relay close asktime"
+say "relay app asktime 0.5.0 hbl"
+check "and it is told why" "$WORK/agent.out" '^ERR open asktime refused \(rc 0x0, reason 7\)'
 
 : > "$WORK/topics.mark"
 say "crash"

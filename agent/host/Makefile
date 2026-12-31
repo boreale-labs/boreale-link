@@ -29,14 +29,14 @@ CFLAGS  += -DSYNC_COMMON_GRACE_MS=$(COMMON_GRACE_MS)ULL -DSYNC_COMMON_SETTLE_MS=
 
 # Everything the console build compiles (agent/Makefile's CFILES) except what
 # talks to a service: those have a fake in fake_console.c / host_ipc.c.
-REAL := $(LINK)/agent/source/agent_core.c $(LINK)/agent/source/agent_relay.c $(LINK)/agent/source/agent_outbox.c \
+REAL := $(LINK)/agent/source/agent_core.c $(LINK)/agent/source/agent_relay.c $(LINK)/agent/source/agent_access.c $(LINK)/agent/source/agent_outbox.c \
         $(KIT)/core/outbox.c $(KIT)/core/sealed_box.c $(LINK)/modules/lantern/lantern_request.c \
         $(LINK)/third_party/monocypher/monocypher.c $(LINK)/third_party/monocypher/monocypher-ed25519.c \
         $(PG)/core/pure.c $(PG)/core/fw_compat.c $(PG)/core/console_info_pure.c $(KIT)/core/sys_platform.c \
         $(KIT)/core/calendar.c $(KIT)/core/write_guard.c $(KIT)/core/nacp.c \
         $(wildcard $(PG)/sync/*.c) $(PG)/util/playlog.c \
         $(addprefix $(LINK)/source/,bl_json.c mqtt_packet.c mqtt_client.c bl_kv.c bl_link_conf.c bl_console_id.c bl_net.c bl_tls.c bl_session.c \
-          bl_jread.c bl_app.c bl_notices.c bl_relay.c bl_latest.c bl_http.c bl_ntp.c bl_agent_conf.c bl_log.c bl_redact.c bl_trace.c bl_cache.c bl_awake.c bl_pulse.c bl_sign.c)
+          bl_jread.c bl_app.c bl_notices.c bl_relay.c bl_grants.c bl_latest.c bl_http.c bl_ntp.c bl_agent_conf.c bl_log.c bl_redact.c bl_trace.c bl_cache.c bl_awake.c bl_pulse.c bl_sign.c)
 SRC  := $(REAL) $(LINK)/agent/source/main.c $(TOPDIR)/fake_console.c $(TOPDIR)/fake_outbox.c $(TOPDIR)/host_ipc.c $(TOPDIR)/host_main.c
 OBJ  := $(patsubst %.c,$(OUT)/%.o,$(subst /,_,$(subst $(LINK)/,,$(subst $(KIT)/,kit_,$(SRC)))))
 

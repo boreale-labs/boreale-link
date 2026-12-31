@@ -33,6 +33,7 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `source/bl_prefs.{h,c}` | `sd:/config/boreale/prefs.conf`, the look the homebrews share (language, theme, text size, effects, density): each follows it by default and may keep its own. |
 | `source/bl_cache.{h,c}` | `sd:/config/boreale/cache/`, the games' icons and names read from the console, shared by the homebrews: one rule for emptying it (the console language changed, the icons over their bounds). |
 | `source/bl_app.{h,c}` | `sd:/config/boreale/apps/<module>.conf`, the registry of the Boréale homebrews installed: each writes its own file when it starts (name, version, `.nro`, icon, releases, `publish`). The file is also what unlocks the homebrew's module in the agent (`bl_app_unlocks()`). |
+| `source/bl_grants.{h,c}` | Who may use the relay: the parent's grants (`relay-grants.json`) and the apps waiting (`relay-requests.json`), shared by the agent and the screen that asks. See [Who may relay](#who-may-relay). Host-tested (`tests/agent`). |
 | `agent/` | The shared agent sysmodule: the remote link's background process (`bl:link` relay, `pg:agent`), built with boreale-kit's `source/core` next to this library (from an app, or by this repository's CI and releases at `agent/KIT_REF`); a release carries `boreale-link.zip` and its manifest. See [`agent/README.md`](../agent/README.md). |
 | `modules/playguard/sync/sync_rules.{h,c}` | The play timer's local rules, applied by the agent without the remote link: `nand/<system>/rules.json` (the week the parent set, and its `breaks`), the effective week never above it, what to write and what the agent last wrote (`rules_state.txt`). An order that gives limits while the rules are on is kept there as the parent's week (`sync_exec`'s `take_days`), else the next reading would undo it. Pure, host-tested (`tests/rules`); the agent reads and writes the console around it. |
 | `modules/playguard/sync/sync_breaks.{h,c}` | The eye-care pauses: after I minutes of play in a row the day's limit is armed as an alarm at the end of the block; a pause (the play time standing still for P minutes) or playing on starts the next one. The same rule as PlayGuard's `break_logic`. Pure, host-tested (`tests/breaks`). |
@@ -930,11 +931,58 @@ brings the new.
 | `NameInvalid`, `NameReserved` | Nothing they can do: the homebrew's author picks another name |
 | `AlreadyOpen` | Another copy of the homebrew holds the session |
 | `NoRoom` | Two homebrews already relay: close one |
-| `Pending`, `Revoked`, `OtherProgram`, `Off` | Kept for the parent's agreement, not sent yet |
+| `Pending` | Allow this app in PlayGuard or Pulka, then try again |
+| `Revoked` | The parent refused it: they can allow it again in the same place |
+| `OtherProgram` | This name was allowed to another program (or the app is now launched another way): allow it again |
+| `Off` | The app's own switch is off (`publish=0` in its registry file) |
 
 **Names.** A module is 1 to 32 lower-case letters, digits, `_` or `-`. Not for
 a relaying homebrew: the console's own levels, `playguard`, and `boreale`,
-`lantern`, `sillage`, `bivouac`, `atlas`, `aurore`.
+`lantern`, `sillage`, `bivouac`, `atlas`, `aurore`. Other names are free, first
+allowed first served.
+
+### Who may relay
+
+Another author's app relays only once the parent has allowed it. The agent
+decides (`agent/source/agent_access.h`), in this order: `publish=0` in the
+app's registry file refuses it (`Off`); a refusal of the parent refuses it
+(`Revoked`); Pulka, installed with `publish=1`, is admitted without a question;
+else the parent's grant must name the app and the program asking. Nothing
+changes for PlayGuard, which talks `pg:agent`.
+
+The two files are `bl_grants.h`'s, in `config/boreale/`, both `schema` 1:
+
+- `relay-grants.json`, written by the app that asks the parent: under `apps`,
+  one entry per module with `allowed` (without it: no decision), `publish`,
+  `orders` (the two rights), `programs` (the identities it is allowed under, 4
+  at most) and what the writer keeps for its screen (`name`, `granted_at`). 16
+  apps at most. To revoke, set `allowed` to `false` and keep the entry. To
+  allow a program, add the request's `identity` to `programs`.
+- `relay-requests.json`, written by the agent alone: who waits, one entry per
+  module and identity (8 at most, the one asked longest ago makes room), with
+  `name`, `version`, `identity`, `program_id`, `first` and `last`. An entry goes
+  once it is answered.
+
+A grants file of a newer schema counts as absent; one that does not parse keeps
+the last decisions. The agent looks every 2 seconds: a revoked app's session
+ends, and the retained documents it left are emptied on the broker (their list
+is `relay-topics.txt`, 16 topics an app: a seventeenth retained one is
+refused). Publishing without the right answers `AGENT_RC_DENIED`; a session
+without `orders` receives none. `BlRelayOpenReply.features` says which of the
+two it has. `Shutdown` is refused on the session of another author's app.
+
+**What an identity is worth.** The kernel writes the process id beside `Open`;
+the agent asks `pm:info` what it is: `hbl` for any `.nro` (they all run as the
+homebrew loader, so none can be told from another), else the title's or
+sysmodule's program id. `Hello` sends no process id, nor can a Switch 2 be
+asked yet: `unknown`. So the identity catches mistakes and name clashes, and is
+no proof. A homebrew that wants to can still: take the name of an app allowed
+under `hbl` or `unknown`; say it is Pulka while Pulka is installed, publishing
+under `pulka/` and receiving its orders when Pulka is closed; write the grants
+or a registry file itself, since every homebrew writes the whole SD card; talk
+`pg:agent` as PlayGuard does; read `link.conf` and reach the broker without the
+agent; or ask for `Shutdown` on a session that names no module. The agreement
+tells a parent which apps use the link. It does not stop a hostile one.
 
 **Rate.** The agent sends at most 10 publications a second for one module.
 The rest waits, the newest of a topic replacing the one before; four topics
@@ -1006,7 +1054,7 @@ shared broker settings; `tests/app` the registry's files; `tests/cache` the
 shared cache of icons and names; `tests/prefs` the shared look;
 `tests/updates` the update check's file; `tests/latest` the agent's readings (file, version of a tag, a redirect and switchbrew's table, read in pieces); `tests/agent_conf` its settings; `tests/cards` the cards on a Switch 2 (when one is due, its words, a newer file); `tests/pulse` the life marks (when one is due, a wake, the line); `tests/log` the journal's lines, levels, buffer and rotation; `tests/rules` the play timer's local rules (`rules.json`, the week to write, the agent's record); `tests/breaks` the eye-care pauses; `tests/owners` the homebrews given to an account (the file, and their time never counted twice); `tests/apply` the orders for them and for the weekly budget (`break_interval`, `break_pause`, `week_budget`); `tests/http` the GET over a scripted stream (a head of several KB, a redirect, the body in pieces, failures); `tests/ntp` the SNTP packet's checks; `tests/notices` the JSON reader and
 the shared bell's files; `tests/relay` the relay's module and topic rules and its
-queue of orders; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
+queue of orders; `tests/agent` the agent's two services, who may relay and the grants and requests files; `tests/agent` the agent's two services, who may relay and the grants and requests files; `tests/orders` the order's versioned envelope and its shelf life and the clock check (`sync_order_unwrap`, `sync_order_expired`, `sync_order_clock_doubt`, `order_ttl_min`); `tests/session` runs the session against a fake
 broker kept in memory, with a scripted clock (`tests/session/fake_broker.h`, which `tests/engine` shares to run the sync engine's orders: expiry, live orders, clocks, and the group's topics); `tests/group` the linked consoles (the document's schema rule, the file written again, the link on both consoles, what unlinks and what does not, the offline buffer and the reserved part); `tests/common` the time they share (what each console counts for, a console away and its buffer, a console alone, the record's schema rule, settings that differ, the document); `tests/group_activity` the play time they give each other (the files' schema rule, a day of the broker put away, the history asked for and answered a day a message, pages, an answer cut and asked again, the days missed, what is erased); `tests/people` who plays (the schema rule, unknown keys kept, the changes, which of two tables wins); `agent/host/smoke-group.sh` links two host agents on a real Mosquitto, shares a quota between them (a console lost, the broker gone, unlinking), passes who plays from one to the other and has one take the other's history. CI runs them under gcc and
 clang, and builds every source for the Switch in devkitPro's image.
 

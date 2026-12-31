@@ -27,7 +27,14 @@ bool bl_app_module_valid(const char *module)
 bool bl_app_path(const char *module, char *out, size_t cap)
 {
     if (!bl_app_module_valid(module)) return false;
-    const int n = snprintf(out, cap, "%s/%s%s", BL_APPS_DIR, module, BL_APPS_EXT);
+    // A name can come from another program: the path is written with our own
+    // characters, never with the caller's bytes.
+    static const char allowed[] = "abcdefghijklmnopqrstuvwxyz0123456789_-";
+    char name[BL_APP_MODULE_MAX] = {0};
+    for (size_t i = 0; module[i]; i++)
+        for (const char *a = allowed; *a; a++)
+            if (*a == module[i]) name[i] = *a;
+    const int n = snprintf(out, cap, "%s/%s%s", BL_APPS_DIR, name, BL_APPS_EXT);
     return n > 0 && (size_t)n < cap;
 }
 
