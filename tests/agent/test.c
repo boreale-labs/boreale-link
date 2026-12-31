@@ -959,6 +959,49 @@ static void test_traffic_lines(void)
 #undef SAY
 }
 
+static void test_public_relay(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    agent_relay_set_link(&r, "0123abcd", true);
+    allow(&r, "asktime", "unknown", true, true);
+    int a = -1;
+    open_app(&r, &a, "asktime", BL_RELAY_PROTOCOL, BL_RELAY_PROTOCOL);
+    REQUIRE(a >= 0);
+    r.guarded = true;
+    // An app that cannot ask is handed nothing from a public broker without TLS.
+    CHECK(!agent_relay_deliver(&r, "asktime/pause/set", "1", 1, false));
+    r.sessions[a].features |= BL_RELAY_FEATURE_CONFIRMS;
+    CHECK(agent_relay_deliver(&r, "asktime/pause/set", "1", 1, true));
+    static uint8_t out[1 + BL_RELAY_SUB_MAX + BL_RELAY_ORDER_MAX];
+    uint32_t n = 0;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf_out = out;
+    c.buf_out_cap = sizeof(out);
+    c.out = &n;
+    c.out_cap = sizeof(n);
+    CHECK(agent_relay_dispatch(&r, &a, BlRelayCmd_PopOrder, &c) == 0 && n && out[0] == 3);
+    const char *sub = NULL;
+    bool retained = false;
+    CHECK(bl_relay_decode_order(out, n, &sub, NULL, NULL, &retained) && retained && !strcmp(sub, "pause/set"));
+}
+
+static void test_confirms_orders(void)
+{
+    static AgentShared s;
+    agent_shared_init(&s, FULL);
+    const uint8_t yes = 1;
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.in = &yes;
+    c.in_len = 1;
+    s.app_session = s.app_foreground = true;
+    CHECK(call(&s, AgentCmd_ConfirmsOrders, &c) == 0 && s.app_confirms_orders && s.foreground_changed);
+    agent_session_closed(&s);
+    CHECK(!s.app_confirms_orders);
+}
+
 static void test_activity_file(void)
 {
     static BlActivities a;
@@ -1004,6 +1047,8 @@ int main(void)
     test_pushed_documents();
     test_background();
     test_confirms_group();
+    test_confirms_orders();
+    test_public_relay();
     test_sealed_link();
     test_relay();
     test_open();

@@ -6,11 +6,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include "agent_core.h"
 #include "bl_jread.h"
+#include "bl_net.h"
 #include "bl_tls.h"
 #include "outbox.h"
 
@@ -50,6 +52,7 @@ typedef struct {
     // The sending under way.
     const AgentOutboxEnv *env;
     BlIo         inner;
+    bool         clear;     // the stream under way has no TLS
     bool         stopped;   // the app took the box, a game started or the agent is leaving
 } Work;
 
@@ -219,7 +222,15 @@ static int io_open(void *ctx, const char *host, uint16_t port, int timeout_ms, c
 {
     Work *w = ctx;
     if (must_stop(w)) return -1;
-    return w->inner.open(w->inner.ctx, host, port, timeout_ms, err, err_size);
+    const int rc = w->inner.open(w->inner.ctx, host, port, timeout_ms, err, err_size);
+    // Plain HTTP goes to the local network only, judged on the address reached
+    // (SPEC.md § 2.6): nothing is written to another one.
+    if (rc == 0 && w->clear && bl_net_io_local(&w->inner) == 0) {
+        w->inner.close(w->inner.ctx);
+        snprintf(err, err_size, "plain HTTP goes to the local network only");
+        return -1;
+    }
+    return rc;
 }
 
 static int io_write(void *ctx, const void *buf, size_t len, int timeout_ms)
@@ -256,6 +267,7 @@ static BlIo stream_open(void *ctx)
 {
     Stream *s = ctx;
     Work *w = s->w;
+    w->clear = !s->tls;
     if (w->env->io) w->inner = w->env->io(w->env->ctx, s->tls);
     else if (s->tls) w->inner = bl_tls_io(&w->tls, NULL);
     else {
@@ -436,6 +448,33 @@ static Try one_address(const AgentOutboxEnv *env, Work *w, const BlUrl *url, FIL
 
 static int hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c - 'a' + 10; }
 
+// Whether an address of the box may be used. An "https://" one always. An
+// "http://" one only when the app recorded the person's acceptance of it in
+// send.json (`clear_ok`, a list of "host:port"), and with a device key: a bare
+// token never goes in clear (SPEC.md § 2.6).
+static bool may_use(Work *w, const BlUrl *url)
+{
+    if (url->tls) return true;
+    if (!w->has_key) return false;
+    char want[160], one[160];
+    snprintf(want, sizeof(want), strchr(url->host, ':') ? "[%s]:%u" : "%s:%u", url->host, (unsigned)url->port);
+    const int count = bl_jread_parse(w->json, w->json_len, w->toks, ACCESS_TOKENS);
+    if (count < 1 || w->toks[0].type != BlJ_Obj) return false;
+    for (int i = 1, k = 0; k < w->toks[0].size; k++) {
+        const int value = i + 1;
+        if (bl_jread_eq(w->json, &w->toks[i], "clear_ok") && w->toks[value].type == BlJ_Arr) {
+            for (int j = value + 1, n = 0; n < w->toks[value].size; n++) {
+                if ((size_t)(w->toks[j].end - w->toks[j].start) < sizeof(one) && bl_jread_str(w->json, &w->toks[j], one, sizeof(one)) &&
+                    !strcasecmp(one, want))
+                    return true;
+                j = bl_jread_skip(w->toks, count, j);
+            }
+        }
+        i = bl_jread_skip(w->toks, count, value);
+    }
+    return false;
+}
+
 static Try send_box(const AgentOutboxEnv *env, Work *w, FILE *body, OutboxReason *reason)
 {
     uint8_t sha256[32];
@@ -446,14 +485,23 @@ static Try send_box(const AgentOutboxEnv *env, Work *w, FILE *body, OutboxReason
     }
     wipe(w->seed, sizeof(w->seed));
     const char *urls[2] = { w->box.lan_url, w->box.wan_url };
-    bool other = false;
+    bool other = false, usable = false;
     Try t = TRY_LATER;
     for (int i = 0; i < 2; i++) {
         BlUrl url;
         if (!*urls[i] || !bl_url_split(urls[i], &url)) continue;
         if (env->hide) env->hide(env->ctx, url.host);
+        if (!may_use(w, &url)) {
+            ALOG(BL_LOG_WARN, "outbox", "%.64s: an address in plain HTTP not accepted (or no device key): not used", w->box.homebrew);
+            continue;
+        }
+        usable = true;
         t = one_address(env, w, &url, body, sha256, &other, reason);
         if (t != TRY_ELSEWHERE) return t;
+    }
+    if (!usable) {
+        *reason = OUTBOX_REFUSED;
+        return TRY_GIVE_UP;
     }
     // Another server at the only address that answered: not this one's backup.
     // With a second address that said nothing, it may only be away from home.

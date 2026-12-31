@@ -297,7 +297,7 @@ static void link(BlJson *j, const SyncSnapshot *s)
 {
     bl_json_key(j, "link");
     bl_json_obj(j);
-    bl_json_kstr(j, "policy", sync_policy_name(s->conf ? s->conf->policy : SyncPolicy_Ask));
+    bl_json_kstr(j, "policy", sync_policy_name(s->conf ? sync_conf_policy(s->conf) : SyncPolicy_Ask));
     bl_json_kbool(j, "remote_timer_writes", s->conf && s->conf->remote_timer_writes);
     bl_json_kbool(j, "ha_discovery", s->conf && s->conf->ha_discovery);
     bl_json_kbool(j, "agent", s->agent);

@@ -1,6 +1,8 @@
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include "sync_engine.h"
 
+#include "bl_net.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -84,7 +86,13 @@ static BlSessionConf session_conf(const SyncEngine *e)
 
 static int session_subscribe(void *ctx)
 {
-    return subscribe((SyncEngine *)ctx);
+    SyncEngine *e = (SyncEngine *)ctx;
+    // Judged on the address this connection was made to, before anything comes on it.
+    const BlIo *io = &e->session.mqtt.io;
+    e->conf.guarded = !e->conf.tls && (e->broker_local ? e->broker_local(io) : bl_net_io_local(io)) == 0;
+    if (e->conf.guarded)
+        BL_TRACE(BL_LOG_WARN, "sync", "the broker is public and without TLS: orders are confirmed on the console");
+    return subscribe(e);
 }
 
 // Orders not yet handed to the host go with the connection: still retained,
@@ -216,6 +224,25 @@ void sync_engine_restart(SyncEngine *e, const SyncConf *conf, BlIo io)
     sync_engine_reconfigure(e, conf);
 }
 
+bool sync_engine_guarded(const SyncEngine *e)
+{
+    return e->conf.guarded;
+}
+
+// One-shot orders expire after this: a delay turned off does not hold on a
+// broker anyone on the way can write to.
+static uint32_t order_ttl(const SyncEngine *e)
+{
+    return e->conf.guarded && !e->conf.order_ttl_min ? SYNC_ORDER_TTL_MIN : e->conf.order_ttl_min;
+}
+
+// A stamped order done that must still be recognised: while guarded, anyone on
+// the way can send it again, until it would be too old anyway.
+static bool done_kept(SyncEngine *e, const SyncDone *d)
+{
+    return e->conf.guarded && d->ts && !sync_order_expired(now_posix(e), d->ts, order_ttl(e));
+}
+
 void sync_engine_reconfigure(SyncEngine *e, const SyncConf *conf)
 {
     const bool reconnect = strcmp(conf->host, e->conf.host) || conf->port != e->conf.port || conf->tls != e->conf.tls ||
@@ -242,7 +269,9 @@ void sync_engine_reconfigure(SyncEngine *e, const SyncConf *conf)
     BL_TRACE(BL_LOG_DEBUG, "sync", "settings changed: %s%s", reconnect ? "reconnecting" : "kept the connection",
              discovery_off ? ", discovery turned off" : "");
     if (reconnect) sync_engine_stop(e);
+    const bool guarded = !reconnect && e->conf.guarded;   // judged at the connection, which stays
     e->conf = *conf;
+    e->conf.guarded = guarded;
     identity(e);
     const BlSessionConf sc = session_conf(e);
     bl_session_configure(&e->session, &sc, reconnect);   // another broker, or another version asked: "auto" tries 5.0 again
@@ -361,6 +390,10 @@ static bool peer_message(SyncEngine *e, const MqttPublish *msg)
     const size_t bl = strlen(e->base);
     if (bl == pl + 1 + SYNC_ID_LEN && !memcmp(msg->topic, e->base, bl)) return false;   // this console
     if (!sync_group_console_ok(id)) return false;
+    if (e->conf.guarded) {   // nobody can confirm what another console says: nothing of it is taken
+        BL_TRACE(BL_LOG_VERBOSE, "group", "a topic of console ..%s not taken: the broker is public and without TLS", SYNC_GROUP_TAIL(id));
+        return true;
+    }
     const char *rest = msg->topic + pl + 1 + SYNC_ID_LEN + 1;
     const size_t rl = msg->topic_len - (pl + 1 + SYNC_ID_LEN + 1);
     static const struct {
@@ -479,7 +512,7 @@ static void on_message(void *user, const MqttPublish *msg)
             if (e->queue[i].id && !e->queue[i].in_flight && !strcmp(e->queue[i].entity, entity))
                 memset(&e->queue[i], 0, sizeof(e->queue[i]));
         SyncDone *d = find_done(e, entity);
-        if (d) forget_done(e, d);
+        if (d && !done_kept(e, d)) forget_done(e, d);
         BL_TRACE(BL_LOG_VERBOSE, "sync", "order %.40s cleared on the broker", entity);
         return;
     }
@@ -523,9 +556,9 @@ static void on_message(void *user, const MqttPublish *msg)
     // Done already, the clear lost with the connection: cleared again at the
     // next turn. Anything else for this entity took its place.
     SyncDone *done = find_done(e, entity);
-    if (done && msg->retain && done->hash == hash(entity, value) && done->ts == meta.ts) {
-        BL_TRACE(BL_LOG_INFO, "sync", "order %.40s came back after it was done: only cleared", entity);
-        done->back = true;
+    if (done && (msg->retain || done_kept(e, done)) && done->hash == hash(entity, value) && done->ts == meta.ts) {
+        BL_TRACE(BL_LOG_INFO, "sync", "order %.40s came back after it was done: not carried out again", entity);
+        if (msg->retain) done->back = true;
         return;
     }
     if (done) forget_done(e, done);
@@ -740,7 +773,7 @@ static void settle_done(SyncEngine *e)
             d->back = false;
             d->connection = e->session.status.connects;
             clear_order(e, d->entity);
-        } else if (all_back && d->connection != e->session.status.connects) {
+        } else if (all_back && d->connection != e->session.status.connects && !done_kept(e, d)) {
             forget_done(e, d);
         }
     }
@@ -782,16 +815,16 @@ static void process_orders(SyncEngine *e)
             BL_TRACE(BL_LOG_VERBOSE, "sync", "order %.40s is a setting: no delay", q->entity);
         } else if (!q->retained || !q->ts) {
             BL_TRACE(BL_LOG_VERBOSE, "sync", "order %.40s: %s, no delay checked", q->entity, q->retained ? "no stamp" : "live");
-        } else if (sync_order_clock_doubt(now_posix(e), q->ts, e->conf.order_ttl_min) != SyncReason_None) {
+        } else if (sync_order_clock_doubt(now_posix(e), q->ts, order_ttl(e)) != SyncReason_None) {
             // Its age cannot be told: the console's clock is not set, or is
             // behind the sender's (an RTC reset reads as the far past, so an
             // old order would look fresh). Refused and cleared on the broker.
-            const SyncReason doubt = sync_order_clock_doubt(now_posix(e), q->ts, e->conf.order_ttl_min);
+            const SyncReason doubt = sync_order_clock_doubt(now_posix(e), q->ts, order_ttl(e));
             BL_TRACE(BL_LOG_WARN, "sync", "order %.40s refused (%s): stamp %lld, console clock %llu (tolerance %u s): cleared on the broker",
                      q->entity, sync_reason_name(doubt), (long long)q->ts, (unsigned long long)now_posix(e), (unsigned)SYNC_ORDER_SKEW_S);
             reject(e, q, doubt);
             continue;
-        } else if (sync_order_expired(now_posix(e), q->ts, e->conf.order_ttl_min)) {
+        } else if (sync_order_expired(now_posix(e), q->ts, order_ttl(e))) {
             const int64_t age = (int64_t)now_posix(e) - q->ts;
             BL_TRACE(BL_LOG_INFO, "sync", "order %.40s expired: sent %lld s ago, delay %u min (clocks may differ by %u s): ignored, cleared on the broker",
                      q->entity, (long long)age, (unsigned)e->conf.order_ttl_min, (unsigned)SYNC_ORDER_SKEW_S);

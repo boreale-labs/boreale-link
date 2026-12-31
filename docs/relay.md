@@ -163,6 +163,14 @@ that the new ones are refused and counted (`bl_relay_status`).
 Orders reach an open session only. Do not count on one sent while your app was
 closed, retained or not.
 
+### Orders to confirm on the console
+
+When the console reaches a public broker without TLS, anyone on the way can
+write an order. Such an order is handed to your app only if it opened its
+session with `BL_RELAY_FEATURE_CONFIRMS`, and `order.confirm` is then true:
+show it to the person and carry it out only if they accept. Without the
+feature, your app publishes as usual but receives no order from such a broker.
+
 ## Limits
 
 | | |

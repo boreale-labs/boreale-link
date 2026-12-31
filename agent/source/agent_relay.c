@@ -469,7 +469,7 @@ static uint32_t pop_order(AgentRelay *r, AgentRelaySession *s, AgentCall *c)
     if (s->may_orders && bl_relay_queue_pop(&s->orders, &o)) {
         uint8_t *b = (uint8_t *)c->buf_out;
         const size_t sub_len = strlen(o.sub);
-        b[0] = o.retained ? 1 : 0;
+        b[0] = (uint8_t)((o.retained ? 1 : 0) | (o.confirm ? 2 : 0));
         memcpy(b + 1, o.sub, sub_len + 1);
         memcpy(b + 1 + sub_len + 1, o.payload, o.len);
         n = (uint32_t)(1 + sub_len + 1 + o.len);
@@ -772,12 +772,15 @@ bool agent_relay_deliver(AgentRelay *r, const char *rel_topic, const void *paylo
     if (!bl_relay_split(rel_topic, module, sizeof(module), &sub)) return false;
     AgentRelaySession *s = find_module(r, module);
     const bool right = s && s->may_orders;
-    const bool kept = right && bl_relay_queue_push(&s->orders, sub, payload, len, retained);
+    const bool asks = right && (!r->guarded || (s->features & BL_RELAY_FEATURE_CONFIRMS));
+    const bool kept = asks && bl_relay_queue_push(&s->orders, sub, payload, len, retained);
+    if (kept) s->orders.items[(s->orders.head + s->orders.count - 1) % BL_RELAY_QUEUE].confirm = r->guarded;
     const bool topic = bl_relay_sub_ok(sub);
     AgentRelayEvent *e = bl_app_module_valid(module) ? new_line(r, true, 0) : NULL;
     if (e) {
         const char *what = kept ? "received, waiting for the app" :
                            !s ? "dropped: app not open" : !right ? "dropped: no right to orders" :
+                           !asks ? "dropped: the app cannot ask on the console, and the broker is public without TLS" :
                            s->orders.count >= BL_RELAY_QUEUE ? "dropped: queue full" : "dropped: too large or bad topic";
         snprintf(e->text, sizeof(e->text), "app=%s order%s%s %s, %u B: ", module, topic ? " " : "", topic ? sub : "", what,
                  (unsigned)len);

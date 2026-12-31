@@ -84,6 +84,7 @@ static const char *cmd_name(uint32_t cmd)
     case AgentCmd_ReloadConfig: return "ReloadConfig";
     case AgentCmd_GetLog: return "GetLog";
     case AgentCmd_PushGames: return "PushGames";
+    case AgentCmd_ConfirmsOrders: return "ConfirmsOrders";
     default: return "?";
     }
 }

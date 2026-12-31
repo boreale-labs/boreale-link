@@ -99,6 +99,12 @@ typedef enum {
     // console's key; an agent from before answers AGENT_RC_UNKNOWN_CMD: an app
     // seals on a 1 only.
     AgentCmd_SealedLink      = 20,
+    // in u8 1, after Hello: this PlayGuard asks on the console for an order
+    // whose AgentOrder.confirm is set, whatever its policy. Without this, the
+    // agent keeps such an order waiting when the policy is "auto" (the broker
+    // is public and without TLS). An agent from before answers
+    // AGENT_RC_UNKNOWN_CMD. Forgotten as ConfirmsGroup is.
+    AgentCmd_ConfirmsOrders  = 21,
 } AgentCmd;
 
 // Frozen across protocols, as is its reply: any PlayGuard must be able to
@@ -126,7 +132,8 @@ typedef struct {
 typedef struct {
     uint32_t   id;          // 0: no order waiting
     uint8_t    retained;
-    uint8_t    pad[3];
+    uint8_t    confirm;     // ask on the console first (AgentCmd_ConfirmsOrders)
+    uint8_t    pad[2];
     char       entity[SYNC_ENTITY_MAX];
     char       payload[SYNC_PAYLOAD_MAX];
     SyncIntent intent;

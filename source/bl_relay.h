@@ -139,6 +139,10 @@ typedef struct {
 #define BL_RELAY_FEATURE_RETAINED 0x2u   // retained documents
 #define BL_RELAY_FEATURE_OUTBOX   0x4u   // waiting backups sent (OutboxHold)
 #define BL_RELAY_FEATURE_PUBLISH  0x8u   // documents published: the parent may give orders only
+// The homebrew asks on the console before it carries out an order whose
+// `confirm` is set (the broker is public and without TLS). Without it, such
+// orders are not handed to it.
+#define BL_RELAY_FEATURE_CONFIRMS 0x10u
 
 // Why Open was refused. A value a homebrew does not know is a refusal like
 // another. The values never change meaning, new ones go at the end.
@@ -205,7 +209,7 @@ BL_RELAY_SIZE_CHECK(BlRelayOpenReply, BL_RELAY_SIZE_OPEN_REPLY);
 #undef BL_RELAY_SIZE_CHECK
 
 // The buffers of Publish (in) and PopOrder (out): a flags byte (bit 0:
-// retained), the topic below the module's level, a NUL, then the payload.
+// retained; bit 1, orders only: confirm on the console), the topic below the module's level, a NUL, then the payload.
 // `bl_relay_encode_publish` writes one (0: refused, the topic or the payload
 // does not fit); `bl_relay_decode_order` reads one the agent handed back,
 // pointing into `buf` (false: malformed, the topic not terminated or not
@@ -253,6 +257,7 @@ bool bl_relay_split(const char *rel, char *module, size_t module_cap, const char
 // One order waiting for a session.
 typedef struct {
     uint8_t  retained;
+    uint8_t  confirm;     // to be confirmed on the console before it is carried out
     uint16_t len;
     char     sub[BL_RELAY_SUB_MAX];
     char     payload[BL_RELAY_ORDER_MAX];

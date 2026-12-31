@@ -51,6 +51,7 @@ typedef struct {
     const void *payload;
     size_t      payload_len;
     bool        retained;
+    bool        confirm;   // ask on the console first (BL_RELAY_FEATURE_CONFIRMS)
 } BlRelayInOrder;
 uint32_t bl_relay_pop_order(BlRelayInOrder *out, bool *got);
 uint32_t bl_relay_status(BlRelayStatus *out);

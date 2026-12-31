@@ -68,6 +68,7 @@ typedef struct {
     char       password_box[BL_LINK_BOX_MAX];   // the sealed password, "" none
     char       opened[BL_LINK_PASS_MAX];        // what the box holds, once unlocked
     bool       allow_anonymous;                 // connect without a user name
+    char       clear_broker[BL_LINK_HOST_MAX + 8];    // "host:port" accepted without TLS, "" none
     char       console_id[BL_LINK_ID_LEN + 1];  // random, made once; "" not yet
     char       console_name[BL_LINK_NAME_MAX];  // "" the console's own
     char       topic_prefix[BL_LINK_PREFIX_MAX];      // "boreale"
@@ -123,6 +124,16 @@ bool bl_link_conf_set_password(BlLinkConf *c, const char *password);
 //   - no agent is installed, or the running one answers AgentCmd_SealedLink.
 // The agent never writes link.conf.
 bool bl_link_conf_seal(BlLinkConf *c, const BlLinkKey *key);
+
+// A broker without TLS. The person is warned and accepts it for one address,
+// host and port: kept as `clear_broker=`, so another address asks again, and
+// gone once TLS is on. A broker already set without TLS keeps working: this is
+// what tells a screen whether the warning was answered, it blocks nothing.
+bool bl_link_conf_clear_accepted(const BlLinkConf *c);
+// The person accepted the broker as set now; false with TLS on or no host.
+bool bl_link_conf_accept_clear(BlLinkConf *c);
+// The acceptance withdrawn.
+void bl_link_conf_forget_clear(BlLinkConf *c);
 
 // 8 lower-case hex digits.
 bool bl_link_id_valid(const char *id);

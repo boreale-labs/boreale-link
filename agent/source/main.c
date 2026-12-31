@@ -1210,6 +1210,7 @@ static size_t own_state(char *out, size_t cap)
 static size_t host_state(void *ctx, char *out, size_t cap)
 {
     (void)ctx;
+    g_conf.guarded = sync_engine_guarded(&g_engine);   // the policy it says
     // PlayGuard in front: its document (it is the one reading pctl now).
     mutexLock(&g_lock);
     const bool front = agent_app_in_front(&g_shared);
@@ -1456,6 +1457,9 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
                        bool retained, SyncOutcome *out)
 {
     (void)ctx;
+    // The broker public and without TLS: "auto" is "ask" (sync_conf_policy).
+    g_conf.guarded = sync_engine_guarded(&g_engine);
+    const SyncPolicy policy = sync_conf_policy(&g_conf);
     // Extra time for one linked console is the group's (counted once, whichever
     // console plays it). Under "ask" too when PlayGuard is here to confirm it
     // for the group; an older one confirms it for this console only.
@@ -1464,7 +1468,7 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
     mutexUnlock(&g_lock);
     SyncIntent shared;
     bool for_group = false;
-    if (intent->kind == SyncIntent_BonusTime && (g_conf.policy == SyncPolicy_Auto || confirms) && bonus_is_the_groups()) {
+    if (intent->kind == SyncIntent_BonusTime && (policy == SyncPolicy_Auto || confirms) && bonus_is_the_groups()) {
         ALOG(BL_LOG_INFO, "order", "#%u %.40s: this console is linked, the %u min are the group's", (unsigned)id, entity, (unsigned)intent->minutes);
         shared = *intent;
         shared.kind = SyncIntent_GroupBonusTime;
@@ -1479,7 +1483,7 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
         ALOG(BL_LOG_DEBUG, "order", "#%u %.40s%s: kind %d, for the group, the agent's own", (unsigned)id, entity, retained ? " (retained)" : "",
              (int)intent->kind);
         ALOG(BL_LOG_VERBOSE, "order", "#%u payload %.100s", (unsigned)id, payload);
-        if (g_conf.policy != SyncPolicy_Auto) {
+        if (policy != SyncPolicy_Auto) {
             // Nothing to ask about an order that would be refused, or that changes nothing.
             if (!group_needs_answer(intent, entity, for_group, out)) {
                 ALOG(BL_LOG_INFO, "order", "%s: %s", entity, out->applied ? "applied" : sync_reason_name(out->reason));
@@ -1493,6 +1497,7 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
                 memset(&o, 0, sizeof(o));
                 o.id = id;
                 o.retained = retained;
+                o.confirm = g_conf.guarded;
                 snprintf(o.entity, sizeof(o.entity), "%s", entity);
                 snprintf(o.payload, sizeof(o.payload), "%s", payload);
                 o.intent = *intent;
@@ -1520,11 +1525,14 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
     mutexLock(&g_lock);
     const bool front = agent_app_in_front(&g_shared);
     bool handed = false;
-    if (front) {
+    // An app that does not know `confirm` would carry out under its "auto".
+    const bool unasked = g_conf.guarded && g_conf.policy == SyncPolicy_Auto && !g_shared.app_confirms_orders;
+    if (front && !unasked) {
         AgentOrder o;
         memset(&o, 0, sizeof(o));
         o.id = id;
         o.retained = retained;
+        o.confirm = g_conf.guarded;
         snprintf(o.entity, sizeof(o.entity), "%s", entity);
         snprintf(o.payload, sizeof(o.payload), "%s", payload);
         o.intent = *intent;
@@ -1534,15 +1542,16 @@ static bool host_order(void *ctx, uint32_t id, const SyncIntent *intent, const c
     ALOG(BL_LOG_DEBUG, "order", "#%u %.40s%s: kind %d, %s", (unsigned)id, entity, retained ? " (retained)" : "", (int)intent->kind,
          front ? (handed ? "handed to PlayGuard" : "PlayGuard is busy") : "PlayGuard is not in front");
     ALOG(BL_LOG_VERBOSE, "order", "#%u payload %.100s", (unsigned)id, payload);
-    if (front) {
+    if (front && !unasked) {
         if (handed) return false;   // PlayGuard answers it (OrderResult)
         out->reason = SyncReason_Busy;
         return true;
     }
     // On its own the agent only carries out orders under "auto"; with "ask"
     // they wait (retained) for PlayGuard to confirm them on the console.
-    if (g_conf.policy != SyncPolicy_Auto) {
-        ALOG(BL_LOG_INFO, "order", "#%u %.40s waits for PlayGuard (policy ask)", (unsigned)id, entity);
+    if (policy != SyncPolicy_Auto) {
+        ALOG(BL_LOG_INFO, "order", "#%u %.40s waits for PlayGuard (%s)", (unsigned)id, entity,
+             g_conf.guarded ? "the broker is public without TLS: confirmed on the console" : "policy ask");
         out->reason = SyncReason_Waiting;
         return true;
     }
@@ -1855,6 +1864,7 @@ static void host_relay(void *ctx, const char *rel, const void *payload, size_t l
 {
     (void)ctx;
     mutexLock(&g_lock);
+    g_relay.guarded = sync_engine_guarded(&g_engine);
     agent_relay_deliver(&g_relay, rel, payload, len, retained);
     mutexUnlock(&g_lock);
 }
