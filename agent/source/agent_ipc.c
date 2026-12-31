@@ -65,6 +65,7 @@ static const char *relay_cmd_name(uint32_t cmd)
 {
     switch (cmd) {
     case BlRelayCmd_Hello: return "Hello";
+    case BlRelayCmd_Open: return "Open";
     case BlRelayCmd_Publish: return "Publish";
     case BlRelayCmd_PopOrder: return "PopOrder";
     case BlRelayCmd_Status: return "Status";

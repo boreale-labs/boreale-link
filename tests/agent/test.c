@@ -257,6 +257,98 @@ static void test_relay(void)
     CHECK(agent_dispatch(&s, 99, &c) == AGENT_RC_NO_SESSION || agent_dispatch(&s, 99, &c) == AGENT_RC_UNKNOWN_CMD);
 }
 
+static uint32_t relay_publish(AgentRelay *r, int *slot, const char *sub, const char *payload);
+
+static BlRelayOpenReply open_app(AgentRelay *r, int *slot, const char *module, uint16_t min, uint16_t max)
+{
+    BlRelayOpen in;
+    memset(&in, 0, sizeof(in));
+    in.size = sizeof(in);
+    in.min_protocol = min;
+    in.max_protocol = max;
+    in.features = BL_RELAY_FEATURE_ORDERS;
+    snprintf(in.module, sizeof(in.module), "%s", module);
+    snprintf(in.version, sizeof(in.version), "%s", FULL);
+    snprintf(in.name, sizeof(in.name), "Ask for Time");
+    BlRelayOpenReply rep;
+    memset(&rep, 0xAA, sizeof(rep));
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf = &in;
+    c.buf_len = sizeof(in);
+    c.buf_out = &rep;
+    c.buf_out_cap = sizeof(rep);
+    CHECK(agent_relay_dispatch(r, slot, BlRelayCmd_Open, &c) == 0 && c.buf_out_len == sizeof(rep));
+    return rep;
+}
+
+static void test_open(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    agent_relay_set_link(&r, "0123abcd", true);
+    int a = -1, b = -1, none = -1;
+    BlRelayOpenReply rep = open_app(&r, &a, "asktime", 1, 3);
+    CHECK(rep.reason == BlRelayReason_Ok && rep.protocol == 1 && a >= 0 && rep.size == sizeof(rep));
+    CHECK(rep.features == (BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED) && !strcmp(rep.console_id, "0123abcd"));
+    CHECK(rep.payload_max == BL_RELAY_PAYLOAD_MAX && rep.order_max == BL_RELAY_ORDER_MAX && rep.publish_per_s == 10);
+    char module[BL_APP_MODULE_MAX], version[AGENT_VERSION_MAX];
+    CHECK(agent_relay_module_at(&r, a, module, sizeof(module), version, sizeof(version)) && !strcmp(version, FULL));
+
+    CHECK(open_app(&r, &none, "asktime", 1, 1).reason == BlRelayReason_AlreadyOpen);
+    CHECK(open_app(&r, &a, "other", 1, 1).reason == BlRelayReason_AlreadyOpen);   // the session has its module
+    CHECK(open_app(&r, &none, "lantern", 1, 1).reason == BlRelayReason_NameReserved);
+    CHECK(open_app(&r, &none, "playguard", 1, 1).reason == BlRelayReason_NameReserved);
+    CHECK(open_app(&r, &none, "Ask", 1, 1).reason == BlRelayReason_NameInvalid);
+    CHECK(open_app(&r, &none, "newer", 2, 3).reason == BlRelayReason_AgentTooOld);
+    CHECK(open_app(&r, &none, "older", 0, 0).reason == BlRelayReason_AppTooOld);
+    CHECK(open_app(&r, &b, "second", 1, 1).reason == BlRelayReason_Ok);
+    CHECK(open_app(&r, &none, "third", 1, 1).reason == BlRelayReason_NoRoom && none == -1);
+
+    // A request cut before the module's end, and no buffer to answer in.
+    uint8_t cut[12] = { sizeof(cut) };
+    uint8_t out[BL_RELAY_SIZE_OPEN_REPLY];
+    AgentCall c;
+    memset(&c, 0, sizeof(c));
+    c.buf = cut;
+    c.buf_len = sizeof(cut);
+    c.buf_out = out;
+    c.buf_out_cap = sizeof(out);
+    CHECK(agent_relay_dispatch(&r, &none, BlRelayCmd_Open, &c) == AGENT_RC_BAD_INPUT);
+    c.buf_out = NULL;
+    CHECK(agent_relay_dispatch(&r, &none, BlRelayCmd_Open, &c) == AGENT_RC_BAD_INPUT);
+}
+
+// Ten publications a second for a module: the others wait, the newest of a topic.
+static void test_rate(void)
+{
+    static AgentRelay r;
+    agent_relay_init(&r);
+    int a = -1, b = -1;
+    CHECK(open_app(&r, &a, "asktime", 1, 1).reason == BlRelayReason_Ok);
+    char topic[BL_APP_MODULE_MAX + BL_RELAY_SUB_MAX];
+    static char out[BL_RELAY_PAYLOAD_MAX];
+    size_t n = 0;
+    bool retained = false;
+    uint64_t t = 5000;
+    for (int i = 0; i < BL_RELAY_PUBLISH_PER_S; i++) {
+        CHECK(relay_publish(&r, &a, "state", "x") == 0);
+        CHECK(agent_relay_take_publish(&r, t, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    }
+    CHECK(relay_publish(&r, &a, "state", "late") == 0);
+    CHECK(!agent_relay_take_publish(&r, t, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    // Another module is not held back by it.
+    CHECK(open_app(&r, &b, "other", 1, 1).reason == BlRelayReason_Ok);
+    CHECK(relay_publish(&r, &b, "state", "y") == 0);
+    CHECK(agent_relay_take_publish(&r, t, topic, sizeof(topic), out, sizeof(out), &n, &retained) && !strcmp(topic, "other/state"));
+    // Closing and opening again gives nothing back.
+    agent_relay_closed(&r, a);
+    a = -1;
+    CHECK(open_app(&r, &a, "asktime", 1, 1).reason == BlRelayReason_Ok && relay_publish(&r, &a, "state", "late") == 0);
+    CHECK(!agent_relay_take_publish(&r, t + 99, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    CHECK(agent_relay_take_publish(&r, t + 100, topic, sizeof(topic), out, sizeof(out), &n, &retained) && n == 4);
+}
+
 // A manager that asked the agent to leave and never came back (it crashed, the
 // console slept): the agent returns by itself, the rules with it.
 static void test_leaving_ends(void)
@@ -359,15 +451,15 @@ static void test_unsent(void)
     size_t n = 0;
     bool retained = false;
     CHECK(relay_publish(&r, &slot, "state", "one") == 0);
-    CHECK(agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    CHECK(agent_relay_take_publish(&r, 1000, topic, sizeof(topic), out, sizeof(out), &n, &retained));
     CHECK(agent_relay_put_back(&r, topic, out, n, retained));
     n = 0;
-    CHECK(agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    CHECK(agent_relay_take_publish(&r, 1000, topic, sizeof(topic), out, sizeof(out), &n, &retained));
     CHECK(!strcmp(topic, "pulka/state") && n == 3 && !memcmp(out, "one", 3) && retained);
     CHECK(relay_publish(&r, &slot, "state", "two") == 0);
     CHECK(!agent_relay_put_back(&r, topic, out, n, retained));
-    CHECK(agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained) && !memcmp(out, "two", 3));
-    CHECK(!agent_relay_take_publish(&r, topic, sizeof(topic), out, sizeof(out), &n, &retained));
+    CHECK(agent_relay_take_publish(&r, 1000, topic, sizeof(topic), out, sizeof(out), &n, &retained) && !memcmp(out, "two", 3));
+    CHECK(!agent_relay_take_publish(&r, 1000, topic, sizeof(topic), out, sizeof(out), &n, &retained));
     agent_relay_closed(&r, slot);
     CHECK(!agent_relay_put_back(&r, "pulka/state", "x", 1, true));
 
@@ -440,6 +532,8 @@ int main(void)
     test_background();
     test_confirms_group();
     test_relay();
+    test_open();
+    test_rate();
     test_leaving_ends();
     test_holds();
     test_records_file();

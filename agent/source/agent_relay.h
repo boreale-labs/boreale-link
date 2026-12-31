@@ -22,7 +22,8 @@ extern "C" {
 #endif
 
 #define AGENT_RELAY_SESSIONS 2
-#define AGENT_RELAY_OUTBOX   4    // publications waiting, per session
+#define AGENT_RELAY_OUTBOX   BL_RELAY_OUTBOX
+#define AGENT_RELAY_RATES    4    // modules whose publishing rate is kept, open or not
 #define AGENT_RELAY_HOLDS    4    // waiting backups held by their apps
 #define AGENT_HOMEBREW_MAX   129  // a homebrew's id, with its NUL (outbox.h's)
 
@@ -41,6 +42,9 @@ typedef struct {
     bool          open;
     char          module[BL_APP_MODULE_MAX];
     char          version[AGENT_VERSION_MAX];
+    char          name[BL_APP_NAME_MAX];   // Open's, "" none
+    uint16_t      protocol;
+    uint32_t      features;                // Open's (Hello: orders and retained documents)
     BlRelayQueue  orders;
     AgentRelayOut out[AGENT_RELAY_OUTBOX];
 } AgentRelaySession;
@@ -50,8 +54,17 @@ typedef struct {
     char     homebrew[AGENT_HOMEBREW_MAX];
 } AgentRelayHold;
 
+// What a module may still send now: BL_RELAY_PUBLISH_PER_S a second, kept by
+// name so that closing and opening again gives nothing back.
+typedef struct {
+    char     module[BL_APP_MODULE_MAX];
+    uint32_t left;       // in thousandths of a publication
+    uint64_t at;         // when `left` was counted
+} AgentRelayRate;
+
 typedef struct {
     AgentRelaySession sessions[AGENT_RELAY_SESSIONS];
+    AgentRelayRate    rates[AGENT_RELAY_RATES];
     AgentRelayHold    holds[AGENT_RELAY_HOLDS];
     char              sending[AGENT_HOMEBREW_MAX];   // the box the agent is at ("" none)
     bool              backups;    // the agent sends waiting backups: false, the holds are unknown commands
@@ -73,7 +86,7 @@ void agent_relay_set_version(AgentRelay *r, const char *version);
 // after BL_RELAY_LEAVE_MS crashed, and is not waited for.
 bool agent_relay_leaving(AgentRelay *r, uint64_t now_ms);
 
-// A bl:link request on session `*slot` (-1: none yet; Hello sets it). The
+// A bl:link request on session `*slot` (-1: none yet; Hello or Open sets it). The
 // publication buffer is: one byte of flags (bit 0: retained), the topic
 // below the module's level, a NUL, then the payload; an order comes back in
 // the same shape, in the output buffer, with its length (0: none waiting) in
@@ -91,10 +104,11 @@ bool agent_relay_send_begin(AgentRelay *r, const char *homebrew);
 void agent_relay_send_end(AgentRelay *r);
 bool agent_relay_held(const AgentRelay *r, const char *homebrew);
 
-// The main loop's side. Moves the oldest publication of any session into
-// `topic` (`<module>/<sub>`, to append to the base) and `payload`; false when
-// none is waiting or a buffer is too small (the publication is kept).
-bool agent_relay_take_publish(AgentRelay *r, char *topic, size_t topic_cap, void *payload, size_t payload_cap,
+// The main loop's side. Moves a waiting publication into `topic` (`<module>/<sub>`, to append to the
+// base) and `payload`; false when none is waiting, when those waiting are of
+// modules that sent their share for this second, or when a buffer is too small
+// (the publication is kept).
+bool agent_relay_take_publish(AgentRelay *r, uint64_t now_ms, char *topic, size_t topic_cap, void *payload, size_t payload_cap,
                               size_t *payload_len, bool *retained);
 // One taken that the connection was lost on: waits again. False: the session
 // is gone or full, or a newer one waits on that topic.

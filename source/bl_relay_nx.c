@@ -116,13 +116,47 @@ bool bl_relay_available(void)
     return s_open || agent_there();
 }
 
-bool bl_relay_open(const char *module, const char *version, BlRelayHelloReply *reply, uint32_t *result)
+// Hello, for an agent from before Open: `r` filled with what it says.
+static bool say_hello(const char *module, const char *version, BlRelayOpenReply *r, uint32_t *result)
 {
-    BlRelayHelloReply local;
-    BlRelayHelloReply *r = reply ? reply : &local;
+    BlRelayHello hello;
+    BlRelayHelloReply said;
+    memset(&hello, 0, sizeof(hello));
+    memset(&said, 0, sizeof(said));
+    hello.protocol = 1;
+    snprintf(hello.module, sizeof(hello.module), "%s", module);
+    snprintf(hello.version, sizeof(hello.version), "%s", version);
+    const Result rc = checked(serviceDispatchInOut(&s_srv, BlRelayCmd_Hello, hello, said));
+    if (result) *result = rc;
+    if (R_FAILED(rc) || !said.accepted) return false;
+    r->protocol = 1;
+    r->reason = BlRelayReason_Ok;
+    r->features = BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED;
+    memcpy(r->console_id, said.console_id, sizeof(r->console_id));
+    r->online = said.online;
+    // Hello's field cut a full build's version: the agent gets the whole one apart.
+    // An agent from before the command answers "unknown": it keeps the cut one.
+    if (strlen(version) >= BL_RELAY_WIRE_VERSION_MAX && strlen(version) < BL_RELAY_VERSION_MAX) {
+        serviceDispatch(&s_srv, BlRelayCmd_SetVersion, .buffer_attrs = { SfBufferAttr_In | SfBufferAttr_HipcMapAlias },
+                        .buffers = { { version, strlen(version) } });
+    }
+    return true;
+}
+
+bool bl_relay_open_app(const char *module, const char *version, const char *name, uint32_t features,
+                       BlRelayOpenReply *reply, uint32_t *result)
+{
+    BlRelayOpenReply local;
+    BlRelayOpenReply *r = reply ? reply : &local;
     memset(r, 0, sizeof(*r));
+    r->size = sizeof(*r);
+    r->reason = BlRelayReason_Unsaid;
     if (result) *result = 0;
-    if (!bl_relay_module_ok(module)) return false;
+    const BlRelayReason bad = bl_relay_module_reason(module);
+    if (bad != BlRelayReason_Ok) {
+        r->reason = (uint16_t)bad;
+        return false;
+    }
     if (!s_open) {
         if (!agent_there()) return false;
         const Result rc = agent_session(&s_srv);
@@ -130,24 +164,51 @@ bool bl_relay_open(const char *module, const char *version, BlRelayHelloReply *r
         if (R_FAILED(rc)) return false;
         s_open = true;
     }
-    BlRelayHello hello;
-    memset(&hello, 0, sizeof(hello));
-    hello.protocol = BL_RELAY_PROTOCOL;
-    snprintf(hello.module, sizeof(hello.module), "%s", module);
-    snprintf(hello.version, sizeof(hello.version), "%s", version ? version : "");
-    const Result rc = checked(serviceDispatchInOut(&s_srv, BlRelayCmd_Hello, hello, *r));
+    BlRelayOpen in;
+    uint8_t out[sizeof(BlRelayOpenReply)];
+    memset(&in, 0, sizeof(in));
+    memset(out, 0, sizeof(out));
+    in.size = sizeof(in);
+    in.min_protocol = BL_RELAY_PROTOCOL_MIN;
+    in.max_protocol = BL_RELAY_PROTOCOL;
+    in.features = features;
+    snprintf(in.module, sizeof(in.module), "%s", module);
+    snprintf(in.version, sizeof(in.version), "%s", version ? version : "");
+    snprintf(in.name, sizeof(in.name), "%s", name ? name : "");
+    // The kernel writes this process's id beside the request: the agent will tell
+    // programs apart by it.
+    const Result rc = checked(serviceDispatch(&s_srv, BlRelayCmd_Open,
+                                              .buffer_attrs = { SfBufferAttr_In | SfBufferAttr_HipcMapAlias,
+                                                                SfBufferAttr_Out | SfBufferAttr_HipcMapAlias },
+                                              .buffers = { { &in, sizeof(in) }, { out, sizeof(out) } },
+                                              .in_send_pid = true));
     if (result) *result = rc;
-    if (R_FAILED(rc) || !r->accepted) {
-        bl_relay_close();   // another protocol, a refused module, no room: nothing more to say
-        return false;
+    bool ok = false;
+    if (R_SUCCEEDED(rc)) {
+        BlRelayOpenReply said;
+        if (bl_relay_open_reply_read(out, sizeof(out), &said)) {
+            *r = said;
+            ok = said.reason == BlRelayReason_Ok;
+        }
+    } else if (s_open) {
+        ok = say_hello(module, version ? version : "", r, result);   // an agent from before Open
     }
-    // Hello's field cut a full build's version: the agent gets the whole one apart.
-    // An agent from before the command answers "unknown": it keeps the cut one.
-    if (version && strlen(version) >= BL_RELAY_WIRE_VERSION_MAX && strlen(version) < BL_RELAY_VERSION_MAX) {
-        serviceDispatch(&s_srv, BlRelayCmd_SetVersion, .buffer_attrs = { SfBufferAttr_In | SfBufferAttr_HipcMapAlias },
-                        .buffers = { { version, strlen(version) } });
+    if (!ok) bl_relay_close();   // nothing more to say on this session
+    return ok;
+}
+
+bool bl_relay_open(const char *module, const char *version, BlRelayHelloReply *reply, uint32_t *result)
+{
+    BlRelayOpenReply r;
+    const bool ok = bl_relay_open_app(module, version, NULL, BL_RELAY_FEATURE_ORDERS | BL_RELAY_FEATURE_RETAINED, &r, result);
+    if (reply) {
+        memset(reply, 0, sizeof(*reply));
+        reply->protocol = r.protocol;
+        memcpy(reply->console_id, r.console_id, sizeof(reply->console_id));
+        reply->online = r.online;
+        reply->accepted = ok ? 1 : 0;
     }
-    return true;
+    return ok;
 }
 
 bool bl_relay_connected(void)
@@ -294,6 +355,21 @@ bool bl_relay_open(const char *module, const char *version, BlRelayHelloReply *r
     (void)module;
     (void)version;
     if (reply) memset(reply, 0, sizeof(*reply));
+    if (result) *result = 0;
+    return false;
+}
+
+bool bl_relay_open_app(const char *module, const char *version, const char *name, uint32_t features,
+                       BlRelayOpenReply *reply, uint32_t *result)
+{
+    (void)module;
+    (void)version;
+    (void)name;
+    (void)features;
+    if (reply) {
+        memset(reply, 0, sizeof(*reply));
+        reply->reason = BlRelayReason_Unsaid;
+    }
     if (result) *result = 0;
     return false;
 }

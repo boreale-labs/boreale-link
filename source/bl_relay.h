@@ -30,12 +30,17 @@ extern "C" {
 // exchange, or to a command's meaning, raises it; an agent that speaks another
 // one refuses the session and the homebrew falls back to its own connection.
 #define BL_RELAY_PROTOCOL 1
+// The oldest one the agent still serves: the current and the previous one, the
+// previous one for 12 months at least after the release that brings the new.
+#define BL_RELAY_PROTOCOL_MIN 1
 
 #define BL_RELAY_SUB_MAX     96     // a topic below the module's level, with its NUL
 #define BL_RELAY_PAYLOAD_MAX 4096   // one document (the session receives larger ones, for the linked consoles)
 #define BL_RELAY_ORDER_MAX   256    // one order's payload: orders are short
 #define BL_RELAY_LEAVE_MS    120000 // Shutdown without Resume nor an end of the process: the manager is gone, the agent comes back
 #define BL_RELAY_QUEUE       8      // orders kept for a session before the oldest ones wait at the broker
+#define BL_RELAY_OUTBOX      4      // publications waiting in the agent, per session
+#define BL_RELAY_PUBLISH_PER_S 10   // publications sent a second for one module: the rest waits its turn
 
 typedef enum {
     BlRelayCmd_Hello    = 0,   // in: protocol, module, version. out: accepted, console id, online
@@ -55,6 +60,11 @@ typedef enum {
     // Once 0, the box is the session's until it releases it or ends.
     BlRelayCmd_OutboxHold    = 10,
     BlRelayCmd_OutboxRelease = 11,  // control. in buffer: the homebrew's id
+    // Opens a session, as Hello does, with a range of protocols, the features
+    // and a reason when refused. in buffer: BlRelayOpen, out buffer:
+    // BlRelayOpenReply, both growing at their end. The caller's process id
+    // goes with it. An agent from before it answers an error: say Hello.
+    BlRelayCmd_Open          = 12,
     // kaiHEN plugin only, first on a session: the rest of it is the relay's.
     // Outside `pg:agent`'s numbers (AgentCmd_*): a plugin from before it answers
     // an unknown command, and the homebrew keeps its own connection.
@@ -115,6 +125,63 @@ typedef struct {
     uint8_t  pad;
 } BlRelayInfo;
 
+// What a side does (BlRelayOpen.features: what the homebrew uses;
+// BlRelayOpenReply.features: what this agent offers).
+#define BL_RELAY_FEATURE_ORDERS   0x1u   // orders handed back (PopOrder)
+#define BL_RELAY_FEATURE_RETAINED 0x2u   // retained documents
+#define BL_RELAY_FEATURE_OUTBOX   0x4u   // waiting backups sent (OutboxHold)
+
+// Why Open was refused. A value a homebrew does not know is a refusal like
+// another. The values never change meaning, new ones go at the end.
+typedef enum {
+    BlRelayReason_Ok            = 0,
+    BlRelayReason_Unsaid        = 1,   // an agent from before Open: it gives no reason
+    BlRelayReason_AppTooOld     = 2,   // the homebrew's protocols are older than the agent's: update it
+    BlRelayReason_AgentTooOld   = 3,   // newer than the agent's: update the agent
+    BlRelayReason_NameInvalid   = 4,
+    BlRelayReason_NameReserved  = 5,
+    BlRelayReason_Pending       = 6,   // waiting for the parent's agreement (not sent yet)
+    BlRelayReason_Revoked       = 7,   // the parent took it back (not sent yet)
+    BlRelayReason_OtherProgram  = 8,   // the name belongs to another program (not sent yet)
+    BlRelayReason_AlreadyOpen   = 9,
+    BlRelayReason_NoRoom        = 10,
+    BlRelayReason_Off           = 11,  // the relay is off for this homebrew (not sent yet)
+} BlRelayReason;
+
+// Open, in buffer. `size` is the sender's sizeof: fields are only added at the
+// end, a reader takes what both know and leaves the rest at 0.
+typedef struct {
+    uint32_t size;
+    uint16_t min_protocol, max_protocol;       // the range the homebrew speaks
+    uint32_t features;                         // BL_RELAY_FEATURE_* it uses
+    char     module[BL_APP_MODULE_MAX];
+    char     version[BL_RELAY_VERSION_MAX];    // whole: no SetVersion after it
+    char     name[BL_APP_NAME_MAX];            // shown to the parent ("" none: the module)
+    uint8_t  pad[2];
+} BlRelayOpen;
+
+// Open, out buffer. Grows as BlRelayOpen does.
+typedef struct {
+    uint32_t size;
+    uint16_t protocol;       // the one chosen (0: refused)
+    uint16_t reason;         // BlRelayReason
+    uint32_t features;       // BL_RELAY_FEATURE_* of the agent
+    uint32_t payload_max;    // one document
+    uint16_t order_max;      // one order's payload
+    uint16_t sub_max;        // a topic below the module, with its NUL
+    uint8_t  order_queue;    // orders kept for the session
+    uint8_t  publish_queue;  // publications waiting in the agent
+    uint16_t publish_per_s;  // publications sent a second
+    char     console_id[BL_RELAY_ID_LEN + 1];
+    uint8_t  online;
+    uint8_t  pad[2];
+} BlRelayOpenReply;
+
+#define BL_RELAY_SIZE_OPEN        160
+#define BL_RELAY_SIZE_OPEN_REPLY  36
+// What a reply must hold to be read at all: its size, protocol and reason.
+#define BL_RELAY_OPEN_REPLY_MIN   8
+
 #ifdef __cplusplus
 #define BL_RELAY_SIZE_CHECK(type, size) static_assert(sizeof(type) == (size), #type ": bump BL_RELAY_PROTOCOL")
 #else
@@ -124,6 +191,8 @@ BL_RELAY_SIZE_CHECK(BlRelayHello, BL_RELAY_SIZE_HELLO);
 BL_RELAY_SIZE_CHECK(BlRelayHelloReply, BL_RELAY_SIZE_HELLO_REPLY);
 BL_RELAY_SIZE_CHECK(BlRelayStatus, BL_RELAY_SIZE_STATUS);
 BL_RELAY_SIZE_CHECK(BlRelayInfo, BL_RELAY_SIZE_INFO);
+BL_RELAY_SIZE_CHECK(BlRelayOpen, BL_RELAY_SIZE_OPEN);
+BL_RELAY_SIZE_CHECK(BlRelayOpenReply, BL_RELAY_SIZE_OPEN_REPLY);
 #undef BL_RELAY_SIZE_CHECK
 
 // The buffers of Publish (in) and PopOrder (out): a flags byte (bit 0:
@@ -138,9 +207,20 @@ bool   bl_relay_decode_order(const void *buf, size_t len, const char **sub, cons
                              bool *retained);
 
 // Whether `module` may open a relay session: a valid registry name that is
-// not one of the levels of the console itself (`availability`, `system`, …),
-// which the agent alone publishes.
+// neither a level of the console itself (`availability`, `system`, …), which
+// the agent alone publishes, nor a name kept for a Boréale program.
 bool bl_relay_module_ok(const char *module);
+// The same, saying why not: Ok, NameInvalid or NameReserved.
+BlRelayReason bl_relay_module_reason(const char *module);
+
+// The protocol two ranges share, the highest one, or 0 with `reason`
+// (AppTooOld, AgentTooOld).
+uint16_t bl_relay_negotiate(uint16_t app_min, uint16_t app_max, uint16_t agent_min, uint16_t agent_max,
+                            BlRelayReason *reason);
+
+// Reads the `len` bytes an agent wrote as Open's reply, of whatever version:
+// the fields beyond its `size` are 0. False: not a reply.
+bool bl_relay_open_reply_read(const void *buf, size_t len, BlRelayOpenReply *out);
 
 // Whether `sub` is a topic a module may name below its level: non-empty
 // levels of letters, digits, '_', '-' and '.', separated by '/', no level

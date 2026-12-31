@@ -708,6 +708,37 @@ static void test_group(void)
     state_ts = 0;
 }
 
+// Four places for the relayed modules: a fifth takes the one of a closed one.
+static void test_relay_places(void)
+{
+    setup(T0, 60);
+    start();
+    turns(4);
+    CHECK(sync_engine_online(&eng));
+    SyncRelayModule m[2] = { { "one", "1" }, { "two", "1" } };
+    sync_engine_relay_sync(&eng, m, 2);
+    snprintf(m[0].name, sizeof(m[0].name), "three");
+    snprintf(m[1].name, sizeof(m[1].name), "four");
+    sync_engine_relay_sync(&eng, m, 2);
+    CHECK(eng.n_relay_modules == SYNC_RELAY_MODULES);
+    turns(4);
+    // "four" stays open while a fifth arrives, listed before it.
+    snprintf(m[0].name, sizeof(m[0].name), "five");
+    sync_engine_relay_sync(&eng, m, 2);
+    CHECK(eng.want_capabilities);
+    bool five = false, four = false;
+    for (size_t i = 0; i < eng.n_relay_modules; i++) {
+        five = five || (eng.relay_open[i] && !strcmp(eng.relay_modules[i], "five"));
+        four = four || (eng.relay_open[i] && !strcmp(eng.relay_modules[i], "four"));
+    }
+    CHECK(five && four && eng.n_relay_modules == SYNC_RELAY_MODULES);
+    turns(4);
+    char filter[160];
+    snprintf(filter, sizeof(filter), "%s/five/x/set", eng.base);
+    uint8_t qos = 0;
+    CHECK(subscribed(filter, &qos));
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -724,5 +755,6 @@ int main(void)
     test_done_before_a_restart();
     test_restarted_engine();
     test_group();
+    test_relay_places();
     return CHECK_DONE("engine: order expiry assertions passed");
 }

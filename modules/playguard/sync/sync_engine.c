@@ -1285,15 +1285,25 @@ static int subscribe(SyncEngine *e)
     return subscribe_group(e, 0, true);
 }
 
-// The module's place in the engine's list, adding (and subscribing to) it when
-// it is new; -1: PlayGuard's own, an unusable name, or no room.
-static int relay_slot(SyncEngine *e, const char *module)
+// The module's place in the engine's list; -1: it has none.
+static int relay_find(const SyncEngine *e, const char *module)
 {
-    if (!module || !*module || strlen(module) >= SYNC_RELAY_MODULE_MAX || !strcmp(module, SYNC_MODULE)) return -1;
     for (size_t i = 0; i < e->n_relay_modules; i++)
         if (!strcmp(e->relay_modules[i], module)) return (int)i;
-    if (e->n_relay_modules >= SYNC_RELAY_MODULES) return -1;
-    const size_t at = e->n_relay_modules++;
+    return -1;
+}
+
+// A place for a module not listed, subscribed to: a free one, else the one of a
+// module whose session is closed (its orders that still come find nobody, as
+// before). -1: PlayGuard's own, an unusable name, or every place is open.
+static int relay_add(SyncEngine *e, const char *module)
+{
+    if (!module || !*module || strlen(module) >= SYNC_RELAY_MODULE_MAX || !strcmp(module, SYNC_MODULE)) return -1;
+    size_t at = e->n_relay_modules;
+    if (at < SYNC_RELAY_MODULES) e->n_relay_modules++;
+    else
+        for (at = 0; at < SYNC_RELAY_MODULES && e->relay_open[at]; at++) {}
+    if (at >= SYNC_RELAY_MODULES) return -1;
     snprintf(e->relay_modules[at], SYNC_RELAY_MODULE_MAX, "%s", module);
     BL_TRACE(BL_LOG_DEBUG, "sync", "relaying for the module %.20s", module);
     // Connected: this module's orders now (retained ones come back with it);
@@ -1312,20 +1322,30 @@ static int relay_slot(SyncEngine *e, const char *module)
 void sync_engine_relay_sync(SyncEngine *e, const SyncRelayModule *open, size_t n_open)
 {
     bool was_open[SYNC_RELAY_MODULES];
+    char was_module[SYNC_RELAY_MODULES][SYNC_RELAY_MODULE_MAX];
     char was_version[SYNC_RELAY_MODULES][SYNC_VERSION_MAX];
     for (size_t i = 0; i < SYNC_RELAY_MODULES; i++) {
         was_open[i] = e->relay_open[i];
+        memcpy(was_module[i], e->relay_modules[i], sizeof(was_module[i]));
         memcpy(was_version[i], e->relay_versions[i], sizeof(was_version[i]));
         e->relay_open[i] = false;
     }
+    // Those listed first, so that a new one never takes the place of an open one.
     for (size_t i = 0; open && i < n_open; i++) {
-        const int at = relay_slot(e, open[i].name);
+        const int at = relay_find(e, open[i].name);
+        if (at >= 0) e->relay_open[at] = true;
+    }
+    for (size_t i = 0; open && i < n_open; i++) {
+        int at = relay_find(e, open[i].name);
+        if (at < 0) at = relay_add(e, open[i].name);
         if (at < 0) continue;
         e->relay_open[at] = true;
         snprintf(e->relay_versions[at], sizeof(e->relay_versions[at]), "%s", open[i].version);
     }
     for (size_t i = 0; i < SYNC_RELAY_MODULES; i++) {
-        if (e->relay_open[i] != was_open[i] || (e->relay_open[i] && strcmp(was_version[i], e->relay_versions[i]))) {
+        const bool other = strcmp(was_module[i], e->relay_modules[i]) != 0;
+        if (e->relay_open[i] != was_open[i] ||
+            (e->relay_open[i] && (other || strcmp(was_version[i], e->relay_versions[i])))) {
             BL_TRACE(BL_LOG_DEBUG, "sync", "relay module %.20s %s (version %.47s)", e->relay_modules[i],
                      e->relay_open[i] ? "opened" : "closed", e->relay_versions[i]);
             e->want_capabilities = true;

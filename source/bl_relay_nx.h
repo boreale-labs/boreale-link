@@ -28,6 +28,15 @@ bool bl_relay_available(void);
 // keeps its own connection. `result` (may be NULL) gets the console's result
 // code of the failing call, 0 otherwise.
 bool bl_relay_open(const char *module, const char *version, BlRelayHelloReply *reply, uint32_t *result);
+
+// The same, telling what the agent offers and why it refuses (Open). `name` is
+// what the parent reads (NULL: the module), `features` the BL_RELAY_FEATURE_*
+// the homebrew uses. With an agent from before Open, Hello is said instead:
+// the reply then has protocol 1 and no limits (0), and a refusal's reason is
+// Unsaid. `reply->reason` is Ok when the session is open; no agent leaves it
+// Unsaid, with `bl_relay_available()` false. bl_relay_open goes through here.
+bool bl_relay_open_app(const char *module, const char *version, const char *name, uint32_t features,
+                       BlRelayOpenReply *reply, uint32_t *result);
 bool bl_relay_connected(void);
 void bl_relay_close(void);
 

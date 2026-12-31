@@ -145,6 +145,15 @@ check "its state is relayed under its own name" "$WORK/topics" "^$BASE/pulka/sta
 mosquitto_pub -p "$PORT" -t "$BASE/pulka/pause/set" -m '{"minutes":5}'
 check "an order for it reaches it" "$WORK/agent.out" '^ORDER pulka pause/set \{"minutes":5\}'
 
+# Open: the same session with a range of protocols, and why when it is refused.
+say "relay close pulka"
+say "relay app asktime 0.5.0"
+check "a session opened with Open" "$WORK/agent.out" '^OK open asktime console [0-9a-f]{8} protocol 1'
+say "relay app lantern 1.0.0"
+check "a name kept for Boréale is refused, with its reason" "$WORK/agent.out" '^ERR open lantern refused \(rc 0x0, reason 5\)'
+say 'relay publish asktime state retained {"schema":1}'
+check "its document is relayed" "$WORK/topics" "^$BASE/asktime/state [01] \{\"schema\":1\}"
+
 : > "$WORK/topics.mark"
 say "crash"
 wait "$AGENT" 2>/dev/null || true
