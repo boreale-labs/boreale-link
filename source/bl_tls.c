@@ -18,6 +18,9 @@ _Static_assert(sizeof(SslConnection) <= sizeof(((BlTls *)0)->conn), "SslConnecti
 #define CTX(t)  ((SslContext *)(void *)(t)->ctx)
 #define CONN(t) ((SslConnection *)(void *)(t)->conn)
 #define CA_MAX  16384
+// 123-205, ResultIoTimeout: how sslConnectionPoll says its wait ran out with
+// nothing to read. The connection is as open as before.
+#define POLL_TIMED_OUT MAKERESULT(123, 205)
 
 static void tls_close(void *vctx)
 {
@@ -91,7 +94,11 @@ static int tls_open(void *vctx, const char *host, uint16_t port, int timeout_ms,
     if (R_FAILED(rc)) return tls_fail(t, err, err_size, "cannot set the TLS mode", rc);
     const uint64_t h0 = bl_now_ms();
     rc = sslConnectionDoHandshake(CONN(t), NULL, NULL, NULL, 0);
-    if (R_FAILED(rc)) return tls_fail(t, err, err_size, "TLS handshake failed (certificate or name)", rc);
+    if (R_FAILED(rc)) {
+        // What the service held against the certificate, when that is why.
+        BL_TRACE(BL_LOG_DEBUG, "tls", "verify result 0x%08X", (unsigned)sslConnectionGetVerifyCertError(CONN(t)));
+        return tls_fail(t, err, err_size, "TLS handshake failed (certificate or name)", rc);
+    }
     BL_TRACE(BL_LOG_DEBUG, "tls", "handshake with %.64s in %u ms (open to ready %u ms)", host, (unsigned)(bl_now_ms() - h0),
              (unsigned)(bl_now_ms() - t0));
     return 0;
@@ -129,6 +136,7 @@ static long tls_read(void *vctx, void *buf, size_t len, int timeout_ms)
     if (pending <= 0) {
         u32 events = 0;
         const Result rc = sslConnectionPoll(CONN(t), SslPollEvent_Read, &events, (u32)(timeout_ms > 0 ? timeout_ms : 0));
+        if (rc == POLL_TIMED_OUT) return 0;
         if (R_FAILED(rc)) {
             BL_TRACE(BL_LOG_DEBUG, "tls", "poll failed: rc 0x%08X", (unsigned)rc);
             return -1;
