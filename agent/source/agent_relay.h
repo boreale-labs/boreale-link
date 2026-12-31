@@ -33,35 +33,28 @@ extern "C" {
 #define AGENT_ACTIVITY_GAP_S       3600
 #define AGENT_ACTIVITY_CLOSE_GAP_S 60
 
-// The journal's lines about the apps: those waiting to be written, the ones
-// kept to say the same thing once, and how often.
-#define AGENT_RELAY_EVENTS       8
-#define AGENT_RELAY_SAID         8
-#define AGENT_RELAY_REPEAT_MS    60000ULL
-#define AGENT_RELAY_LINES_PER_MIN 20
-#define AGENT_RELAY_LINE_MAX     160
-
-typedef enum {
-    AgentRelayEvent_Opened,
-    AgentRelayEvent_Refused,
-    AgentRelayEvent_Closed,    // by the app, or its process ended
-    AgentRelayEvent_Ended,     // by the agent: no longer allowed
-} AgentRelayEventKind;
+// The journal's lines about the apps: every exchange through bl:link, with
+// what was said and what became of it. Those waiting to be written, the ones
+// remembered to say an identical one once a minute, and how many a minute:
+// the documents and orders apart from the rest, so that an app that publishes
+// without stopping cannot crowd out an opening or a refusal.
+#define AGENT_RELAY_EVENTS          32
+#define AGENT_RELAY_SAID            24
+#define AGENT_RELAY_REPEAT_MS       60000ULL
+#define AGENT_RELAY_LINES_PER_MIN   30
+#define AGENT_RELAY_TRAFFIC_PER_MIN 60
+#define AGENT_RELAY_LINE_MAX        220
+#define AGENT_RELAY_SECRET_MAX      129   // the broker password's room (link.conf's)
 
 typedef struct {
-    uint8_t  kind;                      // AgentRelayEventKind
-    uint16_t reason, protocol;
-    uint32_t published, orders;
-    char     module[BL_APP_MODULE_MAX]; // "": the name was not valid
-    char     version[AGENT_VERSION_MAX];
-    char     identity[BL_IDENTITY_MAX];
+    bool     traffic;                    // a document or an order
+    uint32_t key;                        // 0: always said
+    char     text[AGENT_RELAY_LINE_MAX];
 } AgentRelayEvent;
 
 typedef struct {
-    uint8_t  kind;
-    uint16_t reason;
-    char     module[BL_APP_MODULE_MAX];
-    uint64_t at;                        // 0: free
+    uint32_t key, text, repeats;
+    uint64_t at;                         // 0: free
 } AgentRelaySaid;
 
 // The wire structures (BlRelayHello, BlRelayHelloReply, BlRelayStatus) are
@@ -130,7 +123,9 @@ typedef struct {
     size_t            n_events;
     AgentRelaySaid    said[AGENT_RELAY_SAID];
     uint64_t          minute_at;                       // the lines of this minute
-    uint32_t          minute_lines;
+    uint32_t          minute_lines, minute_traffic;
+    uint32_t          left_out;                        // lines not said, told at the next minute
+    char              secret[AGENT_RELAY_SECRET_MAX];  // never written: the broker password
 } AgentRelay;
 
 void agent_relay_init(AgentRelay *r);
@@ -166,11 +161,17 @@ uint32_t agent_relay_serve(int *slot, uint32_t cmd, AgentCall *c);
 // that were answered.
 void agent_relay_apply(AgentRelay *r);
 
-// The next journal line about an app, at Info: `app=<module> opened: …`,
-// `refused: <why>`, `closed: …` or `ended: <why>`. The name is the module,
-// which the screen looks for; a homebrew's own words are cut to a version's
-// characters, and no content is ever said. The same thing is said once a
-// minute, AGENT_RELAY_LINES_PER_MIN lines at most. False: none waiting.
+// The broker password, so that a document or an order holding it is not
+// written. "" or NULL: none.
+void agent_relay_set_secret(AgentRelay *r, const char *password);
+
+// The next journal line about an app, at Info, `app=<module> …`: openings,
+// refusals and endings, each document it publishes and each order it gets,
+// with their content and what became of them, and the rights the parent
+// changed. The name is the module, which the screen looks for. A content that
+// holds, or names, a password, a token or a key is not written, one that is
+// not text neither. An identical line is said once a minute and the lines of a
+// minute are bounded. False: none waiting.
 bool agent_relay_take_line(AgentRelay *r, uint64_t now_ms, char line[AGENT_RELAY_LINE_MAX]);
 
 // A session of any kind ended: the boxes it held are the agent's again.

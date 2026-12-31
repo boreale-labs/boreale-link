@@ -991,24 +991,45 @@ own only, so that asking under made-up names writes nothing. 20 apps at most,
 the one quiet longest making room. To spare the card the file is written when
 something happens for the first time, then when its date is an hour old, or a
 minute old as a session ends: a date may trail by that much while the app
-runs. Nothing an app sends is in it.
+runs. Nothing an app sends is in it (the journal below does show it).
 
-**Journal.** At Info, module `relay`, one line per event, the app named by its
-module, which a screen looks for as `app=<module> `:
+**Journal.** At Info, module `relay`, one line per exchange, the app named by
+its module, which a screen looks for as `app=<module> ` (with the space):
 
 ```
 app=asktime opened: version 0.5.0, identity hbl, protocol 1
 app=asktime refused: pending
-app=asktime closed: 3 published, 1 order(s)
+app=asktime publish state, retained, 34 B: {"schema":1,"asking":true}
+app=asktime publish state refused: queue-full
+app=asktime order answer/set received, waiting for the app, 14 B: {"minutes":15}
+app=asktime order answer/set taken by the app
+app=asktime rights changed: publish yes, orders no, 0 not sent and 1 order(s) dropped
+app=asktime backup held: asktime
+app=asktime closed: 3 published, 1 order(s), 1 not sent, 0 order(s) not taken
 app=asktime ended: revoked, 3 published, 1 order(s)
 app=asktime emptied: asktime/state, the app was revoked
 ```
 
-The refusals are `app-too-old`, `agent-too-old`, `name-reserved`, `pending`,
-`revoked`, `other-program`, `already-open`, `no-room` and `off`; a name that is
-not one gives `an app refused: name-invalid`. The same line is said once a
-minute, 20 lines a minute at most for all apps. A version is cut to the
-characters of one; no name, topic payload or password is said.
+- A publication may add `, replaces one not sent` and `, waits: offline`; it is
+  refused as `bad-topic`, `no-right`, `too-large`, `queue-full` or
+  `too-many-retained`.
+- An order is dropped as `app not open`, `no right to orders`, `queue full` or
+  `too large or bad topic`. What the app then does with it shows in what it
+  publishes: the agent is not told.
+- The refusals to open are `app-too-old`, `agent-too-old`, `name-reserved`,
+  `pending`, `revoked`, `other-program`, `already-open`, `no-room` and `off`; a
+  name that is not one gives `an app refused: name-invalid`. `shutdown refused`
+  is an app asking the agent to leave the broker.
+- The content of a document or an order is written on one line, cut to fit
+  (`...`). Instead of it: `(empty)`; `(hidden: holds the broker password)`;
+  `(hidden: names a secret)` when its topic, a JSON member's name or a text that
+  is not JSON has `pass`, `pwd`, `secret`, `token`, `key`, `pin`, `auth`,
+  `cred` or `cookie`; `(not text)`. This goes by names: a secret an app sends
+  under another one is written.
+- An identical publication, opening or refusal is said once a minute, then
+  `(after N repeat(s))`. A minute holds 60 lines of publications and orders and
+  30 of the rest, then `N line(s) about apps left out: too many at once`. The
+  journal's size stays bounded by `log_max_kb` and `log_keep_files`.
 
 **What an identity is worth.** The kernel writes the process id beside `Open`;
 the agent asks `pm:info` what it is: `hbl` for any `.nro` (they all run as the

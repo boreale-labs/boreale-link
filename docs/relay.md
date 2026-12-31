@@ -107,8 +107,10 @@ parent allows it again.
 
 The agent keeps the date your app last spoke to it, and the date it was last
 refused, for the parent's screen (`relay-activity.json`, see
-[reference.md](reference.md#who-may-relay)), and says your module's openings
-and refusals in its journal. Nothing you publish or receive is recorded.
+[reference.md](reference.md#who-may-relay)). Its journal, on the SD card, shows
+every exchange: openings, refusals, and each document you publish and order you
+get **with its content**. A content whose topic or JSON member is named like a
+password, a token or a key is left out; do not send a secret under another name.
 
 ## Publish
 
