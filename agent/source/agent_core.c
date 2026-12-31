@@ -137,6 +137,7 @@ uint32_t agent_dispatch(AgentShared *s, uint32_t cmd, AgentCall *c)
         if (!r.accepted) return 0;
         s->app_protocol = h.protocol;
         s->app_confirms_group = false;   // said again after each Hello
+        s->app_confirms_orders = false;
         snprintf(s->app_version, sizeof(s->app_version), "%s", h.version);
         if (!s->app_session) {
             s->app_session = true;
@@ -182,6 +183,13 @@ uint32_t agent_dispatch(AgentShared *s, uint32_t cmd, AgentCall *c)
         // The orders that waited for this come again (app_moved), as when it comes to the front.
         if (on && !s->app_confirms_group && s->app_foreground) s->foreground_changed = true;
         s->app_confirms_group = on;
+        return 0;
+    }
+    case AgentCmd_ConfirmsOrders: {
+        if (c->in_len < 1) return AGENT_RC_BAD_INPUT;
+        const bool on = *(const uint8_t *)c->in != 0;
+        if (on && !s->app_confirms_orders && s->app_foreground) s->foreground_changed = true;
+        s->app_confirms_orders = on;
         return 0;
     }
     case AgentCmd_PopOrder: return pop_order(s, c);
@@ -231,6 +239,7 @@ size_t agent_session_closed(AgentShared *s)
     s->app_session = false;
     s->app_foreground = false;
     s->app_confirms_group = false;
+    s->app_confirms_orders = false;
     s->session_changed = true;
     // What it pushed is PlayGuard's view: the agent reads the console again, and
     // the next session starts without it.

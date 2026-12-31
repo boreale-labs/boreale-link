@@ -198,6 +198,9 @@ typedef struct {
     size_t      next_done;       // the slot given up when none is free
     uint32_t    done_changes;    // counts the changes of `done`, for the host to save it
     uint64_t    connected_ms;
+    // Asked at each connection without TLS: 0 the broker is outside the local
+    // network (conf.guarded), 1 or -1 not. NULL: bl_net_io_local.
+    int       (*broker_local)(const BlIo *io);
     // Orders the full queue could not take: asked again once it is empty, when
     // some were cleared since (else the same ones would come back for ever).
     bool        more_orders, more_room;
@@ -305,6 +308,13 @@ void sync_engine_event(SyncEngine *e, const char *event_type, const char *entity
 void sync_engine_notices(SyncEngine *e, const SyncNotice *n, size_t count);
 // "offline", DISCONNECT, closed. sync_engine_step() reconnects later unless
 // the settings turn the link off.
+// The broker is reached without TLS outside the local network, as judged at
+// this connection (or the last one). Then: sync_conf_policy() takes "auto" as
+// "ask", which the host's `order` follows; the linked consoles' documents are
+// not taken (nobody can confirm them); a stamped order done is not taken again
+// before it expires, and one-shot orders expire even with order_ttl_min 0.
+bool sync_engine_guarded(const SyncEngine *e);
+
 void sync_engine_stop(SyncEngine *e);
 // An engine stopped before starts again, with these settings and this stream:
 // unlike sync_engine_init(), the orders the host still holds keep their ids,

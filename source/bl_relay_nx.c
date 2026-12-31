@@ -246,8 +246,10 @@ uint32_t bl_relay_pop_order(BlRelayInOrder *out, bool *got)
     if (R_FAILED(rc) || n == 0) return rc;
     // The agent's answer is read like anything from another process: what does not parse is dropped.
     if (n <= sizeof(out->buf) &&
-        bl_relay_decode_order(out->buf, n, &out->sub, &out->payload, &out->payload_len, &out->retained))
+        bl_relay_decode_order(out->buf, n, &out->sub, &out->payload, &out->payload_len, &out->retained)) {
+        out->confirm = (out->buf[0] & 2) != 0;
         *got = true;
+    }
     return rc;
 }
 

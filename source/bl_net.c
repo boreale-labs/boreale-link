@@ -1,6 +1,7 @@
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include "bl_net.h"
 
+#include "bl_address.h"
 #include "bl_trace.h"
 
 #include <errno.h>
@@ -203,4 +204,39 @@ BlIo bl_tcp_io(BlTcp *tcp)
     tcp->fd = -1;
     BlIo io = { tcp, tcp_open, tcp_write, tcp_read, tcp_close };
     return io;
+}
+
+static int sockaddr_local(const struct sockaddr *a)
+{
+    if (a->sa_family == AF_INET)
+        return bl_address_bytes_local((const uint8_t *)&((const struct sockaddr_in *)(const void *)a)->sin_addr, 4);
+    if (a->sa_family == AF_INET6)
+        return bl_address_bytes_local((const uint8_t *)&((const struct sockaddr_in6 *)(const void *)a)->sin6_addr, 16);
+    return 0;
+}
+
+int bl_net_io_local(const BlIo *io)
+{
+    if (!io || io->open != tcp_open) return -1;
+    const BlTcp *t = (const BlTcp *)io->ctx;
+    struct sockaddr_storage peer;
+    socklen_t len = sizeof(peer);
+    memset(&peer, 0, sizeof(peer));
+    if (t->fd < 0 || getpeername(t->fd, (struct sockaddr *)&peer, &len) != 0) return 0;
+    return sockaddr_local((const struct sockaddr *)&peer);
+}
+
+int bl_net_host_local(const char *host)
+{
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *list = NULL;
+    if (!host || !host[0] || getaddrinfo(host, NULL, &hints, &list) != 0 || !list) return -1;
+    int local = 1;
+    for (const struct addrinfo *ai = list; ai; ai = ai->ai_next)
+        if (!sockaddr_local(ai->ai_addr)) local = 0;
+    freeaddrinfo(list);
+    return local;
 }

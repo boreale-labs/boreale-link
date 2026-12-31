@@ -116,6 +116,7 @@ typedef struct {
     bool              backups;    // the agent sends waiting backups: false, the holds are unknown commands
     char              console_id[SYNC_ID_LEN + 1];
     bool              online;     // written by the main loop
+    bool              guarded;    // and this: the broker is public without TLS (sync_engine_guarded)
     bool              leaving;    // a manager asked it to leave the broker (BlRelayCmd_Shutdown), until Resume or BL_RELAY_LEAVE_MS
     uint64_t          leaving_at; // when the main loop saw it, 0 before
     char              version[BL_RELAY_VERSION_MAX];   // the agent's, for Info

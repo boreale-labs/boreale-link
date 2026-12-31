@@ -113,6 +113,9 @@ typedef struct {
     // shared by every system on the SD card, and each has its own parental
     // controls: an emuMMC is a device of its own (sync_conf_device_id).
     bool       emummc;
+    // Not in the file: set by the engine while the broker is reached without
+    // TLS at an address outside the local network (sync_conf_policy).
+    bool       guarded;
 } SyncConf;
 
 void sync_conf_defaults(SyncConf *c);
@@ -148,6 +151,10 @@ void sync_conf_id_to_device(const char *id, bool emummc, char out[SYNC_ID_LEN + 
 // SYNC_DEVICE_NAME_MAX is always enough.
 #define SYNC_DEVICE_NAME_MAX (SYNC_NAME_MAX + 0x80 + 16)
 void sync_conf_device_name(const SyncConf *c, const char *nickname, char *out, size_t cap);
+// The policy orders are carried out under: the file's, except that "auto" is
+// "ask" while guarded. Anyone between such a console and its broker can write
+// an order: it is confirmed on the console.
+SyncPolicy sync_conf_policy(const SyncConf *c);
 // "ask" / "auto" / "off".
 const char *sync_policy_name(SyncPolicy p);
 // The category is published (SyncPublish_Controls always).

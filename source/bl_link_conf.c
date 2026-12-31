@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static void copy(char *dst, size_t cap, const char *src)
 {
@@ -85,6 +86,8 @@ static void on_kv(void *ctx, const char *key, const char *value)
         str_field(c->password_box, sizeof(c->password_box), value);
     } else if (!strcmp(key, "allow_anonymous")) {
         if (bl_parse_bool(value, &b)) c->allow_anonymous = b;
+    } else if (!strcmp(key, "clear_broker")) {
+        str_field(c->clear_broker, sizeof(c->clear_broker), value);
     } else if (!strcmp(key, "console_id")) {
         if (bl_link_id_valid(value)) copy(c->console_id, sizeof(c->console_id), value);
     } else if (!strcmp(key, "console_name")) {
@@ -164,6 +167,30 @@ bool bl_link_conf_seal(BlLinkConf *c, const BlLinkKey *key)
     return ok;
 }
 
+static void clear_key(const BlLinkConf *c, char *out, size_t cap)
+{
+    snprintf(out, cap, "%s:%u", c->host, (unsigned)c->port);
+}
+
+bool bl_link_conf_clear_accepted(const BlLinkConf *c)
+{
+    char now[sizeof(c->clear_broker)];
+    clear_key(c, now, sizeof(now));
+    return !c->tls && c->host[0] && !strcasecmp(c->clear_broker, now);
+}
+
+bool bl_link_conf_accept_clear(BlLinkConf *c)
+{
+    if (c->tls || !c->host[0]) return false;
+    clear_key(c, c->clear_broker, sizeof(c->clear_broker));
+    return true;
+}
+
+void bl_link_conf_forget_clear(BlLinkConf *c)
+{
+    c->clear_broker[0] = '\0';
+}
+
 bool bl_link_conf_may_write(const BlLinkConf *c)
 {
     return bl_kv_may_rewrite(&c->file, BL_LINK_CONF_SCHEMA);
@@ -172,6 +199,7 @@ bool bl_link_conf_may_write(const BlLinkConf *c)
 size_t bl_link_conf_write(const BlLinkConf *c, char *out, size_t cap)
 {
     const bool sealed = keeps_box(c);
+    const bool clear = bl_link_conf_clear_accepted(c);   // another address, or TLS: it asks again
     const int n = snprintf(out, cap,
         "# Boréale: the MQTT broker every homebrew of the console shares. Written\n"
         "# by the homebrew whose screen sets it (PlayGuard's Remote access); it can\n"
@@ -192,12 +220,14 @@ size_t bl_link_conf_write(const BlLinkConf *c, char *out, size_t cap)
         "console_id=%s\n"
         "console_name=%s\n"
         "topic_prefix=%s\n"
-        "discovery_prefix=%s\n",
+        "discovery_prefix=%s\n"
+        "%s%s%s",
         sealed ? 2u : 1u, c->enabled, c->host, (unsigned)c->port, c->tls, c->ca_file,
         bl_link_mqtt_name(c->mqtt_version), c->username, sealed ? "" : c->password,
         sealed ? "password_box=" : "", sealed ? c->password_box : "", sealed ? "\n" : "",
         c->allow_anonymous, c->console_id,
-        c->console_name, c->topic_prefix, c->discovery_prefix);
+        c->console_name, c->topic_prefix, c->discovery_prefix,
+        clear ? "clear_broker=" : "", clear ? c->clear_broker : "", clear ? "\n" : "");
     if (n < 0 || (size_t)n >= cap) return 0;
     BlKvFile kept = c->file;
     kept.kept = (char *)c->kept;   // this BlLinkConf's lines, even copied from another one

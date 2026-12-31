@@ -43,6 +43,7 @@ typedef struct {
     // Written by PlayGuard through the IPC thread.
     bool         app_session, app_foreground;
     bool         app_confirms_group;   // PlayGuard said it can ask about an order for the group (ConfirmsGroup)
+    bool         app_confirms_orders;  // and about any order it is told to confirm (ConfirmsOrders)
     uint32_t     app_protocol;
     char         app_version[AGENT_VERSION_MAX];
     char         state[AGENT_DOC_STATE];

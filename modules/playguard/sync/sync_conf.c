@@ -80,6 +80,11 @@ const char *sync_mqtt_version_name(SyncMqttVersion v)
     }
 }
 
+SyncPolicy sync_conf_policy(const SyncConf *c)
+{
+    return c->guarded && c->policy == SyncPolicy_Auto ? SyncPolicy_Ask : c->policy;
+}
+
 const char *sync_policy_name(SyncPolicy p)
 {
     switch (p) {

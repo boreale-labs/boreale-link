@@ -192,6 +192,32 @@ static void test_sealed_password(void)
     CHECK(!bl_link_conf_seal(&c, &mine));
 }
 
+static void test_clear_broker(void)
+{
+    BlLinkConf c;
+    char out[2048];
+    // A broker already set without TLS: nothing accepted, nothing added.
+    parse(&c, "host=broker.lan\nport=1883\n");
+    CHECK(!bl_link_conf_clear_accepted(&c));
+    CHECK(bl_link_conf_write(&c, out, sizeof(out)) && !contains(out, "clear_broker"));
+    CHECK(bl_link_conf_accept_clear(&c) && bl_link_conf_clear_accepted(&c));
+    CHECK(bl_link_conf_write(&c, out, sizeof(out)) && contains(out, "clear_broker=broker.lan:1883\n") && contains(out, "schema=1\n"));
+    parse(&c, out);
+    CHECK(bl_link_conf_clear_accepted(&c));
+    // Another port or host asks again, and the line goes at the next write.
+    c.port = 1884;
+    CHECK(!bl_link_conf_clear_accepted(&c));
+    CHECK(bl_link_conf_write(&c, out, sizeof(out)) && !contains(out, "clear_broker"));
+    c.port = 1883;
+    // TLS on: not accepted, and it asks again once turned off.
+    c.tls = true;
+    CHECK(!bl_link_conf_clear_accepted(&c) && !bl_link_conf_accept_clear(&c));
+    CHECK(bl_link_conf_write(&c, out, sizeof(out)) && !contains(out, "clear_broker"));
+    c.tls = false;
+    bl_link_conf_forget_clear(&c);
+    CHECK(!bl_link_conf_clear_accepted(&c));
+}
+
 int main(void)
 {
     test_defaults();
@@ -199,5 +225,6 @@ int main(void)
     test_bad_values();
     test_newer_schema();
     test_sealed_password();
+    test_clear_broker();
     return CHECK_DONE("link_conf: all tests passed");
 }

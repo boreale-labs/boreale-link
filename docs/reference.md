@@ -138,6 +138,37 @@ password back in clear first (`bl_link_conf_set_password()`), or the older
 agent has none. A program that reads `link.conf` without unlocking it (another
 author's) gets no password.
 
+**A broker without TLS.** Anyone on the way reads the password, and can then
+write orders. The person is warned and accepts it for one address:
+`clear_broker=host:port` (`bl_link_conf_accept_clear()`,
+`bl_link_conf_clear_accepted()`, `bl_link_conf_forget_clear()`). `schema` does
+not change. Another host or port, or TLS turned on, drops the line at the next
+write, so it asks again. It records the answer and blocks nothing: a broker
+already set without TLS keeps working.
+
+**Local or public** (`bl_address`): 10/8, 172.16/12, 192.168/16, 100.64/10,
+fc00::/7, fe80::/10 and loopback are local, as for plain HTTP in Lantern
+(SPEC.md § 2.6). `bl_net_io_local()` judges the address a connection was made
+to; `bl_net_host_local()` what a name resolves to, for a screen that warns
+before connecting.
+
+**A public broker without TLS** (judged at each connection,
+`sync_engine_guarded()`): what comes from it is confirmed on the console.
+
+- `auto` is taken as `ask` (`sync_conf_policy()`, also what the state document
+  says). An order PlayGuard is handed has `AgentOrder.confirm` set; the agent
+  hands it only to a PlayGuard that said `AgentCmd_ConfirmsOrders` (21, one
+  byte 1). With an older one it waits, retained, under `auto`.
+- A one-shot order expires even with `order_ttl_min=0` (30 minutes then), and
+  an order done is not taken again before it would have expired.
+- The linked consoles' documents are not taken: nobody can confirm them.
+- Another author's app gets an order only if it opened with
+  `BL_RELAY_FEATURE_CONFIRMS`, and then with `confirm` set.
+
+A host of `sync_engine` other than the agent carries orders out under its own
+copy of the settings: it sets that copy's `guarded` from
+`sync_engine_guarded()` and reads `sync_conf_policy()`, never `policy`.
+
 **The console's id.** `console_id` is what the first homebrew drew at random.
 A fresh SD card or a wiped `config/` lost it and the console came back to Home
 Assistant as a second device, so the agent no longer takes it as is
@@ -1082,6 +1113,13 @@ Shutdown stops an upload, and that try does not count. A failure that may pass
 is tried again after 1, 5 and 30 minutes, then each hour, until `expires`
 (seven days at most).
 
+**Plain HTTP.** An `http://` address of the box is used only when `send.json`
+lists it in `clear_ok` (`["192.168.1.20:8080"]`), which the app writes once the
+person accepted it for that server; `schema` stays 1. It also needs a device key
+(a bare token never goes in clear), and the address reached must be a local one.
+Otherwise nothing is sent: with no usable address the box is `failed`,
+`refused`.
+
 **What it asks first.** The handshake without the token, to check the server's
 `uid` (a LAN address is another device's on another network), then with it.
 
@@ -1108,7 +1146,7 @@ the app to read. A newer `send.json` or `lantern.json` is left as it is.
 make test          # the host tests, with the address and undefined-behaviour sanitizers
 ```
 
-`tests/codec` covers the JSON writer, the MQTT codec, the topic filters and
+`tests/address` covers local and public addresses; `tests/codec` covers the JSON writer, the MQTT codec, the topic filters and
 the `key=value` reader with its schema and round trip; `tests/link_conf` the
 shared broker settings; `tests/app` the registry's files; `tests/cache` the
 shared cache of icons and names; `tests/prefs` the shared look;

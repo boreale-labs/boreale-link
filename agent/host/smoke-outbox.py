@@ -147,7 +147,8 @@ class Console:
         self.doc = {"schema": 1, "uid": UID, "lan_url": "", "wan_url": f"http://127.0.0.1:{server.server_port}",
                     "homebrew": HOMEBREW, "platform": "switch", "key_id": KEY_ID, "size": len(BODY),
                     "sha256": hashlib.sha256(BODY).hexdigest(), "print": "", "created": now, "expires": now + 3 * 86400,
-                    "tried": 0, "done": 0, "tries": 0, "state": "pending", "reason": "", "later": {"kept": True}}
+                    "tried": 0, "done": 0, "tries": 0, "state": "pending", "reason": "", "later": {"kept": True},
+                    "clear_ok": [f"127.0.0.1:{server.server_port}"]}
         self.doc.update(over)
         if box:
             self.put()
@@ -310,6 +311,9 @@ def main():
             check("no token to another server", all("Authorization" not in r[2] for r in server.requests))
         c.stop()
 
+    server.reset()
+    outcome("plain HTTP nobody accepted", "failed", "refused", clear_ok=[]).stop()
+    check("not accepted: nothing sent", not server.requests)
     server.reset()
     outcome("a pinned certificate", "failed", "pinned", spki=True).stop()
     check("pinned: nothing sent", not server.requests)

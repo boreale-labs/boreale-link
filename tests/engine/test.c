@@ -739,6 +739,46 @@ static void test_relay_places(void)
     CHECK(subscribed(filter, &qos));
 }
 
+static int public_broker(const BlIo *io)
+{
+    (void)io;
+    return 0;
+}
+
+static void test_public_clear_broker(void)
+{
+    // A delay turned off: a public broker without TLS has one all the same.
+    setup(T0 + 3 * 86400, 0);
+    retained_order(SET("add_bonus_time"), "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}");
+    start();
+    eng.broker_local = public_broker;
+    turns(6);
+    CHECK(sync_engine_guarded(&eng) && sync_conf_policy(&eng.conf) == SyncPolicy_Ask);
+    CHECK(host.orders == 0 && cleared(SET("add_bonus_time")));
+
+    // An order done is not taken again, sent live once more by whoever is on the way.
+    setup(T0 + 60, 30);
+    start();
+    eng.broker_local = public_broker;
+    turns(6);
+    static const char ONCE[] = "{\"schema\":1,\"ts\":1764797000,\"value\":\"45\"}";
+    retained_order(SET("add_bonus_time"), ONCE);
+    turns(6);
+    CHECK(host.orders == 1);
+    turns(6);   // the clear's echo came back
+    broker_publish(SET("add_bonus_time"), ONCE, strlen(ONCE), false);
+    turns(6);
+    CHECK(host.orders == 1);
+
+    // With TLS, or a broker of the local network, nothing changes.
+    setup(T0 + 60, 30);
+    conf.tls = true;
+    start();
+    eng.broker_local = public_broker;
+    turns(6);
+    CHECK(!sync_engine_guarded(&eng) && sync_conf_policy(&eng.conf) == SyncPolicy_Auto);
+}
+
 int main(void)
 {
     static Message log[MAX_LOG];
@@ -756,5 +796,6 @@ int main(void)
     test_restarted_engine();
     test_group();
     test_relay_places();
+    test_public_clear_broker();
     return CHECK_DONE("engine: order expiry assertions passed");
 }
