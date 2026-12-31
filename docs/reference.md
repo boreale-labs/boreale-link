@@ -537,7 +537,9 @@ settings.
 Home Assistant, or anything that publishes on the broker, sets the group
 through **one** of its consoles, on that console's order topics
 (`<base>/playguard/<entity>/set`, plain text or the stamped envelope, answered
-on `<base>/playguard/event` like every order):
+on `<base>/playguard/event` like every order. An event gives an order's text
+back only when the engine reads it, a number out of range included; otherwise
+`payload` is `null`):
 
 | Entity | Payload | What it does |
 |---|---|---|
@@ -1052,11 +1054,17 @@ app=asktime emptied: asktime/state, the app was revoked
   name that is not one gives `an app refused: name-invalid`. `shutdown refused`
   is an app asking the agent to leave the broker.
 - The content of a document or an order is written on one line, cut to fit
-  (`...`). Instead of it: `(empty)`; `(hidden: holds the broker password)`;
-  `(hidden: names a secret)` when its topic, a JSON member's name or a text that
-  is not JSON has `pass`, `pwd`, `secret`, `token`, `key`, `pin`, `auth`,
-  `cred` or `cookie`; `(not text)`. This goes by names: a secret an app sends
-  under another one is written.
+  (`...`), **without its texts**: the agent does not know an app's fields, so no
+  string is written, whatever its member is called, at any level. A JSON
+  document shows its member names (a name over 24 characters, or with anything
+  but letters, digits, `_`, `-` and `.`, is `"?"`), its numbers, `true`,
+  `false` and `null`; a string is `"…"`, and so is a number in a list or one of
+  more than 13 characters. A content that is not JSON is written only when it is
+  a number, a time of day or an order's word (`ON`, `OFF`, `PRESS`, `LOCK`,
+  `UNLOCK`, `true`, `false`, `null`). Instead of it: `(empty)`;
+  `(text not shown)`; `(hidden: holds the broker password)`; `(hidden: names a
+  secret)` when its topic or a JSON member's name has `pass`, `pwd`, `secret`,
+  `token`, `key`, `pin`, `auth`, `cred` or `cookie`; `(not text)`.
 - An identical publication, opening or refusal is said once a minute, then
   `(after N repeat(s))`. A minute holds 60 lines of publications and orders and
   30 of the rest, then `N line(s) about apps left out: too many at once`. The

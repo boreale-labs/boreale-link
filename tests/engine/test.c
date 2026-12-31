@@ -62,9 +62,9 @@ size_t sync_capabilities_build(const char *sw_version, bool switch2, bool playgu
 size_t sync_event_build(const char *source, uint64_t ts, const char *event_type, const char *entity, const char *payload,
                         SyncReason reason, bool rc_set, uint32_t rc, char *out, size_t cap)
 {
-    (void)source; (void)ts; (void)payload; (void)rc_set; (void)rc;
-    return (size_t)snprintf(out, cap, "{\"type\":\"%s\",\"entity\":\"%s\",\"reason\":\"%s\"}", event_type, entity,
-                            sync_reason_name(reason));
+    (void)source; (void)ts; (void)rc_set; (void)rc;
+    return (size_t)snprintf(out, cap, "{\"type\":\"%s\",\"entity\":\"%s\",\"reason\":\"%s\",\"payload\":%s%s%s}", event_type, entity,
+                            sync_reason_name(reason), payload ? "\"" : "", payload ? payload : "null", payload ? "\"" : "");
 }
 
 size_t sync_notice_build(const char *source, uint64_t ts, const SyncNotice *n, char *out, size_t cap)
@@ -177,6 +177,28 @@ static void test_expired(void)
     CHECK(eng.status.rejected == 3 && strstr(eng.status.last_result, ": expired"));
     const Message *ev = last_on(BASE "/playguard/event");
     CHECK(ev && strstr(ev->payload, "command_rejected") && strstr(ev->payload, "\"expired\""));
+}
+
+// An order's text is told back only when it is one this engine reads.
+static void test_refused_text_not_told(void)
+{
+    setup(T0, 30);
+    start();
+    turns(6);
+    broker_publish(SET("panel_settings"), "{\"vapid_private\":\"zz-not-a-real-one\"}", 37, false);
+    turns(6);
+    const Message *ev = last_on(BASE "/playguard/event");
+    CHECK(ev && strstr(ev->payload, "\"panel_settings\"") && strstr(ev->payload, "\"payload\":null"));
+    CHECK(ev && !strstr(ev->payload, "zz-not"));
+    // A known order with a value that is not one, and an envelope that is not read.
+    broker_publish(SET("limit_mon"), "zz-not-a-real-one", 17, false);
+    turns(6);
+    ev = last_on(BASE "/playguard/event");
+    CHECK(ev && strstr(ev->payload, "\"payload\":null") && !strstr(ev->payload, "zz-not"));
+    broker_publish(SET("profile"), "{\"schema\":99,\"k\":\"zz-not\"}", 26, false);
+    turns(6);
+    ev = last_on(BASE "/playguard/event");
+    CHECK(ev && strstr(ev->payload, "command_rejected") && !strstr(ev->payload, "zz-not"));
 }
 
 static void test_fresh_and_exempt(void)
@@ -784,6 +806,7 @@ int main(void)
     static Message log[MAX_LOG];
     broker.log = log;
     test_expired();
+    test_refused_text_not_told();
     test_fresh_and_exempt();
     test_delay_and_clock();
     test_live();

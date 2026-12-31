@@ -176,6 +176,15 @@ check "what it publishes, with its content" "$SD/config/boreale/agent.log" 'rela
 mosquitto_pub -p "$PORT" -t "$BASE/asktime/answer/set" -m '{"minutes":15}'
 check "an order it gets, with its content" "$SD/config/boreale/agent.log" 'relay app=asktime order answer/set received, waiting for the app, 14 B: \{"minutes":15\}'
 check "and that the app took it" "$SD/config/boreale/agent.log" 'relay app=asktime order answer/set taken by the app'
+mosquitto_pub -p "$PORT" -t "$BASE/asktime/settings/set" -m '{"vapid_private":"zz-not-a-real-one"}'
+mosquitto_pub -p "$PORT" -t "$BASE/playguard/panel_settings/set" -m '{"vapid_private":"zz-not-a-real-one"}'
+check "an order's texts are not written, whatever their field" "$SD/config/boreale/agent.log" 'relay app=asktime order settings/set received, waiting for the app, 37 B: \{"vapid_private":"…"\}'
+check "an unknown order is refused without telling its text" "$WORK/topics" "^$BASE/playguard/event 0 .*\"entity\":\"panel_settings\",\"payload\":null"
+if grep -rq zz-not-a-real-one "$SD/config/boreale" || grep -q '/event .*zz-not-a-real-one' "$WORK/topics"; then
+    echo "FAIL a sent secret was written or told back"; FAILED=1
+else
+    echo "ok   a sent secret is neither written nor told back"
+fi
 printf '{"schema":1,"apps":{%s,"asktime":{"allowed":false}}}' "$ALLOWED" > "$GRANTS"
 for _ in $(seq 1 30); do grep -q 'topic=asktime' "$SD/config/boreale/relay-topics.txt" || break; sleep 0.5; done
 left=$(mosquitto_sub -p "$PORT" -t "$BASE/asktime/#" -W 2 -v 2>/dev/null || true)

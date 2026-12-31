@@ -99,6 +99,13 @@ static uint32_t hash_of(const char *a, const char *b, const char *c)
     return h ? h : 1;
 }
 
+static uint32_t hash_bytes(const void *bytes, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)bytes)[i]) * 16777619u;
+    return h;
+}
+
 // Queued for the journal, which the caller's lock does not let it write here.
 // NULL past the room: counted, and told.
 static AgentRelayEvent *new_line(AgentRelay *r, bool traffic, uint32_t key)
@@ -197,32 +204,150 @@ static bool holds(const char *s, size_t n, const char *word)
     return false;
 }
 
-// Appends the content of a document or an order to `line`, or why it is not
-// written, on one line and cut on a whole character.
+// ---- what a content may show ----
+// Nothing an app or its sender wrote as text: the agent does not know their
+// fields, so it cannot tell a secret from a word. What is written is the shape
+// (a JSON document's member names), numbers, true, false, null and the orders'
+// own words.
+
+#define SHOWN_NAME_MAX   24
+#define SHOWN_NUMBER_MAX 13   // a time in milliseconds; a longer one may be anything
+
+static bool blank(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+static bool alnum_ascii(char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+
+// Appends to a buffer of AGENT_RELAY_LINE_MAX; false once it is full.
+static bool put(char *out, size_t *len, const char *s, size_t n)
+{
+    const size_t room = AGENT_RELAY_LINE_MAX - 1 - *len;
+    const size_t take = n < room ? n : room;
+    memcpy(out + *len, s, take);
+    *len += take;
+    out[*len] = '\0';
+    return take == n;
+}
+
+static bool is_number(const char *s, size_t n)
+{
+    if (!n || n > SHOWN_NUMBER_MAX) return false;
+    size_t digits = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (s[i] >= '0' && s[i] <= '9') digits++;
+        else if (s[i] != '.' && !(i == 0 && s[i] == '-')) return false;
+    }
+    return digits > 0;
+}
+
+static bool is_word(const char *s, size_t n, const char *const *words)
+{
+    for (; *words; words++)
+        if (strlen(*words) == n && !memcmp(s, *words, n)) return true;
+    return false;
+}
+
+// A content that is not JSON: a number, a time of day or an order's word.
+static bool plain_shown(const char *s, size_t n)
+{
+    static const char *const WORDS[] = {"true", "false", "null", "ON", "OFF", "on", "off", "PRESS", "press", "LOCK", "UNLOCK", NULL};
+    if (is_number(s, n) || is_word(s, n, WORDS)) return true;
+    if (n != 5 && n != 8) return false;
+    for (size_t i = 0; i < n; i++)
+        if (i == 2 || i == 5 ? s[i] != ':' : (s[i] < '0' || s[i] > '9')) return false;
+    return true;
+}
+
+// A JSON document without its texts: a member's name is kept when it is short
+// and plain ("?" else), a string's value is "…", and in a list so is a number
+// (bytes may spell a key). False: something here is not JSON, show nothing.
+// Cut or broken text never shows more than a whole one.
+static bool json_shown(const char *s, size_t n, char out[AGENT_RELAY_LINE_MAX])
+{
+    static const char *const LITERALS[] = {"true", "false", "null", NULL};
+    uint64_t lists = 0;   // a bit a level: 1 a list, 0 an object
+    unsigned depth = 0;
+    size_t len = 0;
+    out[0] = '\0';
+    for (size_t i = 0; i < n;) {
+        const char c = s[i];
+        const bool in_list = depth && ((lists >> (depth - 1)) & 1u);
+        bool room = true;
+        if (blank(c)) {
+            room = put(out, &len, " ", 1);
+            i++;
+        } else if (c == '{' || c == '[') {
+            if (depth == 64) return false;
+            lists = c == '[' ? lists | (1ULL << depth) : lists & ~(1ULL << depth);
+            depth++;
+            room = put(out, &len, &c, 1);
+            i++;
+        } else if (c == '}' || c == ']') {
+            if (depth) depth--;
+            room = put(out, &len, &c, 1);
+            i++;
+        } else if (c == ',' || c == ':') {
+            room = put(out, &len, &c, 1);
+            i++;
+        } else if (c == '"') {
+            const size_t from = ++i;
+            bool plain = true;
+            for (; i < n && s[i] != '"'; i++) {
+                if (s[i] == '\\') i++;
+                if (i < n && !alnum_ascii(s[i]) && s[i] != '_' && s[i] != '-' && s[i] != '.') plain = false;
+            }
+            const size_t to = i < n ? i : n;
+            i = to + 1;
+            size_t after = i;
+            while (after < n && blank(s[after])) after++;
+            const bool name = !in_list && after < n && s[after] == ':';
+            room = put(out, &len, "\"", 1);
+            if (name && plain && to - from <= SHOWN_NAME_MAX) room = room && put(out, &len, s + from, to - from);
+            else room = room && put(out, &len, name ? "?" : "\xE2\x80\xA6", name ? 1 : 3);
+            room = room && put(out, &len, "\"", 1);
+        } else {
+            size_t to = i;
+            while (to < n && (alnum_ascii(s[to]) || s[to] == '-' || s[to] == '+' || s[to] == '.')) to++;
+            const size_t w = to - i;
+            if (is_word(s + i, w, LITERALS)) room = put(out, &len, s + i, w);
+            else if (is_number(s + i, w)) room = in_list ? put(out, &len, "\xE2\x80\xA6", 3) : put(out, &len, s + i, w);
+            else return false;
+            i = to;
+        }
+        if (!room) break;   // the line is full: the rest is not looked at, nor shown
+    }
+    return true;
+}
+
+// Appends the content of a document or an order to `line` as it may be shown,
+// or why it is not written, on one line and cut on a whole character.
 static void add_content(const AgentRelay *r, char line[AGENT_RELAY_LINE_MAX], const char *sub, const void *payload, size_t len)
 {
     size_t at = strlen(line);
     const size_t room = AGENT_RELAY_LINE_MAX - 1 - at;
     const char *s = (const char *)payload;
     size_t first = 0;
-    while (first < len && (s[first] == ' ' || s[first] == '\t' || s[first] == '\r' || s[first] == '\n')) first++;
+    while (first < len && blank(s[first])) first++;
     const bool json = first < len && (s[first] == '{' || s[first] == '[');
+    char shown[AGENT_RELAY_LINE_MAX];
     const char *why = NULL;
     if (!len) why = "(empty)";
     else if (r->secret[0] && holds(s, len, r->secret)) why = "(hidden: holds the broker password)";
-    else if (names_secret(sub, strlen(sub)) || (json ? has_secret_member(s, len) : names_secret(s, len))) why = "(hidden: names a secret)";
+    else if (names_secret(sub, strlen(sub)) || (json && has_secret_member(s, len))) why = "(hidden: names a secret)";
     else if (!is_text((const uint8_t *)payload, len)) why = "(not text)";
+    else if (json ? !json_shown(s, len, shown) : !plain_shown(s, len)) why = "(text not shown)";
     if (why) {
         snprintf(line + at, room + 1, "%s", why);
         return;
     }
-    size_t n = len;
+    const char *out = json ? shown : s;
+    size_t n = json ? strlen(shown) : len;
+    // A full buffer counts as cut: it is longer than any room.
     const bool cut = n > room;
     if (cut) {
         n = room > 3 ? room - 3 : 0;
-        while (n && (s[n] & 0xC0) == 0x80) n--;
+        while (n && (out[n] & 0xC0) == 0x80) n--;
     }
-    for (size_t i = 0; i < n; i++) line[at++] = s[i] == '\t' || s[i] == '\r' || s[i] == '\n' ? ' ' : s[i];
+    memcpy(line + at, out, n);
+    at += n;
     line[at] = '\0';
     if (cut && room >= 3) memcpy(line + at, "...", 4);
 }
@@ -452,6 +577,7 @@ static uint32_t publish(AgentRelay *r, AgentRelaySession *s, const AgentCall *c)
         memcpy(below, slot->sub, sizeof(below));
         snprintf(e->text, sizeof(e->text), "app=%s publish %s%s, %u B%s%s: ", module, below, retained ? ", retained" : "",
                  (unsigned)n, replaces ? ", replaces one not sent" : "", r->online ? "" : ", waits: offline");
+        e->content = hash_bytes(payload, n);
         add_content(r, e->text, sub, payload, n);
     }
     return 0;
@@ -784,6 +910,7 @@ bool agent_relay_deliver(AgentRelay *r, const char *rel_topic, const void *paylo
                            s->orders.count >= BL_RELAY_QUEUE ? "dropped: queue full" : "dropped: too large or bad topic";
         snprintf(e->text, sizeof(e->text), "app=%s order%s%s %s, %u B: ", module, topic ? " " : "", topic ? sub : "", what,
                  (unsigned)len);
+        e->content = hash_bytes(payload, len);
         add_content(r, e->text, topic ? sub : "", payload, len);
     }
     return kept;
@@ -820,7 +947,7 @@ static bool said_lately(AgentRelay *r, const AgentRelayEvent *e, uint64_t now_ms
 {
     *repeats = 0;
     if (!e->key) return false;
-    const uint32_t text = hash_of(e->text, "", "");
+    const uint32_t text = hash_of(e->text, "", "") ^ e->content;
     AgentRelaySaid *at = &r->said[0];
     bool found = false;
     for (int i = 0; i < AGENT_RELAY_SAID && !found; i++) {
