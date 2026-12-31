@@ -118,6 +118,7 @@ typedef struct {
     char              console_id[SYNC_ID_LEN + 1];
     bool              online;     // written by the main loop
     bool              guarded;    // and this: the broker is public without TLS (sync_engine_guarded)
+    uint32_t          order_ttl_min;   // and this: how long a retained order waits for its app (0: a day)
     bool              leaving;    // a manager asked it to leave the broker (BlRelayCmd_Shutdown), until Resume or BL_RELAY_LEAVE_MS
     uint64_t          leaving_at; // when the main loop saw it, 0 before
     char              version[BL_RELAY_VERSION_MAX];   // the agent's, for Info
@@ -196,8 +197,16 @@ bool agent_relay_take_publish(AgentRelay *r, uint64_t now_ms, char *topic, size_
 // is gone or full, or a newer one waits on that topic.
 bool agent_relay_put_back(AgentRelay *r, const char *topic, const void *payload, size_t len, bool retained);
 // An order the broker brought on `<module>/<sub>` (below the base): handed to
-// the session of that module. False: no such session, or refused (full).
+// the session of that module. A retained one waited for it: it is handed only
+// with a `ts` younger than the order delay, and never once taken. False: no
+// such session, or not handed (full, too old, already taken, emptied).
 bool agent_relay_deliver(AgentRelay *r, const char *rel_topic, const void *payload, size_t len, bool retained);
+// The next order topic whose retained copy is to be emptied, at or after
+// `*at`: one its app took, or refused for good. False: none. Then
+// agent_access_emptied().
+bool agent_relay_to_empty(const AgentRelay *r, size_t *at, char *module, size_t module_cap, char *sub, size_t sub_cap);
+// Which session holds place `i` (its IPC session's number), 0: none.
+uint32_t agent_relay_session_at(const AgentRelay *r, int i);
 // The module (and its homebrew's version, when `version` is not NULL) of the
 // open session in place `i` (0 to AGENT_RELAY_SESSIONS - 1). False: none there.
 bool agent_relay_module_at(const AgentRelay *r, int i, char *module, size_t cap, char *version, size_t version_cap);

@@ -164,8 +164,36 @@ An order is at most 256 bytes and has no terminating NUL. Check it as you would
 any input from the network. Eight orders wait at most; past
 that the new ones are refused and counted (`bl_relay_status`).
 
-Orders reach an open session only. Do not count on one sent while your app was
-closed, retained or not.
+### An order sent while your app is closed
+
+A plain order reaches an open session only: sent while your app is closed, it is
+lost. To have it wait, whoever sends it does two things:
+
+- publishes it **retained**, so that the broker keeps the last one of that topic;
+- makes it a JSON object with a **`ts`** at its root, the moment it was sent, in
+  seconds since 1970 (UTC): `{"schema":1,"ts":1798000000,"minutes":15}`.
+
+When your session opens, the agent hands you what waited, with `order.retained`
+true. Read your `ts` to say how old it is ("answered 10 minutes ago"). The agent
+stores no copy of it, and protects you from an old one:
+
+| A retained order | What happens |
+|---|---|
+| Sent within the console's order delay | Handed to your app |
+| Older than the delay | Not handed |
+| Without a `ts`, or stamped ahead of the console's clock | Not handed |
+| Already taken by your app | Not handed again, restarts included |
+
+The delay is the one the parent set for PlayGuard's own one-shot orders: 30
+minutes by default, 24 hours at most, and 24 hours when it is turned off. The
+clocks may differ by 5 minutes. While the console's clock is not set, nothing
+that waited is handed.
+
+**An order is handed once.** As soon as your app takes one, or the agent refuses
+a waiting one for good, the agent publishes an empty retained payload on its
+topic, which removes it from the broker (your sender sees that empty message).
+Keep whatever you need from it. An empty payload is never an order. A topic keeps
+one order, the last: use one topic per subject (`answer/set`, `message/set`).
 
 ### Orders to confirm on the console
 
@@ -187,6 +215,7 @@ feature, your app publishes as usual but receives no order from such a broker.
 | Publications sent | 10 a second for your module |
 | Retained topics | 16 |
 | Orders waiting | 8 |
+| A retained order waits | The console's order delay (30 minutes by default, 24 hours at most) |
 
 `BlRelayOpenReply` carries the sizes, the queues and the rate of the agent you
 talk to: prefer them to these numbers.

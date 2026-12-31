@@ -5,9 +5,13 @@
 //   A  publish the document again      +  quit
 //
 // To send it an order, publish to <prefix>/<console id>/relaydemo/message/set.
+// To have it wait while the demo is closed, publish it retained, with the time
+// it was sent: {"ts":1798000000,"text":"hello"}.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <switch.h>
 
 #include "bl_relay_nx.h"
@@ -43,6 +47,22 @@ static void publish_state(void)
     if (rc == 0) printf("Handed to the agent: state %s\n", doc), s_sent++;
     else if (rc == BL_RELAY_RC_FULL) printf("The agent has no room yet: try again.\n");
     else printf("Not published (0x%x).\n", (unsigned)rc);
+}
+
+// An order is handed once, so keep what you need of it. One that waited at the
+// broker says when it was sent in its `ts` (the agent only hands you a fresh
+// one).
+static void show_order(const BlRelayInOrder *order)
+{
+    char text[BL_RELAY_ORDER_MAX + 1];
+    const size_t n = order->payload_len < BL_RELAY_ORDER_MAX ? order->payload_len : BL_RELAY_ORDER_MAX;
+    memcpy(text, order->payload, n);
+    text[n] = '\0';
+    printf("Order %s: %s\n", order->sub, text);
+    if (!order->retained) return;
+    const char *ts = strstr(text, "\"ts\":");   // a real app parses its JSON
+    const long long ago = ts ? (long long)time(NULL) - atoll(ts + 5) : 0;
+    printf("  (sent %lld min ago, while the demo was closed)\n", ago > 0 ? ago / 60 : 0);
 }
 
 static bool open_session(void)
@@ -99,7 +119,7 @@ int main(void)
                 if (bl_relay_pop_order(&order, &got) == BL_RELAY_RC_NO_SESSION) {
                     bl_relay_close();   // the parent took the agreement back
                 } else if (got) {
-                    printf("Order %s: %.*s\n", order.sub, (int)order.payload_len, (const char *)order.payload);
+                    show_order(&order);
                 }
             }
         }

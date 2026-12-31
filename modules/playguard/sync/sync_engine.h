@@ -213,6 +213,7 @@ typedef struct {
     char        relay_modules[SYNC_RELAY_MODULES][SYNC_RELAY_MODULE_MAX];
     char        relay_versions[SYNC_RELAY_MODULES][SYNC_VERSION_MAX];
     bool        relay_open[SYNC_RELAY_MODULES];   // its session is open: it is in `capabilities`
+    unsigned    relay_sessions[SYNC_RELAY_MODULES];
     size_t      n_relay_modules;
 
     // Set by a host that hands PlayGuard the orders for the group to confirm
@@ -275,6 +276,8 @@ void sync_engine_set_module(SyncEngine *e, bool on);
 // version changed. PlayGuard's own module, an unusable name or no room for one
 // more leaves that module out. Called each turn, cheap when nothing changed.
 void sync_engine_relay_sync(SyncEngine *e, const SyncRelayModule *open, size_t n_open);
+// The delay a one-shot order waits for its console, in minutes (0: none).
+uint32_t sync_engine_order_ttl(const SyncEngine *e);
 // The consoles linked to this one (sync_group_followed), `n` of them: the state
 // and the availability of each are subscribed to (now when connected, and at
 // each connection) and come through SyncHost.peer; every console's card does
