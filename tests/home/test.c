@@ -1,6 +1,7 @@
 // agent_home: whether PlayGuard's folder is at its new place, through every
 // step of its move.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
+#include <fcntl.h>
 #include <stdbool.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -24,10 +25,10 @@ static void dir(const char *rel) { REQUIRE(mkdir(at(rel), 0700) == 0); }
 
 static void file(const char *rel)
 {
-    FILE *f = fopen(at(rel), "w");
-    REQUIRE(f != NULL);
-    fputs("schema=1\n", f);
-    fclose(f);
+    const int fd = open(at(rel), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    REQUIRE(fd >= 0);
+    REQUIRE(write(fd, "schema=1\n", 9) == 9);
+    close(fd);
 }
 
 static void move(const char *from, const char *to) { REQUIRE(rename(at(from), at(to)) == 0); }
