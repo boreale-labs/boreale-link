@@ -11,6 +11,9 @@
 # read from the broker), and unlinking on one side cleans both.
 # KEEP=1 keeps the work folder (journals, topics) and prints its path. PlayGuard's part (it
 # writes group.json behind the PIN, then closes) is played by hand here.
+# PART=away|bedtime|orders runs the common part (the link, the history, the
+# settings, the shared day) then that one alone, so that the three can run at
+# once (smoke-all.sh; each on its own PORT); without PART, everything.
 # Needs mosquitto and mosquitto-clients; the agent built (make -C agent/host).
 # Exit 0 when every check passed.
 set -uo pipefail
@@ -18,6 +21,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 BIN=${BIN:-$HERE/out/boreale-link-host}
 # Its own port: smoke.sh takes 18831 and the one after for its second broker.
 PORT=${PORT:-18851}
+PART=${PART:-all}
+case "$PART" in all|away|bedtime|orders) ;; *) echo "PART is all, away, bedtime or orders" >&2; exit 2 ;; esac
 A=aaaa0001
 B=bbbb0002
 WORK=$(mktemp -d)
@@ -40,6 +45,7 @@ wait_for() {
     done
     return 1
 }
+part() { [ "$PART" = all ] || [ "$PART" = "$1" ]; }
 check() {   # check <name> <file> <regex> [seconds]
     if wait_for "$2" "$3" "${4:-15}"; then echo "ok   $1"; else echo "FAIL $1 (no match for: $3)"; FAILED=1; fi
 }
@@ -227,6 +233,7 @@ check "A's limit of today is lowered to it" "$WORK/topics" "^boreale/$A/playguar
 check "PlayGuard is told the same on A" "$NAND_A/sync/common.json" "\"status\":\"ok\",.*\"limit_min\":55"
 check "A keeps its record" "$NAND_A/sync/common_state.txt" "^others=35$"
 
+if part away; then
 # B plays ten minutes more: A's day shrinks as soon as B says so.
 printf 'console spent 2700\n' >&4
 check "A follows what B plays" "$WORK/topics" "$CA.*\"limit_min\":45,\"own_min\":35,\"others_min\":45,.*\"used_min\":45" 90
@@ -243,6 +250,7 @@ check "A's journal: the limit waits for PlayGuard to leave" "$WORK/a/sdmc:/confi
 if grep -a "/$A/playguard/state " "$WORK/topics" | grep -q '"limit_today_min":40,'; then echo "FAIL A's limit was written while PlayGuard was open"; FAILED=1; else echo "ok   A's limit is not written while PlayGuard is open"; fi
 printf 'pg foreground 0\npg close\n' >&3
 check "PlayGuard closed on A: its limit follows" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":40," 30
+fi
 
 # The offline buffer is a setting of the group: changed on B, it reaches A with the revision.
 playguard 4 "$NAND_B/group.json" "{\"schema\":1,\"id\":\"7f3a9c21\",\"rev\":3,\"offline_cap_min\":10,\"members\":[{\"id\":\"$A\",\"state\":\"linked\"}]}"
@@ -260,6 +268,7 @@ check "A publishes it in turn" "$WORK/people" "^boreale/$A/playguard/people [01]
 playguard 3 "$NAND_A/people.json" "{\"schema\":1,\"group\":\"7f3a9c21\",\"rev\":2,\"by\":\"$A\",\"people\":[{\"id\":\"p1\",\"name\":\"Ana\",\"accounts\":[{\"console\":\"$A\",\"uid\":\"$UA\"}]}]}"
 check "B takes A's newer table" "$NAND_B/people.json" "\"rev\":2,\"by\":\"$A\"" 30
 
+if part away; then
 # B goes away without a word (its process killed): A knows it is lost, and
 # sets B's offline buffer aside on top of what B had played.
 exec 4>&-
@@ -297,15 +306,20 @@ check "A's record forgets the link lost" "$NAND_A/sync/common_state.txt" "^other
 if grep -q '^lost_at=' "$NAND_A/sync/common_state.txt"; then echo "FAIL A's record still says the link is lost"; FAILED=1; else echo "ok   A's record: no link lost"; fi
 check "A's limit is back to what the group leaves" "$WORK/topics" "^boreale/$A/playguard/state .*\"limit_today_min\":55," 60
 
+fi
+
+# Orders as Home Assistant sends them, and what each console says of them.
+order() { mosquitto_pub -p "$PORT" -t "boreale/$1/playguard/$2/set" -m "$3"; }
+EA="^boreale/$A/playguard/event 0 "
+EB="^boreale/$B/playguard/event 0 "
+
+if part orders; then
 # Home Assistant sets the group with orders, sent to one console. What the
 # group shares in a day is the day's limit: a limit order on one console is
 # the whole group's. The group's own settings (the offline buffer, extra time)
 # are written to group.json as a new revision, which the other console takes.
 # Here the group is at revision 3 (10 min of buffer), 90 min a day, 35 min
 # played on each.
-order() { mosquitto_pub -p "$PORT" -t "boreale/$1/playguard/$2/set" -m "$3"; }
-EA="^boreale/$A/playguard/event 0 "
-EB="^boreale/$B/playguard/event 0 "
 order "$A" limit_uniform 200
 check "a limit order is carried out on A" "$WORK/topics" "$EA.*\"event_type\":\"command_applied\",\"entity\":\"limit_uniform\",\"payload\":\"200\""
 check "A's week is the parent's new one" "$NAND_A/rules.json" "\"nominal\":\[200,200,200,200,200,200,200\]"
@@ -360,6 +374,9 @@ check "extra time for one linked console is carried out" "$WORK/topics" "$EA.*\"
 check "it is added to the group's extra time" "$NAND_A/group.json" "\"rev\":7,.*\"extra_min\":105,"
 check "B has it" "$WORK/topics" "$CB.*\"extra_min\":105,.*\"limit_min\":170," 90
 
+fi
+
+if part bedtime; then
 # The bedtime (the same every day or not), the alarm and what happens when the
 # time is up are play-time settings too.
 printf 'console bedtime 1 1260 420\nconsole bedtime 6 1350 480\n' >&3
@@ -372,6 +389,9 @@ check "B takes it" "$WORK/b/sdmc:/config/boreale/agent.log" "when the time is up
 order "$A" play_timer_alarm OFF
 check "B's alarm follows A's" "$WORK/b/sdmc:/config/boreale/agent.log" "the group's \"time's up\" alarm written: off" 90
 
+fi
+
+if part orders; then
 # A set to "ask on the console": an order for the group waits, is shown by a
 # PlayGuard that can confirm it, and once confirmed there counts for both.
 # pg <line>: one line to A's PlayGuard. taken: the order it is shown next.
@@ -480,6 +500,8 @@ gone "B's refusal is forgotten once A has seen it" "$NAND_B/group.json"
 order "$A" group_offline_cap 60
 check "an order for the group on a console linked to none is refused" "$WORK/topics" "$EA.*\"event_type\":\"command_rejected\",\"entity\":\"group_offline_cap\",\"payload\":\"60\".*no_group"
 if [ -e "$NAND_A/group.json" ]; then echo "FAIL an order made a group"; FAILED=1; else echo "ok   an order makes no group"; fi
+
+fi
 
 if grep -nE "$A|$B|127\.0\.0\.1|Ana|Star Meadow" "$WORK/a/sdmc:/config/boreale/agent.log" "$WORK/b/sdmc:/config/boreale/agent.log" | head -n 5 | grep .; then
     echo "FAIL a journal holds the broker's address, a console id, an account or a game"; FAILED=1

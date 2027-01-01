@@ -130,6 +130,14 @@ jobs:
           make AGENT_VERSION="$AGENT_VERSION" AGENT_BUILD="$AGENT_BUILD" AGENT_SOURCE="$AGENT_SOURCE" AGENT_CHANNEL="$AGENT_CHANNEL"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" ./dist.sh
           cat out/boreale-link.json
+      - name: Summary
+        run: |
+          {
+            printf '## ✅ Agent built: %s\n\n' "$LABEL"
+            for f in boreale-link/agent/out/boreale-link.zip boreale-link/agent/out/boreale-link.nsp boreale-link/agent/out/boreale-link.json; do
+              printf -- '- `%s`: %s bytes\n' "${f##*/}" "$(wc -c < "$f")"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boreale-link-${{ env.LABEL }}-agent
@@ -181,6 +189,14 @@ jobs:
           set -e
           git config --global --add safe.directory '*'
           make -f switch2.mk AGENT_VERSION="$AGENT_VERSION" AGENT_BUILD="$AGENT_BUILD" AGENT_SOURCE="$AGENT_SOURCE" AGENT_CHANNEL="$AGENT_CHANNEL"
+      - name: Summary
+        run: |
+          {
+            printf '## ✅ Switch 2 plugin built: %s\n\n' "$LABEL"
+            find boreale-link/agent/out/switch2 -type f | while read -r f; do
+              printf -- '- `%s`: %s bytes\n' "${f##*/}" "$(wc -c < "$f")"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: boreale-link-${{ env.LABEL }}-agent-switch2
