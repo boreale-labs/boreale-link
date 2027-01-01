@@ -238,12 +238,6 @@ static void test_upload(const LanternKey *key)
     CHECK(!lantern_request(&rq, &r) && !strcmp(r.error, "cannot read the body"));
     rq.body_size = sizeof(body);
 
-    // A pinned key cannot be checked: nothing is opened.
-    memset(&f, 0, sizeof(f));
-    rq.pinned = true;
-    CHECK(!lantern_request(&rq, &r) && f.opens == 0 && f.len == 0);
-    rq.pinned = false;
-
     // A bearer-only access signs nothing.
     rewind(file);
     memset(&f, 0, sizeof(f));

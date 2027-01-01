@@ -30,7 +30,7 @@ CFLAGS  += -DSYNC_COMMON_GRACE_MS=$(COMMON_GRACE_MS)ULL -DSYNC_COMMON_SETTLE_MS=
 # Everything the console build compiles (agent/Makefile's CFILES) except what
 # talks to a service: those have a fake in fake_console.c / host_ipc.c.
 REAL := $(LINK)/agent/source/agent_core.c $(LINK)/agent/source/agent_home.c $(LINK)/agent/source/agent_relay.c $(LINK)/agent/source/agent_access.c $(LINK)/agent/source/agent_outbox.c \
-        $(KIT)/core/outbox.c $(KIT)/core/sealed_box.c $(LINK)/modules/lantern/lantern_request.c \
+        $(KIT)/core/outbox.c $(KIT)/core/sealed_box.c $(LINK)/modules/lantern/lantern_request.c $(LINK)/modules/lantern/lantern_pin.c \
         $(LINK)/third_party/monocypher/monocypher.c $(LINK)/third_party/monocypher/monocypher-ed25519.c \
         $(PG)/core/pure.c $(PG)/core/fw_compat.c $(PG)/core/console_info_pure.c $(KIT)/core/sys_platform.c \
         $(KIT)/core/calendar.c $(KIT)/core/write_guard.c $(KIT)/core/nacp.c \
@@ -44,6 +44,6 @@ OBJ  := $(patsubst %.c,$(OUT)/%.o,$(subst /,_,$(subst $(LINK)/,,$(subst $(KIT)/,
 all: $(OUT)/boreale-link-host
 $(OUT)/boreale-link-host: $(SRC)
 	@mkdir -p $(OUT)
-	$(CC) $(CFLAGS) $(SRC) -Dmain=agent_main -o $@ -lpthread -lz -lm
+	$(CC) $(CFLAGS) $(SRC) -Dmain=agent_main -o $@ -lpthread -lmbedtls -lmbedx509 -lmbedcrypto -lz -lm
 clean:
 	rm -rf $(OUT)

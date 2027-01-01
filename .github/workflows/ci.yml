@@ -106,6 +106,11 @@ jobs:
         cc: ${{ fromJSON(needs.changes.outputs.cc) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The pinned keys of Lantern servers (modules/lantern/lantern_pin.c).
+      - name: Mbed TLS
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libmbedtls-dev
       - name: make test (${{ matrix.cc }})
         run: make test CC=${{ matrix.cc }}
 
@@ -191,10 +196,10 @@ jobs:
           git -C boreale-kit -c advice.detachedHead=false checkout -q FETCH_HEAD
       - name: The agent's service list covers what it opens
         run: python3 boreale-link/agent/check_services.py
-      - name: Mosquitto
+      - name: Mosquitto and Mbed TLS
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mosquitto mosquitto-clients
+          sudo apt-get install -y -qq mosquitto mosquitto-clients libmbedtls-dev
           sudo systemctl stop mosquitto || true
       - name: Build the host agent
         run: make -C boreale-link/agent/host

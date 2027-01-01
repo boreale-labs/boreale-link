@@ -4,10 +4,9 @@
 // card (an app's backup, § 9.5). For the console's agent; the apps have the
 // SDK. No allocation; the Ed25519 is Monocypher's (third_party/monocypher).
 //
-// The stream is the caller's (bl_tls_io or bl_tcp_io): the certificate is
-// checked there, against the console's store or a PEM file, and a server that
-// fails the check is not talked to. A key a person pinned cannot be checked
-// there: with `pinned`, nothing is opened or sent.
+// The stream is the caller's: the server is checked there, and one that fails
+// the check is not talked to. bl_tls_io checks the certificate against the
+// console's store; for a key a person pinned it is lantern_pin_io.
 // Copyright (C) 2026 JigSawFr.  GPLv3-or-later (see LICENSE).
 #pragma once
 
@@ -43,7 +42,6 @@ typedef struct {
     const BlUrl      *url;
     const char       *path;       // from the authority on, the query included: "/api/lantern/v1/…"
     const char       *token;
-    bool              pinned;     // the person pinned this server's key: nothing is sent
     const LanternKey *key;        // NULL: a bearer-only access
     int64_t           created;    // the time signed, POSIX seconds
     uint8_t           nonce[16];  // random, new for each request
