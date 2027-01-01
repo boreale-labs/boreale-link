@@ -5485,7 +5485,7 @@ int agent_run(void)
     readings_start();
     if (R_SUCCEEDED(threadCreate(&g_watchdog, watchdog, NULL, NULL, 0x2000, 0x2D, -2))) threadStart(&g_watchdog);
     // Below the loop's priority (0x2C): a check waiting on the network never delays a turn.
-    if (R_SUCCEEDED(threadCreate(&g_checks, checks_thread, NULL, NULL, 0x6000, 0x30, -2))) threadStart(&g_checks);
+    if (R_SUCCEEDED(threadCreate(&g_checks, checks_thread, NULL, NULL, 0xC000, 0x30, -2))) threadStart(&g_checks);
     // The lowest of the agent's threads: a mark never delays the loop, the reads or a check.
     if (R_SUCCEEDED(threadCreate(&g_pulse_thread, pulse_thread, NULL, NULL, 0x4000, 0x31, -2))) threadStart(&g_pulse_thread);
     else ALOG(BL_LOG_ERROR, "pulse", "the life marks' thread did not start: no agent-pulse.log");

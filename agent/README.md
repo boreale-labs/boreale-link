@@ -484,7 +484,9 @@ apps': PlayGuard's `tests/` build them from this submodule.
 Program ID `0x4200000000504741`, in the private range homebrew sysmodules use.
 Static heap 1.5 MiB, 256 KiB of it the network service's room for the socket
 buffers; one TCP socket, on two `bsd` sessions (the watchdog shuts it down
-when a call on it hangs); TLS through the console's `ssl` service.
+when a call on it hangs); TLS through the console's `ssl` service, and through
+mbedTLS (devkitPro's `switch-mbedtls`) for a Lantern server whose key a person
+pinned, which the service cannot check.
 
 PlayGuard's `make test` also runs `tests/agent_e2e/`: the session engine and the relay
 service, assembled as `main.c` does without libnx, against a real MQTT broker
@@ -497,7 +499,7 @@ and sets `REQUIRE_MOSQUITTO`, which makes that a failure.
 
 Everything here builds and its logic is host-tested, but the IPC server, the
 start without a reboot from PlayGuard (`pm:shell`), TLS, the sending of a
-waiting backup and the share of the
+waiting backup (to a pinned key too) and the share of the
 `pctl:a` service with the HOME menu's PIN prompt still have to be tried on
 hardware.
 

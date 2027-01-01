@@ -12,6 +12,8 @@ CC=clang make test         # the same with clang
 make build/tests/<suite> && build/tests/<suite>   # one suite
 ```
 
+The `pin` suite needs mbedTLS (`libmbedtls-dev`).
+
 A new module adds its sources to the suite's list in the `Makefile`. CI also
 builds every source for the Switch (devkitPro) and runs the host agent smoke
 test; that build only exists in CI.

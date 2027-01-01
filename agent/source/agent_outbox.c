@@ -14,6 +14,7 @@
 #include "bl_jread.h"
 #include "bl_net.h"
 #include "bl_tls.h"
+#include "lantern_pin.h"
 #include "outbox.h"
 
 #define ACCESS_FILE    "config/boreale/lantern.json"
@@ -40,7 +41,10 @@ typedef struct {
     BlJTok       toks[ACCESS_TOKENS];
     char         token[TOKEN_MAX];
     char         seed[65];
-    bool         has_key, pinned;
+    bool         has_key, pinned;      // pinned: the server is its key, `pin`, and nothing else
+    uint8_t      pin[LANTERN_PIN_SIZE];
+    LanternPinTls pin_tls;
+    uint32_t     changed;              // the addresses that showed another key
     char         token_box[BOX_MAX], key_box[BOX_MAX];
     uint8_t      room[SEALED_BOX_ROOM(BOX_MAX)];
     LanternKey   key;
@@ -199,6 +203,11 @@ static Access access_read(const AgentOutboxEnv *env, Work *w)
     w->has_key = member(w, count, entry, "key") >= 0;
     if (w->has_key && !string_of(w, count, entry, "key", w->key_box, sizeof(w->key_box))) return ACCESS_UNREADABLE;
     w->pinned = member(w, count, entry, "spki") >= 0;
+    if (w->pinned) {
+        // A pin that cannot be read is not an absent one: nothing is sent.
+        char hex[2 * LANTERN_PIN_SIZE + 1];
+        if (!string_of(w, count, entry, "spki", hex, sizeof(hex)) || !lantern_pin_of_hex(w->pin, hex)) return ACCESS_UNREADABLE;
+    }
 
     uint8_t console[16];
     if (!env->console_key(console)) return ACCESS_UNREADABLE;
@@ -268,13 +277,17 @@ static BlIo stream_open(void *ctx)
     Stream *s = ctx;
     Work *w = s->w;
     w->clear = !s->tls;
-    if (w->env->io) w->inner = w->env->io(w->env->ctx, s->tls);
-    else if (s->tls) w->inner = bl_tls_io(&w->tls, NULL);
+    // A pinned server's key is checked here, over plain TCP: the console's own
+    // check knows authorities only.
+    const bool pinned = w->pinned && s->tls;
+    if (w->env->io) w->inner = w->env->io(w->env->ctx, s->tls && !pinned);
+    else if (s->tls && !pinned) w->inner = bl_tls_io(&w->tls, NULL);
     else {
         memset(&w->tcp, 0, sizeof(w->tcp));
         w->tcp.fd = -1;
         w->inner = bl_tcp_io(&w->tcp);
     }
+    if (pinned) w->inner = lantern_pin_io(&w->pin_tls, w->inner, w->pin);
     BlIo io = { w, io_open, io_write, io_read, io_close };
     return io;
 }
@@ -455,7 +468,8 @@ static int hex(char c) { return c >= '0' && c <= '9' ? c - '0' : c - 'a' + 10; }
 static bool may_use(Work *w, const BlUrl *url)
 {
     if (url->tls) return true;
-    if (!w->has_key) return false;
+    // A pinned server is talked to with its key only (L-5.3-4).
+    if (w->pinned || !w->has_key) return false;
     char want[160], one[160];
     snprintf(want, sizeof(want), strchr(url->host, ':') ? "[%s]:%u" : "%s:%u", url->host, (unsigned)url->port);
     const int count = bl_jread_parse(w->json, w->json_len, w->toks, ACCESS_TOKENS);
@@ -486,21 +500,37 @@ static Try send_box(const AgentOutboxEnv *env, Work *w, FILE *body, OutboxReason
     wipe(w->seed, sizeof(w->seed));
     const char *urls[2] = { w->box.lan_url, w->box.wan_url };
     bool other = false, usable = false;
+    uint32_t addresses = 0;
+    w->changed = 0;
     Try t = TRY_LATER;
     for (int i = 0; i < 2; i++) {
         BlUrl url;
         if (!*urls[i] || !bl_url_split(urls[i], &url)) continue;
         if (env->hide) env->hide(env->ctx, url.host);
+        addresses++;
         if (!may_use(w, &url)) {
-            ALOG(BL_LOG_WARN, "outbox", "%.64s: an address in plain HTTP not accepted (or no device key): not used", w->box.homebrew);
+            ALOG(BL_LOG_WARN, "outbox", "%.64s: an address in plain HTTP not used (%s)", w->box.homebrew,
+                 w->pinned ? "the server's key is pinned" : "not accepted, or no device key");
             continue;
         }
         usable = true;
+        w->pin_tls.changed = false;
         t = one_address(env, w, &url, body, sha256, &other, reason);
+        if (w->pin_tls.changed) {
+            w->changed++;
+            ALOG(BL_LOG_WARN, "outbox", "%.64s: an address shows another key than the pinned one: nothing sent to it", w->box.homebrew);
+        }
         if (t != TRY_ELSEWHERE) return t;
     }
     if (!usable) {
-        *reason = OUTBOX_REFUSED;
+        *reason = w->pinned ? OUTBOX_PINNED : OUTBOX_REFUSED;
+        return TRY_GIVE_UP;
+    }
+    // Every address it has shows another key: the server changed it, and only a
+    // person can trust the new one, by pairing again. With a second address
+    // that said nothing, it may be another device answering on this network.
+    if (w->changed && w->changed == addresses) {
+        *reason = OUTBOX_PINNED;
         return TRY_GIVE_UP;
     }
     // Another server at the only address that answered: not this one's backup.
@@ -549,10 +579,7 @@ static bool one_box(const AgentOutboxEnv *env, Work *w, const char *homebrew)
         return false;
     case ACCESS_OK: break;
     }
-    if (w->pinned) {
-        finish(env, w, OUTBOX_FAILED, OUTBOX_PINNED, now);
-        return false;
-    }
+    if (w->pinned) ALOG(BL_LOG_DEBUG, "outbox", "%.64s: a server with a pinned key", homebrew);
     if (!env->ready(env->ctx)) return true;
 
     struct stat st;

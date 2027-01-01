@@ -50,10 +50,14 @@ time_SRC    := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_ti
 lantern_SRC := source/bl_trace.c source/bl_address.c source/bl_net.c source/bl_http.c source/bl_sign.c modules/lantern/lantern_request.c third_party/monocypher/monocypher.c third_party/monocypher/monocypher-ed25519.c tests/lantern/test.c
 lantern_INC := -Imodules/lantern
 tls_SRC     := source/bl_trace.c tests/tls/test.c
+# A real TLS server against lantern_pin: needs libmbedtls-dev.
+pin_SRC     := source/bl_trace.c source/bl_address.c source/bl_net.c modules/lantern/lantern_pin.c tests/pin/test.c
+pin_INC     := -Imodules/lantern
+pin_LIBS    := -lmbedtls -lmbedx509 -lmbedcrypto
 home_SRC    := agent/source/agent_home.c tests/home/test.c
 tls_INC     := -Itests/tls
 people_SRC  := source/bl_json.c source/bl_jread.c modules/playguard/sync/sync_group.c modules/playguard/sync/sync_time.c modules/playguard/sync/sync_people.c tests/people/test.c
-TESTS       := address screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people cards lantern tls ask home
+TESTS       := address screen hosver console_id compat rescue awake pulse agent codec session link_conf app notices cache prefs updates relay latest http ntp agent_conf log redact rules breaks apply week owners seen orders engine system group common time group_activity people cards lantern pin tls ask home
 
 .PHONY: test clean client-check
 # The folder another author copies (client/export.sh) compiles on its own.
@@ -66,7 +70,7 @@ test: client-check $(addprefix $(OUT)/,$(TESTS))
 
 $(OUT)/%: FORCE
 	@mkdir -p $(OUT)
-	$(CC) $(CFLAGS) $(INC) $($*_INC) $($*_SRC) -o $@ -lm
+	$(CC) $(CFLAGS) $(INC) $($*_INC) $($*_SRC) -o $@ $($*_LIBS) -lm
 
 FORCE:
 

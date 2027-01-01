@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -54,9 +55,18 @@ def seal(secret: str) -> str:
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self):
+    def __init__(self, tls=None):
         super().__init__(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
+        if tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain(*tls)
+            self.socket = context.wrap_socket(self.socket, server_side=True)
+            self.url = f"https://127.0.0.1:{self.server_port}"
         self.reset()
+
+    def handle_error(self, request, client_address):
+        pass   # a client that hangs up on a key it does not take
 
     def reset(self):
         self.uid = UID
@@ -128,10 +138,51 @@ class Handler(BaseHTTPRequestHandler):
         self.refuse(status, code)
 
 
+# ---- a server at home: its own certificate ----
+
+def certificate(folder: pathlib.Path):
+    """A self-signed certificate and the pin of its key, made with openssl."""
+    crt, key = folder / "server.crt", folder / "server.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-days", "2", "-subj", "/CN=shelf.example.org", "-keyout", key, "-out", crt],
+                   check=True, capture_output=True)
+    public = subprocess.run(["openssl", "x509", "-in", crt, "-pubkey", "-noout"], check=True, capture_output=True).stdout
+    der = subprocess.run(["openssl", "pkey", "-pubin", "-outform", "der"], input=public, check=True,
+                         capture_output=True).stdout
+    return (crt, key), hashlib.sha256(der).hexdigest()
+
+
+def pinned_server(outcome):
+    with tempfile.TemporaryDirectory() as folder:
+        files, pin = certificate(pathlib.Path(folder))
+        server = Server(tls=files)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        c = outcome("the pinned key: sent", "sent", "", at=server, spki=pin)
+        check("pinned: the bytes arrived whole", server.bodies == [BODY])
+        journal = c.journal()
+        check("pinned: no secret in the journal", TOKEN not in journal and SEED not in journal)
+        c.stop()
+
+        server.reset()
+        outcome("another key: given up", "failed", "pinned", at=server, spki="11" * 32).stop()
+        check("another key: nothing sent", not server.requests)
+
+        # Not pinned: the console's own check, which the made-up console does
+        # not have, so it stands for a certificate nobody vouches for.
+        server.reset()
+        c = Console(server).start()
+        until(lambda: c.json().get("tries") == 1)
+        check("not pinned: waits, nothing sent", c.json().get("state") == "pending" and (c.out / "send.bin").exists()
+              and not server.requests, str(c.json()))
+        c.stop()
+        server.shutdown()
+
+
 # ---- a console ----
 
 class Console:
-    def __init__(self, server, box=True, access=True, spki=False, **over):
+    def __init__(self, server, box=True, access=True, spki=None, **over):
         self.dir = pathlib.Path(tempfile.mkdtemp())
         sd = self.dir / "sdmc:/config/boreale"
         self.out = sd / "outbox" / HOMEBREW
@@ -140,11 +191,11 @@ class Console:
         self.access = sd / "lantern.json"
         entry = {"token": seal(TOKEN), "key": seal(SEED)}
         if spki:
-            entry["spki"] = "00" * 32
+            entry["spki"] = spki
         if access:
             self.access.write_text(json.dumps({"schema": 1, "servers": {UID: entry}}))
         now = int(time.time())
-        self.doc = {"schema": 1, "uid": UID, "lan_url": "", "wan_url": f"http://127.0.0.1:{server.server_port}",
+        self.doc = {"schema": 1, "uid": UID, "lan_url": "", "wan_url": server.url,
                     "homebrew": HOMEBREW, "platform": "switch", "key_id": KEY_ID, "size": len(BODY),
                     "sha256": hashlib.sha256(BODY).hexdigest(), "print": "", "created": now, "expires": now + 3 * 86400,
                     "tried": 0, "done": 0, "tries": 0, "state": "pending", "reason": "", "later": {"kept": True},
@@ -203,8 +254,8 @@ def main():
     server = Server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
-    def outcome(name, want_state, want_reason, seconds=15, **console):
-        c = Console(server, **console).start()
+    def outcome(name, want_state, want_reason, seconds=15, at=None, **console):
+        c = Console(at or server, **console).start()
         done = until(lambda: c.json().get("state") == want_state, seconds)
         got = c.json()
         check(name, done and got.get("reason") == want_reason and not (c.out / "send.bin").exists(), str(got))
@@ -314,9 +365,11 @@ def main():
     server.reset()
     outcome("plain HTTP nobody accepted", "failed", "refused", clear_ok=[]).stop()
     check("not accepted: nothing sent", not server.requests)
+    # A pinned key over plain HTTP: there is no key to check.
     server.reset()
-    outcome("a pinned certificate", "failed", "pinned", spki=True).stop()
-    check("pinned: nothing sent", not server.requests)
+    outcome("a pinned server at a plain address", "failed", "pinned", spki="00" * 32).stop()
+    check("pinned, plain: nothing sent", not server.requests)
+    pinned_server(outcome)
     outcome("after its date", "failed", "expired", expires=int(time.time()) - 1).stop()
     check("expired: nothing sent", not server.requests)
 

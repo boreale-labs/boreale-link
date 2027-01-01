@@ -25,7 +25,8 @@ What boreale-link holds, file by file, and the rules of the shared files. The [R
 | `source/bl_redact.{h,c}` | What names the console or its network, kept out of a journal: the broker's address and the console's ids (given by the caller, the ones before too), and any IPv4, IPv6, MAC or local-network name, replaced by the marks of boreale-kit's report filter (`<broker>`, `<id>`, `<lan-ip>`, `<ip>`, `<mac>`, `<lan-host>`). Host-tested (`tests/redact`). |
 | `source/bl_http.{h,c}` | One HTTP/1.0 exchange over a `BlIo` (plain or TLS): status, `Location`, `ETag`, `Date`, the body in pieces. `bl_http_fetch` adds the network rules: every wait bounded (`timeout_ms`, and `total_ms` for the whole exchange), a connection that fails to open or is lost before a status line replaced `retries` times after `retry_wait_ms` (3 s), never after an answer and never handing a body twice, and `if_none_match` for a conditional request (a 304 has no body). A request may also carry a method, headers of its own and a body read in pieces through the caller's buffer (from a file, say): it is never tried again, and an answer sent before the end of the body is read. Over TLS a write has no time limit of its own (the `ssl` service writes in blocking mode). Host-tested (`tests/http`, `tests/lantern`). |
 | `source/bl_sign.{h,c}` | What a request to a Lantern server carries: `Authorization`, `Content-Digest` and the signature of the device key (Lantern SPEC.md § 5.4), a server's address taken apart and its `Date` read. Text only: the SHA-256 and the Ed25519 are the caller's. Host-tested against the specification's vectors (`tests/lantern`). |
-| `modules/lantern/lantern_request.{h,c}` | One request to a Lantern server for the agent: the handshake's GET or a backup's POST (§ 9.5), signed with the seed `lantern.json` holds (Monocypher, `third_party/monocypher`). A server whose key the person pinned is sent nothing: the console's `ssl` service cannot check a pin. Not part of the library; no code of the agent calls it yet. Host-tested (`tests/lantern`). |
+| `modules/lantern/lantern_request.{h,c}` | One request to a Lantern server for the agent: the handshake's GET or a backup's POST (§ 9.5), signed with the seed `lantern.json` holds (Monocypher, `third_party/monocypher`), over a stream the caller gives. Not part of the library. Host-tested (`tests/lantern`). |
+| `modules/lantern/lantern_pin.{h,c}` | TLS to a server whose key the person pinned (§ 5.3), with mbedTLS: the SHA-256 of the certificate's `SubjectPublicKeyInfo` is compared right after the handshake, and another key is closed on before a byte of a request. Authority, name and dates are not looked at. The console's `ssl` service cannot do it: it gives no certificate once its authority check is off. Not on a Switch 2 yet. Not part of the library. Host-tested against the specification's vectors and a real TLS server (`tests/pin`). |
 | `source/bl_hosver.{h,c}` | `bl_hosver_sync()`: raises the firmware version that libnx gates service commands on to set:sys's when the loader gave less (an NRO on the Switch 2 is told 20.0.0 while set:sys says 23.0.1). A homebrew calls it once at startup, before its first service command; the agent and the probe do the same inline. Bit 31 (Atmosphère) is kept, never lowered. Host-tested (`tests/hosver`). |
 | `source/bl_awake.{h,c}` | The time the console slept through, seen as late rounds of a ticker thread (the agent's watchdog): a read's duration leaves it out, so a service call blocked around a sleep is not counted as a hang. A call blocked by a sleep the ticker did not see (threads kept running) is said too (`bl_awake_unseen`), and `bl_awake_unexplained` gives what no sleep explains: only that counts as a slow read. Host-tested (`tests/awake`). |
 | `source/bl_pulse.{h,c}` | The agent's life marks, to date a console that froze: when a short line is due (at the start, at a wake seen as a late round, when the link comes up or goes down, every 5 s in the two minutes after a start or a wake, then every minute) and the line itself, made of times, counts and the caller's fixed words. Host-tested (`tests/pulse`). |
@@ -1220,7 +1221,19 @@ Otherwise nothing is sent: with no usable address the box is `failed`,
 | Another `uid` at the box's only address | `failed`, `other_server` |
 | No answer, `408`, `429`, `5xx` | still `pending`, `tries` and `tried` written |
 
-A pinned server key is `failed`, `pinned`, with nothing sent. A signature
+**A pinned key.** When the server's entry in `lantern.json` holds `spki` (64
+hex digits), the agent talks to that key only (`lantern_pin`), whatever the
+certificate: the person pinned it in an app, and the agent, which has no screen,
+never trusts another. Plain `http://` addresses of the box are then not used. An
+address with another key is sent nothing; when every address of the box shows
+one, or only plain ones are left, it is `failed`, `pinned`. With a second
+address that did not answer, it stays `pending`: another device may be answering
+on this network. An `spki` that cannot be read leaves the box as it is.
+Without `spki` the console's `ssl` service checks the certificate against its
+authorities, and a server that fails is sent nothing. On a Switch 2 no pinned
+key is checked yet.
+
+A signature
 refused as expired is made again with the server's clock (SPEC.md `L-5.4-8`).
 When `lantern.json` no longer holds the server, both files of the box are
 erased. Once `sent` or `failed`, `send.bin` is erased and `send.json` stays for

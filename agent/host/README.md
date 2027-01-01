@@ -16,13 +16,14 @@ same in this repository's CI (`host-agent` job).
 ## Build and run
 
 Like the console build, it needs boreale-kit beside this repository (headers
-and pure code; `agent/KIT_REF` names the commit).
+and pure code; `agent/KIT_REF` names the commit) and mbedTLS (`libmbedtls-dev`),
+for the pinned keys of Lantern servers.
 
 ```sh
 make -C agent/host                      # -> agent/host/out/boreale-link-host
 agent/host/smoke.sh                     # needs mosquitto and mosquitto-clients
 agent/host/smoke-link.sh                # link.conf's password, plain and sealed, against a Mosquitto that asks for it (needs python3)
-agent/host/smoke-outbox.py              # waiting backups sent to a made-up Lantern server, the link off (Python only)
+agent/host/smoke-outbox.py              # waiting backups sent to a made-up Lantern server, the link off (python3, openssl)
 agent/host/smoke-group.sh               # two agents linked as a group: the same play-time settings, the day's limit shared, orders; one takes the other's play time
 agent/host/out/boreale-link-host <dir> [<commands>]
 ```

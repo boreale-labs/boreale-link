@@ -38,7 +38,8 @@ EXTRA_CFLAGS := -DAGENT_VERSION=\"$(AGENT_VERSION)\" -DAGENT_BUILD=\"$(AGENT_BUI
                 -DAGENT_SOURCE=\"$(AGENT_SOURCE)\" -DAGENT_CHANNEL=\"$(AGENT_CHANNEL)\"
 
 include $(TOPDIR)/files.mk
-# nacp.c reads compressed game titles (zlib).
-EXTRA_LIBS  := -lz
+# nacp.c reads compressed game titles (zlib); lantern_pin.c checks a pinned
+# server's key (devkitPro's switch-mbedtls).
+EXTRA_LIBS  := -lmbedtls -lmbedx509 -lmbedcrypto -lz
 
 include $(TOPDIR)/common.mk

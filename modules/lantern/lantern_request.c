@@ -73,7 +73,6 @@ static bool refuse(BlHttpResult *out, const char *what)
 bool lantern_request(const LanternRequest *rq, BlHttpResult *out)
 {
     memset(out, 0, sizeof(*out));
-    if (rq->pinned) return refuse(out, "the server's key is pinned: it cannot be checked here");
     if (rq->read_body && !rq->body_sha256) return refuse(out, "a body without its digest");
     char path[512], uri[672], nonce[BL_SIGN_NONCE_MAX];
     const int p = snprintf(path, sizeof(path), "%s%s", rq->url->prefix, rq->path);
