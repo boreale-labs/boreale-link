@@ -15,6 +15,9 @@
 #include <mbedtls/ssl.h>
 #include <mbedtls/version.h>
 #include <mbedtls/x509_crt.h>
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+#include <psa/crypto.h>
+#endif
 #endif
 
 static int nibble(char c)
@@ -122,6 +125,10 @@ static int pin_open(void *vctx, const char *host, uint16_t port, int timeout_ms,
     mbedtls_ssl_config_init(&s->config);
     mbedtls_entropy_init(&s->entropy);
     mbedtls_ctr_drbg_init(&s->random);
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    // A desktop's 3.x does its crypto through PSA, which starts once.
+    if (psa_crypto_init() != PSA_SUCCESS) return failed(t, err, err_size, "no crypto for TLS", MBEDTLS_ERR_SSL_INTERNAL_ERROR);
+#endif
     int rc = mbedtls_ctr_drbg_seed(&s->random, mbedtls_entropy_func, &s->entropy, NULL, 0);
     if (rc) {
         BL_TRACE(BL_LOG_ERROR, "pinned", "no random for TLS: -0x%04X", (unsigned)-rc);
@@ -131,7 +138,9 @@ static int pin_open(void *vctx, const char *host, uint16_t port, int timeout_ms,
                                      MBEDTLS_SSL_PRESET_DEFAULT);
     if (rc) return failed(t, err, err_size, "cannot set up TLS", rc);
 #if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    // TLS 1.2, as the console's 2.28 speaks it: one behaviour to test.
     mbedtls_ssl_conf_min_tls_version(&s->config, MBEDTLS_SSL_VERSION_TLS1_2);
+    mbedtls_ssl_conf_max_tls_version(&s->config, MBEDTLS_SSL_VERSION_TLS1_2);
 #else
     mbedtls_ssl_conf_min_version(&s->config, MBEDTLS_SSL_MAJOR_VERSION_3, MBEDTLS_SSL_MINOR_VERSION_3);
 #endif

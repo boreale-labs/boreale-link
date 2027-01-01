@@ -17,7 +17,11 @@
 #include <mbedtls/md.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/ssl.h>
+#include <mbedtls/version.h>
 #include <mbedtls/x509_crt.h>
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+#include <psa/crypto.h>
+#endif
 
 #include "lantern_pin.h"
 #include "check.h"
@@ -67,10 +71,15 @@ static void make_identity(Identity *id)
     REQUIRE(mbedtls_ecp_gen_key(MBEDTLS_ECP_DP_SECP256R1, mbedtls_pk_ec(id->key), mbedtls_ctr_drbg_random, &id->random) == 0);
 
     mbedtls_x509write_cert w;
-    mbedtls_mpi serial;
     mbedtls_x509write_crt_init(&w);
+#if MBEDTLS_VERSION_NUMBER >= 0x03040000
+    unsigned char serial[1] = { 1 };
+    REQUIRE(mbedtls_x509write_crt_set_serial_raw(&w, serial, sizeof(serial)) == 0);
+#else
+    mbedtls_mpi serial;
     mbedtls_mpi_init(&serial);
     REQUIRE(mbedtls_mpi_lset(&serial, 1) == 0 && mbedtls_x509write_crt_set_serial(&w, &serial) == 0);
+#endif
     mbedtls_x509write_crt_set_md_alg(&w, MBEDTLS_MD_SHA256);
     mbedtls_x509write_crt_set_subject_key(&w, &id->key);
     mbedtls_x509write_crt_set_issuer_key(&w, &id->key);
@@ -90,7 +99,9 @@ static void make_identity(Identity *id)
     REQUIRE(mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), pub + sizeof(pub) - p, (size_t)p, sum) == 0);
     memcpy(id->pin, sum, sizeof(sum));
     mbedtls_x509write_crt_free(&w);
+#if MBEDTLS_VERSION_NUMBER < 0x03040000
     mbedtls_mpi_free(&serial);
+#endif
 }
 
 static int raw_send(void *ctx, const unsigned char *buf, size_t len)
@@ -210,6 +221,9 @@ static void test_server(Identity *id)
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    REQUIRE(psa_crypto_init() == PSA_SUCCESS);   // the server's side
+#endif
     test_vectors();
     static Identity id;
     make_identity(&id);
