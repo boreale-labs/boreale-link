@@ -1,4 +1,4 @@
-# Monocypher 4.0.2
+# Monocypher 4.0.3
 
 Ed25519 (RFC 8032), with the SHA-512 of `monocypher-ed25519.c`: the device key
 of Lantern's signed requests (`modules/lantern`).
