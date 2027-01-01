@@ -24,6 +24,13 @@ static bool needs_unlock(const PtState *pt)
     return (pt->enabled || pt->restricted) && !pt->temporary_unlocked;
 }
 
+// Whether the days' limits hold, now or once locked again: a temporary unlock
+// makes the console say its timer is off (1453), with the limits still set.
+static bool limits_apply(const PtState *pt)
+{
+    return (pt->enabled_valid && pt->enabled) || (pt->temporary_unlocked_valid && pt->temporary_unlocked);
+}
+
 static bool reported(const PtState *pt, const PtBedtime *b)
 {
     return b->on == pt->bedtime_enabled && (!b->on || (b->hour == pt->bedtime_hour && b->minute == pt->bedtime_minute));
@@ -483,7 +490,7 @@ static void exec_bonus(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome
     if (!read_timer(out, &pt)) return;
     uint16_t original = 0;
     const uint16_t base = wd < 0 || wd > 6 ? NOLIMIT : today_base(ctx, wd, pt.day_min[wd], &original);
-    if (!pt.enabled_valid || !pt.enabled || base == NOLIMIT || base >= 1440) {
+    if (!limits_apply(&pt) || base == NOLIMIT || base >= 1440) {
         refuse(out, SyncReason_NoLimitToday, 0);
         return;
     }
@@ -788,6 +795,8 @@ void sync_exec(const SyncIntent *in, const SyncExecCtx *ctx, SyncOutcome *out)
             ctx->rec->relock_pending = false;
             out->records_changed = true;
         }
+        // A limit written while unlocked can leave the timer off (PlayGuard#867).
+        if (R_SUCCEEDED(rc)) sync_exec_resume_timer();
         done(out, rc, true);
         return;
     }

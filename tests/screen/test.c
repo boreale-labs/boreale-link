@@ -194,6 +194,43 @@ static void test_left_alone(void)
     CHECK(M.bed_writes == 0 && !bedtime.off);
 }
 
+static SyncOutcome order(const SyncExecCtx *ctx, SyncIntentKind kind, uint16_t minutes)
+{
+    SyncIntent in;
+    memset(&in, 0, sizeof(in));
+    in.kind = kind;
+    in.minutes = minutes;
+    SyncOutcome out;
+    sync_exec(&in, ctx, &out);
+    return out;
+}
+
+// Parental controls unlocked for now: the console says its timer is off. More
+// time is given first, then the lock: the timer runs again on the new limit.
+static void test_extra_while_unlocked(void)
+{
+    const SyncExecCtx ctx = context(600);
+    reset();
+    M.days[TODAY] = 180;
+    M.restricted = M.enabled = false;
+    M.unlocked = true;
+    SyncOutcome out = order(&ctx, SyncIntent_BonusTime, 30);
+    CHECK(out.applied && out.reason == SyncReason_None && !out.did_unlock);
+    CHECK(M.days[TODAY] == 210 && rec.extra_base == 180 && rec.extra_value == 210);
+    CHECK(M.unlocked && !rec.relock_pending);   // the parent's unlock is left as it is
+    out = order(&ctx, SyncIntent_LockNow, 0);
+    CHECK(out.applied && !M.unlocked && M.enabled && M.days[TODAY] == 210);
+    // No limit today, unlocked or not; the timer off and locked.
+    reset();
+    M.days[TODAY] = PT_DAY_NOLIMIT;
+    M.restricted = M.enabled = false;
+    M.unlocked = true;
+    CHECK(order(&ctx, SyncIntent_BonusTime, 30).reason == SyncReason_NoLimitToday);
+    M.days[TODAY] = 180;
+    M.unlocked = false;
+    CHECK(order(&ctx, SyncIntent_BonusTime, 30).reason == SyncReason_NoLimitToday && M.days[TODAY] == 180);
+}
+
 // A host that cannot block: off now, set again later.
 static void test_in_two_halves(void)
 {
@@ -271,6 +308,7 @@ int main(void)
 {
     test_closed();
     test_left_alone();
+    test_extra_while_unlocked();
     test_in_two_halves();
     test_set_again_later();
     test_newer_bedtime_kept();
